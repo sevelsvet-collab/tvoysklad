@@ -1,4 +1,5 @@
 from decimal import Decimal
+from functools import cached_property
 
 from django.contrib import messages
 from django.db import transaction
@@ -8,7 +9,7 @@ from django.urls import reverse, reverse_lazy
 from django.views.decorators.http import require_POST
 from django.views.generic import CreateView, ListView, UpdateView
 
-from apps.core import roles, submit_once
+from apps.core import return_to, roles, submit_once
 from apps.core.constants import DOC_STATUS_CHOICES
 from apps.core.bulk import bulk_delete_view
 from apps.core.listing import (
@@ -83,6 +84,12 @@ class PaymentListView(FilteredListMixin, RoleRequiredMixin, ListView):
     def get_queryset(self):
         return self.filter_queryset(Payment.objects.select_related("counterparty", "account", "organization"))
 
+    def get_context_data(self, **kwargs):
+        ctx = super().get_context_data(**kwargs)
+        # карточка, открытая из списка, закрывается в этот же список — с фильтрами и страницей
+        ctx["back_from_list"] = return_to.list_value(self.request)
+        return ctx
+
 
 class PaymentEditBase(RoleRequiredMixin):
     allowed_roles = MONEY_ROLES
@@ -90,8 +97,14 @@ class PaymentEditBase(RoleRequiredMixin):
     form_class = PaymentForm
     template_name = "finance/payment_form.html"
 
+    @cached_property
+    def return_to(self):
+        """Куда ведёт «Закрыть»: место возврата из адреса карточки (apps/core/return_to.py)."""
+        return return_to.ReturnTo(self.request, "payment_list")
+
     def get_success_url(self):
-        return reverse("payment_edit", args=[self.object.pk])
+        # после сохранения остаёмся на карточке с тем же местом возврата
+        return self.return_to.card_url("payment_edit", self.object.pk)
 
     def get_form_kwargs(self):
         kwargs = super().get_form_kwargs()
@@ -104,6 +117,8 @@ class PaymentEditBase(RoleRequiredMixin):
         ctx["is_incoming"] = kind == Payment.KIND_IN
         ctx["kind"] = kind
         ctx["submit_token"] = submit_once.new_token()
+        ctx["close_url"] = self.return_to.url
+        ctx["return_query"] = self.return_to.query        # для «Провести», «Снять», «Удалить»
         return ctx
 
     def form_valid(self, form):
@@ -173,13 +188,14 @@ class PaymentUpdateView(PaymentEditBase, UpdateView):
 @role_required(*MONEY_ROLES)
 def payment_post(request, pk):
     payment = get_object_or_404(Payment, pk=pk)
+    back = return_to.ReturnTo(request, "payment_list")
     try:
         payment.post()
     except PaymentError as exc:
         messages.error(request, f"Платёж не проведён: {exc}")
-        return redirect("payment_edit", pk=pk)
+        return redirect(back.card_url("payment_edit", pk))
     messages.success(request, f"{payment} — проведён")
-    return redirect("payment_edit", pk=pk)
+    return redirect(back.card_url("payment_edit", pk))
 
 
 @require_POST
@@ -188,20 +204,21 @@ def payment_unpost(request, pk):
     payment = get_object_or_404(Payment, pk=pk)
     payment.unpost()
     messages.info(request, f"{payment} — снят с проведения")
-    return redirect("payment_edit", pk=pk)
+    return redirect(return_to.ReturnTo(request, "payment_list").card_url("payment_edit", pk))
 
 
 @require_POST
 @role_required(*MONEY_ROLES)
 def payment_delete(request, pk):
     payment = get_object_or_404(Payment, pk=pk)
+    back = return_to.ReturnTo(request, "payment_list")
     try:
         payment.delete()    # оплату счёта пересчитывает сам платёж, в той же транзакции
     except ProtectedError as exc:
         messages.error(request, protected_reason(exc, "Платёж не удалён"))
-        return redirect("payment_edit", pk=pk)
+        return redirect(back.card_url("payment_edit", pk))
     messages.info(request, "Платёж удалён")
-    return redirect("payment_list")
+    return redirect(back.url)                # туда, откуда открыт платёж (или в список)
 
 
 @require_POST
@@ -233,7 +250,9 @@ def invoice_to_payment(request, pk, account_kind=Account.KIND_BANK):
     )
     what = "приходный ордер" if account_kind == Account.KIND_CASH else "входящий платёж"
     messages.success(request, f"Создан {what} № {payment.number} — проверьте и проведите")
-    return redirect("payment_edit", pk=payment.pk)
+    # «Закрыть» в платеже вернёт в этот счёт: место возврата — в адресе карточки платежа
+    return redirect(reverse("payment_edit", args=[payment.pk])
+                    + return_to.query_for(return_to.card_value("invoice", invoice.pk)))
 
 
 # ---------- Взаиморасчёты ----------

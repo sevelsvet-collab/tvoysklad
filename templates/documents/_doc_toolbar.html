@@ -2,6 +2,8 @@
 Единая панель действий документа (одна, сверху). Ожидает:
 object (может быть None), post_url_name, unpost_url_name, delete_url_name, list_url (опц.),
 save_post_label, post_label, posted_label.
+action_query (опц.) — хвост адреса «?back=…» для «Провести», «Снять с проведения» и «Удалить»:
+карточка, открытая из другого документа, после этих действий закрывается туда же (платежи).
 {% endcomment %}
 <div class="d-flex align-items-center gap-2 flex-wrap">
   {# одноразовый токен: двойной клик по «Сохранить» не создаст второй документ #}
@@ -12,11 +14,11 @@ save_post_label, post_label, posted_label.
   {% endif %}
   {% if object %}
     {% if object.is_posted %}
-      <button type="submit" form="doc-action" formaction="{% url unpost_url_name object.pk %}" class="btn btn-outline-warning btn-sm"><i class="bi bi-arrow-counterclockwise me-1"></i>Снять с проведения</button>
+      <button type="submit" form="doc-action" formaction="{% url unpost_url_name object.pk %}{{ action_query }}" class="btn btn-outline-warning btn-sm"><i class="bi bi-arrow-counterclockwise me-1"></i>Снять с проведения</button>
     {% else %}
-      <button type="submit" form="doc-action" formaction="{% url post_url_name object.pk %}" class="btn btn-outline-primary btn-sm"><i class="bi bi-check2-all me-1"></i>{{ post_label|default:"Провести" }}</button>
+      <button type="submit" form="doc-action" formaction="{% url post_url_name object.pk %}{{ action_query }}" class="btn btn-outline-primary btn-sm"><i class="bi bi-check2-all me-1"></i>{{ post_label|default:"Провести" }}</button>
     {% endif %}
-    <button type="submit" form="doc-action" formaction="{% url delete_url_name object.pk %}" class="btn btn-outline-danger btn-sm"
+    <button type="submit" form="doc-action" formaction="{% url delete_url_name object.pk %}{{ action_query }}" class="btn btn-outline-danger btn-sm"
             data-confirm="Удалить документ?" data-confirm-ok="Удалить"><i class="bi bi-trash me-1"></i>Удалить</button>
   {% endif %}
   {% if list_url %}<a href="{{ list_url }}" class="btn btn-outline-secondary btn-sm">Закрыть</a>{% endif %}
