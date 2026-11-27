@@ -20,6 +20,7 @@ from apps.core import roles
 from apps.sales.models import Invoice
 
 from .models import Account, Payment
+from .testing import press_payment
 from .services import NEGATIVE_AMOUNT, ZERO_POSTED, PaymentError
 from .tests_consistency import FinanceBase, User
 
@@ -316,22 +317,22 @@ class OldInvalidPaymentTests(FinanceBase):
 class PaymentFromInvoiceTests(FinanceBase):
     def test_fully_paid_invoice_gives_message_instead_of_zero_payment(self):
         self.payment(100)
-        response = self.client.post(reverse("invoice_to_payment", args=[self.invoice.pk]))
+        response = press_payment(self.client, self.invoice.pk)
         self.assertRedirects(response, reverse("invoice_edit", args=[self.invoice.pk]), fetch_redirect_response=False)
         texts = [str(m) for m in get_messages(response.wsgi_request)]
         self.assertTrue(any("уже оплачен полностью — неоплаченного остатка нет" in text for text in texts), texts)
         self.assertEqual(Payment.objects.count(), 1)
-        self.client.post(reverse("invoice_to_cash_order", args=[self.invoice.pk]))
+        press_payment(self.client, self.invoice.pk, Account.KIND_CASH)
         self.assertEqual(Payment.objects.count(), 1)
 
     def test_overpaid_invoice_also_gives_message(self):
         self.payment(130)
-        self.client.post(reverse("invoice_to_payment", args=[self.invoice.pk]))
+        press_payment(self.client, self.invoice.pk)
         self.assertEqual(Payment.objects.count(), 1)
 
     def test_partly_paid_invoice_gives_remaining_amount(self):
         self.payment(30)
-        self.client.post(reverse("invoice_to_payment", args=[self.invoice.pk]))
+        press_payment(self.client, self.invoice.pk)
         self.assertEqual(Payment.objects.filter(status="draft").get().amount, D("70.00"))
 
     def test_manual_overpayment_still_possible(self):

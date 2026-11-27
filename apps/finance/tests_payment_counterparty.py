@@ -25,6 +25,7 @@ from apps.partners.models import Counterparty
 
 from . import services
 from .models import Account, Payment
+from .testing import press_payment
 from .tests_settlements import (
     CUSTOMER_PAYMENT, CUSTOMER_REFUND, SUPPLIER_PAYMENT, SUPPLIER_REFUND, UNALLOCATED, World,
 )
@@ -189,7 +190,7 @@ class PurposeRuleTests(Base):
 
     def test_payment_from_invoice_button_is_unchanged(self):
         invoice = self.invoice(self.customer, 500)
-        self.client.post(reverse("invoice_to_payment", args=[invoice.pk]))
+        press_payment(self.client, invoice.pk)
         payment = Payment.objects.get()
         self.assertEqual((payment.kind, payment.counterparty_id, payment.invoice_id, payment.settlement_purpose),
                          (IN, self.customer.pk, invoice.pk, CUSTOMER_PAYMENT))

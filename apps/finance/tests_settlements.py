@@ -31,6 +31,7 @@ from apps.sales.models import CustomerReturn, Invoice, Shipment
 
 from . import services, settlements
 from .models import Account, Payment, SettlementCorrection
+from .testing import press_payment
 from .services import PaymentError, UnsupportedBulkChange
 
 User = get_user_model()
@@ -616,7 +617,7 @@ class PurposeFormTests(SettlementsBase):
         self.assertEqual(Payment.objects.get(pk=payment.pk).invoice_id, self.invoice_doc.pk)
 
     def test_payment_created_from_invoice_is_customer_payment(self):
-        self.client.post(reverse("invoice_to_payment", args=[self.invoice_doc.pk]))
+        press_payment(self.client, self.invoice_doc.pk)
         payment = Payment.objects.get()
         self.assertEqual((payment.invoice_id, payment.settlement_purpose), (self.invoice_doc.pk, CUSTOMER_PAYMENT))
         self.assertTrue(payment.purpose.startswith("Оплата по счёту"))     # текст назначения — прежний

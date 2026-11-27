@@ -17,6 +17,7 @@ from apps.partners.models import Counterparty
 from apps.sales.models import Invoice
 
 from .models import Account, Payment
+from .testing import press_payment
 
 User = get_user_model()
 
@@ -37,7 +38,7 @@ class PaymentFromInvoiceTests(TestCase):
     def test_payment_works_without_any_account(self):
         """Касс и счетов нет — раньше была ошибка 500, теперь счёт заводится сам."""
         self.assertFalse(Account.objects.exists())
-        resp = self.client.post(reverse("invoice_to_payment", args=[self.invoice.pk]), follow=True)
+        resp = press_payment(self.client, self.invoice.pk, follow=True)
         self.assertEqual(resp.status_code, 200)
         payment = Payment.objects.get()
         self.assertEqual(payment.account.kind, Account.KIND_BANK)
@@ -46,7 +47,7 @@ class PaymentFromInvoiceTests(TestCase):
         self.assertContains(resp, "проверьте реквизиты")
 
     def test_cash_order_uses_cash_register(self):
-        resp = self.client.post(reverse("invoice_to_cash_order", args=[self.invoice.pk]), follow=True)
+        resp = press_payment(self.client, self.invoice.pk, Account.KIND_CASH, follow=True)
         payment = Payment.objects.get()
         self.assertEqual(payment.account.kind, Account.KIND_CASH)
         self.assertEqual(payment.account.name, "Основная касса")
@@ -56,8 +57,8 @@ class PaymentFromInvoiceTests(TestCase):
     def test_existing_accounts_are_reused(self):
         bank = Account.objects.create(organization=self.org, name="Р/с в банке", kind=Account.KIND_BANK)
         cash = Account.objects.create(organization=self.org, name="Касса магазина", kind=Account.KIND_CASH)
-        self.client.post(reverse("invoice_to_payment", args=[self.invoice.pk]))
-        self.client.post(reverse("invoice_to_cash_order", args=[self.invoice.pk]))
+        press_payment(self.client, self.invoice.pk)
+        press_payment(self.client, self.invoice.pk, Account.KIND_CASH)
         kinds = {p.account for p in Payment.objects.all()}
         self.assertEqual(kinds, {bank, cash})
         self.assertEqual(Account.objects.count(), 2)   # ничего лишнего не создалось

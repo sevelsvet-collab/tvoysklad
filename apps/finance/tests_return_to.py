@@ -24,6 +24,7 @@ from apps.partners.models import Counterparty
 from apps.sales.models import Invoice
 
 from .models import Account, Payment
+from .testing import press_payment
 
 User = get_user_model()
 CLOSE = re.compile(r'<a href="([^"]*)"[^>]*>Закрыть</a>')
@@ -63,7 +64,8 @@ class ReturnBase(TestCase):
 
     def order_from(self, invoice, client=None, url_name="invoice_to_cash_order"):
         """Кнопка «Приходный ордер» в карточке счёта: ответ и созданный платёж."""
-        response = (client or self.client).post(reverse(url_name, args=[invoice.pk]))
+        kind = Account.KIND_CASH if url_name == "invoice_to_cash_order" else Account.KIND_BANK
+        response = press_payment(client or self.client, invoice, kind)      # с ключом действия, как браузер
         payment = Payment.objects.filter(invoice=invoice).latest("pk")
         return response, payment
 

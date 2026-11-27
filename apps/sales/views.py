@@ -96,6 +96,20 @@ class InvoiceUpdateView(RoleRequiredMixin, LineDocumentMixin, UpdateView):
     def get_edit_url(self):
         return reverse("invoice_edit", args=[self.object.pk])
 
+    def get_context_data(self, **kwargs):
+        ctx = super().get_context_data(**kwargs)
+        # Ключи кнопок «Входящий платёж» и «Приходный ордер»: каждое открытие страницы —
+        # новые ключи, повтор одного нажатия не создаст второй платёж (finance/payment_keys.py)
+        from apps.finance import payment_keys
+        from apps.finance.models import Account
+
+        if self.object is not None and self.object.pk:
+            ctx["payment_keys"] = {
+                "bank": payment_keys.issue(self.request.user, self.object, Account.KIND_BANK),
+                "cash": payment_keys.issue(self.request.user, self.object, Account.KIND_CASH),
+            }
+        return ctx
+
 
 @require_POST
 @role_required(*SALES_ROLES)

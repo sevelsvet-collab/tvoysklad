@@ -1,11 +1,12 @@
 from decimal import Decimal
 from functools import cached_property
+from urllib.parse import urlsplit
 
 from django.contrib import messages
 from django.db import transaction
 from django.db.models import ProtectedError
 from django.shortcuts import get_object_or_404, redirect
-from django.urls import reverse, reverse_lazy
+from django.urls import Resolver404, resolve, reverse, reverse_lazy
 from django.views.decorators.http import require_POST
 from django.views.generic import CreateView, ListView, UpdateView
 
@@ -19,7 +20,7 @@ from apps.core.permissions import RoleRequiredMixin, role_required
 from apps.core.protection import protected_reason
 from apps.sales.models import Invoice
 
-from . import settlements
+from . import payment_keys, settlements
 from .forms import AccountCorrectionForm, AccountForm, PaymentForm, SettlementCorrectionForm
 from .models import Account, AccountCorrection, Payment, SettlementCorrection
 from .services import PaymentError
@@ -224,35 +225,72 @@ def payment_delete(request, pk):
 @require_POST
 @role_required(*MONEY_ROLES)
 def invoice_to_payment(request, pk, account_kind=Account.KIND_BANK):
-    """Платёж по счёту: на расчётный счёт или наличными в кассу (приходный ордер)."""
+    """Платёж по счёту: на расчётный счёт или наличными в кассу (приходный ордер).
+
+    Одно нажатие — один черновик (apps/finance/payment_keys.py). Ключ кнопки
+    проверяется до записи; забирается в одной транзакции с созданием платежа.
+    Повтор того же ключа ведёт к уже созданному платежу и ничего не меняет.
+    Права (role_required) и ключ проверяются при каждом запросе, в том числе
+    повторном."""
     invoice = get_object_or_404(Invoice, pk=pk)
-    # счёт или касса — только организации, выставившей счёт; нет — заводится для неё
-    account, created = Account.ensure_default(account_kind, invoice.organization)
-    if account is None:
-        messages.error(request, "Сначала заведите организацию в настройках")
-        return redirect("invoice_edit", pk=pk)
+    # после отказа по ключу — в карточку счёта, если пользователь может её открыть, иначе в платежи
+    back = return_to.card_or_list(request.user, "invoice", invoice.pk, "payment_list")
+    try:
+        token = payment_keys.check(request.POST.get(payment_keys.FIELD), request.user, invoice, account_kind)
+    except payment_keys.PaymentKeyError as exc:
+        messages.error(request, exc.message)
+        return redirect(back)
+    what = "приходный ордер" if account_kind == Account.KIND_CASH else "входящий платёж"
+    with transaction.atomic():
+        claimed, done = submit_once.claim_token(token)
+        if not claimed:
+            return _repeated_payment(request, done, what, back)
+        # счёт или касса — только организации, выставившей счёт; нет — заводится для неё
+        account, created = Account.ensure_default(account_kind, invoice.organization)
+        if account is None:
+            transaction.set_rollback(True)              # ключ не израсходован: платёж не создан
+            messages.error(request, "Сначала заведите организацию в настройках")
+            return redirect("invoice_edit", pk=pk)      # как раньше
+        remaining = invoice.total - invoice.paid_amount
+        if remaining <= 0:
+            # нулевой платёж «на всякий случай» не создаём; переплату можно
+            # оформить вручную обычным входящим платежом
+            transaction.set_rollback(True)
+            messages.info(request, f"{invoice} уже оплачен полностью — неоплаченного остатка нет. "
+                                   "Если нужна оплата сверх суммы счёта, создайте входящий платёж вручную")
+            return redirect("invoice_edit", pk=pk)      # как раньше
+        payment = Payment.objects.create(
+            kind=Payment.KIND_IN, organization=invoice.organization,
+            account=account, counterparty=invoice.customer, invoice=invoice,
+            amount=remaining,
+            purpose=f"Оплата по счёту № {invoice.number} от {invoice.date:%d.%m.%Y}",
+            settlement_purpose=Payment.PURPOSE_CUSTOMER_PAYMENT,     # счёт — продажа
+        )
+        # «Закрыть» в платеже вернёт в этот счёт: место возврата — в адресе карточки платежа
+        url = (reverse("payment_edit", args=[payment.pk])
+               + return_to.query_for(return_to.card_value("invoice", invoice.pk)))
+        submit_once.remember_token(token, url)
     if created:
         messages.info(request, f"Создана «{account.name}» — проверьте реквизиты "
                                "в разделе «Деньги → Счета и кассы»")
-    remaining = invoice.total - invoice.paid_amount
-    if remaining <= 0:
-        # нулевой платёж «на всякий случай» не создаём; переплату можно
-        # оформить вручную обычным входящим платежом
-        messages.info(request, f"{invoice} уже оплачен полностью — неоплаченного остатка нет. "
-                               "Если нужна оплата сверх суммы счёта, создайте входящий платёж вручную")
-        return redirect("invoice_edit", pk=pk)
-    payment = Payment.objects.create(
-        kind=Payment.KIND_IN, organization=invoice.organization,
-        account=account, counterparty=invoice.customer, invoice=invoice,
-        amount=remaining,
-        purpose=f"Оплата по счёту № {invoice.number} от {invoice.date:%d.%m.%Y}",
-        settlement_purpose=Payment.PURPOSE_CUSTOMER_PAYMENT,     # счёт — продажа
-    )
-    what = "приходный ордер" if account_kind == Account.KIND_CASH else "входящий платёж"
     messages.success(request, f"Создан {what} № {payment.number} — проверьте и проведите")
-    # «Закрыть» в платеже вернёт в этот счёт: место возврата — в адресе карточки платежа
-    return redirect(reverse("payment_edit", args=[payment.pk])
-                    + return_to.query_for(return_to.card_value("invoice", invoice.pk)))
+    return redirect(url)
+
+
+def _repeated_payment(request, done, what, back):
+    """Повтор уже выполненного нажатия: ведём к созданному платежу, ничего не меняя.
+    Если тот платёж удалён — понятный отказ, нового не создаём."""
+    url = done.url if done else ""
+    try:
+        match = resolve(urlsplit(url).path) if url else None
+    except Resolver404:
+        match = None
+    if match and match.url_name == "payment_edit" and Payment.objects.filter(pk=match.kwargs["pk"]).exists():
+        messages.info(request, f"Этот {what} уже создан этим нажатием — открыт он, новый не создан")
+        return redirect(url)
+    messages.error(request, f"{what.capitalize()}, созданный этим нажатием, уже удалён — новый не создан. "
+                            "Чтобы создать платёж, обновите страницу счёта и нажмите кнопку ещё раз")
+    return redirect(back)
 
 
 # ---------- Взаиморасчёты ----------

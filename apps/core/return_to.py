@@ -67,6 +67,13 @@ def _card_opens(user, url):
     return model is not None and model._default_manager.filter(pk=match.kwargs.get("pk")).exists()
 
 
+def card_or_list(user, kind, pk, list_url_name):
+    """Карточка документа, если пользователь может её открыть, иначе список —
+    куда вести после отказа операции, начатой из карточки."""
+    url = reverse(CARDS[kind], args=[int(pk)])
+    return url if _card_opens(user, url) else reverse(list_url_name)
+
+
 class ReturnTo:
     """Место возврата карточки: url — куда ведёт «Закрыть», query — что дописать
     к адресам, которые остаются на карточке (сохранение, проведение, отмена)."""

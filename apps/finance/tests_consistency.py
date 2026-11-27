@@ -27,6 +27,7 @@ from apps.sales.models import Invoice
 
 from . import services
 from .models import Account, Payment
+from .testing import press_payment
 from .services import PaymentError
 
 User = get_user_model()
@@ -464,8 +465,8 @@ class AccountOwnershipTests(FinanceBase):
 
     def test_payment_from_invoice_of_second_organization(self):
         invoice_b = self.make_invoice(organization=self.org_b)
-        self.client.post(reverse("invoice_to_payment", args=[invoice_b.pk]))
-        self.client.post(reverse("invoice_to_cash_order", args=[invoice_b.pk]))
+        press_payment(self.client, invoice_b.pk)
+        press_payment(self.client, invoice_b.pk, Account.KIND_CASH)
         accounts = set(Payment.objects.filter(invoice=invoice_b).values_list("account_id", flat=True))
         self.assertEqual(accounts, {self.bank_b.pk, self.cash_b.pk})
         self.assertEqual(set(Payment.objects.values_list("organization_id", flat=True)), {self.org_b.pk})
@@ -473,7 +474,7 @@ class AccountOwnershipTests(FinanceBase):
     def test_payment_from_invoice_creates_account_for_organization_without_one(self):
         Account.objects.filter(organization=self.org_b).delete()
         invoice_b = self.make_invoice(organization=self.org_b)
-        response = self.client.post(reverse("invoice_to_payment", args=[invoice_b.pk]), follow=True)
+        response = press_payment(self.client, invoice_b.pk, follow=True)
         payment = Payment.objects.get(invoice=invoice_b)
         self.assertEqual(payment.account.organization, self.org_b)
         self.assertNotEqual(payment.account_id, self.bank.pk)

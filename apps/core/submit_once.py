@@ -4,6 +4,11 @@
 с тем же токеном документ не создаёт и ведёт на уже созданный. Уникальный
 индекс в БД срабатывает даже при одновременных запросах: второй ждёт, пока
 первый завершит транзакцию, и получает конфликт.
+
+claim_token / remember_token — то же для токена, который вызывающий код
+получил и проверил сам (ключ действия «платёж из счёта»,
+apps/finance/payment_keys.py). Забирать токен нужно в той же транзакции, что
+и создание документа: при откате токен освобождается вместе с документом.
 """
 import uuid
 from datetime import timedelta
@@ -15,10 +20,30 @@ from django.utils import timezone
 from .models import SubmitToken
 
 FIELD = "submit_token"
+KEEP = timedelta(days=2)        # сколько хранятся забранные токены
 
 
 def new_token():
     return uuid.uuid4().hex
+
+
+def claim_token(token):
+    """Забирает токен. Возвращает (True, None), если забрал этот запрос, или
+    (False, запись) — токен уже забран раньше (запись может быть None, если её
+    успели удалить как устаревшую)."""
+    try:
+        with transaction.atomic():
+            SubmitToken.objects.create(token=token)
+    except IntegrityError:
+        return False, SubmitToken.objects.filter(token=token).first()
+    # попутно чистим старые токены
+    SubmitToken.objects.filter(created_at__lt=timezone.now() - KEEP).delete()
+    return True, None
+
+
+def remember_token(token, url):
+    """Запоминает, куда ведёт токен, — туда отправим повторный запрос."""
+    SubmitToken.objects.filter(token=token).update(url=url)
 
 
 def claim(request):
@@ -27,19 +52,14 @@ def claim(request):
     token = request.POST.get(FIELD, "").strip()[:64]
     if not token:
         return None
-    try:
-        with transaction.atomic():
-            SubmitToken.objects.create(token=token)
-    except IntegrityError:
-        done = SubmitToken.objects.filter(token=token).first()
-        return redirect(done.url if done and done.url else request.path)
-    # попутно чистим старые токены
-    SubmitToken.objects.filter(created_at__lt=timezone.now() - timedelta(days=2)).delete()
-    return None
+    claimed, done = claim_token(token)
+    if claimed:
+        return None
+    return redirect(done.url if done and done.url else request.path)
 
 
 def remember(request, url):
     """Запоминает, куда ведёт токен, — туда отправим повторный запрос."""
     token = request.POST.get(FIELD, "").strip()[:64]
     if token:
-        SubmitToken.objects.filter(token=token).update(url=url)
+        remember_token(token, url)

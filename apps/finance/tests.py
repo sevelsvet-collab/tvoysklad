@@ -11,6 +11,7 @@ from apps.partners.models import Counterparty
 from apps.sales.models import Invoice
 
 from .models import Account, AccountCorrection, Payment, SettlementCorrection
+from .testing import press_payment
 
 User = get_user_model()
 
@@ -112,7 +113,7 @@ class InvoiceToPaymentTests(TestCase):
         )
         invoice.lines.create(product=product, quantity=1, price=1000, vat_rate="none")
 
-        resp = self.client.post(reverse("invoice_to_payment", args=[invoice.pk]))
+        resp = press_payment(self.client, invoice.pk)
         self.assertEqual(resp.status_code, 302)
         payment = Payment.objects.get(invoice=invoice)
         self.assertEqual(payment.kind, Payment.KIND_IN)
