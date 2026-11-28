@@ -24,7 +24,7 @@ from apps.partners.models import Counterparty
 from apps.sales.models import Invoice
 
 from .models import Account, Payment
-from .testing import press_payment
+from .testing import key_from_card, key_from_money, send_key
 
 User = get_user_model()
 CLOSE = re.compile(r'<a href="([^"]*)"[^>]*>Закрыть</a>')
@@ -62,10 +62,12 @@ class ReturnBase(TestCase):
         user.groups.add(Group.objects.get(name=role))
         return user
 
-    def order_from(self, invoice, client=None, url_name="invoice_to_cash_order"):
-        """Кнопка «Приходный ордер» в карточке счёта: ответ и созданный платёж."""
+    def order_from(self, invoice, client=None, url_name="invoice_to_cash_order", key=key_from_card):
+        """Кнопка «Приходный ордер» в карточке счёта: ответ и созданный платёж.
+        key — откуда берётся ключ действия (бухгалтеру карточка закрыта — key_from_money)."""
         kind = Account.KIND_CASH if url_name == "invoice_to_cash_order" else Account.KIND_BANK
-        response = press_payment(client or self.client, invoice, kind)      # с ключом действия, как браузер
+        client = client or self.client
+        response = send_key(client, invoice, key(client, invoice, kind), kind)
         payment = Payment.objects.filter(invoice=invoice).latest("pk")
         return response, payment
 
@@ -211,7 +213,7 @@ class SafetyTests(ReturnBase):
     def test_no_access_to_invoice_falls_back_to_list(self):
         """Бухгалтер может провести ордер, но карточка счёта ему закрыта — возврат в платежи."""
         self.client.force_login(self.accountant)
-        response, payment = self.order_from(self.invoice_a)
+        response, payment = self.order_from(self.invoice_a, key=key_from_money)
         self.assertEqual(close_url(self.client.get(response["Location"])), reverse("payment_list"))
         self.assertEqual(close_url(self.card(payment, f"invoice:{self.invoice_a.pk}")), reverse("payment_list"))
 

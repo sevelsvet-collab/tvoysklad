@@ -5,9 +5,11 @@ from urllib.parse import urlsplit
 from django.contrib import messages
 from django.db import transaction
 from django.db.models import ProtectedError
+from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import Resolver404, resolve, reverse, reverse_lazy
-from django.views.decorators.http import require_POST
+from django.views.decorators.cache import never_cache
+from django.views.decorators.http import require_GET, require_POST
 from django.views.generic import CreateView, ListView, UpdateView
 
 from apps.core import return_to, roles, submit_once
@@ -222,6 +224,20 @@ def payment_delete(request, pk):
     return redirect(back.url)                # туда, откуда открыт платёж (или в список)
 
 
+@require_GET
+@never_cache
+@role_required(*MONEY_ROLES)
+def invoice_payment_key(request, pk, account_kind=Account.KIND_BANK):
+    """Ключ действия «платёж из счёта» — тем же ролям, что и само действие.
+
+    Бухгалтеру действие разрешено, а карточка счёта, где ключи лежат в кнопках, закрыта:
+    без этого адреса обязательность ключа отняла бы у него право. Ответ — только ключ:
+    номера, покупателя и сумм счёта в нём нет. Ключ не даёт прав: создание проверяет
+    роль, CSRF и ключ заново. Ничего не записывает."""
+    invoice = get_object_or_404(Invoice, pk=pk)
+    return JsonResponse({payment_keys.FIELD: payment_keys.issue(request.user, invoice, account_kind)})
+
+
 @require_POST
 @role_required(*MONEY_ROLES)
 def invoice_to_payment(request, pk, account_kind=Account.KIND_BANK):
@@ -245,6 +261,9 @@ def invoice_to_payment(request, pk, account_kind=Account.KIND_BANK):
         claimed, done = submit_once.claim_token(token)
         if not claimed:
             return _repeated_payment(request, done, what, back)
+        # ключ мог ждать другой запрос: оплату счёта читаем заново, иначе сумма черновика была бы
+        # остатком на момент до ожидания
+        invoice = get_object_or_404(Invoice, pk=pk)
         # счёт или касса — только организации, выставившей счёт; нет — заводится для неё
         account, created = Account.ensure_default(account_kind, invoice.organization)
         if account is None:

@@ -88,9 +88,10 @@ class ConcurrencyMixin:
             )
             return cursor.fetchone()[0]
 
-    def run_overlapping(self, first, second, pause_on):
+    def run_overlapping(self, first, second, pause_on, while_waiting=None):
         """first доходит до pause_on=(объект, имя функции) и ждёт; запускается
         second; убеждаемся, что second ждёт блокировку; first продолжается.
+        while_waiting — что сделать в потоке теста, пока second доказанно ждёт.
 
         Возвращает [результат first, результат second] — None или исключение.
         """
@@ -124,8 +125,12 @@ class ConcurrencyMixin:
                     waited = True
                     break
                 time.sleep(0.05)
-            release.set()
-            self._join(threads)
+            try:
+                if waited and while_waiting is not None:
+                    while_waiting()
+            finally:
+                release.set()
+                self._join(threads)
         self.assertTrue(
             waited,
             "вторая операция не ждала блокировку первой — пересечения не было "

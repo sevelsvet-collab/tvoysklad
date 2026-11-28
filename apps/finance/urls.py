@@ -20,6 +20,9 @@ urlpatterns = [
     path("money/invoices/<int:pk>/pay/", views.invoice_to_payment, name="invoice_to_payment"),
     path("money/invoices/<int:pk>/cash/", views.invoice_to_payment, {"account_kind": Account.KIND_CASH},
          name="invoice_to_cash_order"),
+    path("money/invoices/<int:pk>/pay/key/", views.invoice_payment_key, name="invoice_payment_key"),
+    path("money/invoices/<int:pk>/cash/key/", views.invoice_payment_key, {"account_kind": Account.KIND_CASH},
+         name="invoice_cash_order_key"),
 
     # Взаиморасчёты
     path("money/settlements/", views.SettlementsView.as_view(), name="settlements"),

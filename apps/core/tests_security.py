@@ -20,8 +20,10 @@ from django.urls import reverse
 from apps.catalog.models import Product, Unit
 from apps.core import roles
 from apps.core.constants import DOC_POSTED
-from apps.core.models import Organization, Warehouse
+from apps.core.models import Organization, SubmitToken, Warehouse
+from apps.finance import payment_keys
 from apps.finance.models import Account, AccountCorrection, Payment, SettlementCorrection
+from apps.finance.testing import key_from_card, key_from_money, send_key
 from apps.inventory.models import (
     AdjustmentLine, SerialNumber, StockAdjustment, StockBalance, StockMovement, Transfer, TransferLine,
 )
@@ -42,6 +44,11 @@ WATCHED = [
     Payment, AccountCorrection, SettlementCorrection, Account,
     Contract, ContractTemplate, Counterparty, Product,
 ]
+
+
+# Платёж из счёта создаётся только с ключом действия: без него ответ — переадресация с
+# отказом, и по одному статусу 302 нельзя судить, что операция выполнилась
+PAYMENT_OPERATIONS = {"invoice_to_payment": Account.KIND_BANK, "invoice_to_cash_order": Account.KIND_CASH}
 
 
 class SecurityBase(TestCase):
@@ -106,6 +113,34 @@ class SecurityBase(TestCase):
         client = Client()
         client.force_login(self.users[role])
         return client
+
+    def with_key(self, name, data, client=None):
+        """Данные запроса; для платежа из счёта — с действительным ключом действия.
+        client — кто отправит запрос; None — ключ менеджера (отказ не из-за ключа)."""
+        if name not in PAYMENT_OPERATIONS:
+            return data
+        key = key_from_money(client or self.as_role(MANAGER), self.invoice, PAYMENT_OPERATIONS[name])
+        return {**data, payment_keys.FIELD: key}
+
+    def assertPaymentCreated(self, name, response, existing):
+        """Создан ровно один черновик по этому счёту — с теми полями, что заполняет операция."""
+        kind = PAYMENT_OPERATIONS[name]
+        created = list(Payment.objects.exclude(pk__in=existing).select_related("account"))
+        self.assertEqual(len(created), 1, name)
+        payment = created[0]
+        self.assertEqual(
+            (payment.kind, payment.status, payment.account.kind, payment.account.organization_id,
+             payment.organization_id, payment.counterparty_id, payment.invoice_id, payment.amount,
+             payment.settlement_purpose),
+            (Payment.KIND_IN, "draft", kind, self.org.pk, self.org.pk, self.customer.pk, self.invoice.pk,
+             Decimal("100.00"), Payment.PURPOSE_CUSTOMER_PAYMENT), name)
+        self.assertEqual(payment.purpose, f"Оплата по счёту № {self.invoice.number} от "
+                                          f"{self.invoice.date:%d.%m.%Y}", name)
+        self.assertTrue(payment.number, name)
+        self.assertEqual(response.status_code, 302, name)
+        self.assertEqual(response.url.split("?")[0], reverse("payment_edit", args=[payment.pk]), name)
+        self.invoice.refresh_from_db()
+        self.assertEqual(self.invoice.paid_amount, Decimal("0"), name)      # черновик счёт не оплачивает
 
     def operations(self):
         """(название, адрес, данные POST, роль с доступом, роль без доступа)."""
@@ -209,6 +244,7 @@ class AnonymousAccessTests(SecurityBase):
         client, token = self.csrf_client()
         before = self.snapshot()
         for name, url, data, _allowed, _denied in self.operations():
+            data = self.with_key(name, data)
             with self.subTest(operation=name):
                 resp = client.post(url, {**data, "csrfmiddlewaretoken": token})
                 self.assertEqual(resp.status_code, 302, name)   # CSRF пройден, но пользователя нет
@@ -242,6 +278,7 @@ class WrongRoleTests(SecurityBase):
     def test_every_operation_forbidden_for_wrong_role(self):
         before = self.snapshot()
         for name, url, data, _allowed, denied in self.operations():
+            data = self.with_key(name, data)        # действительный ключ разрешённой роли
             with self.subTest(operation=name, role=denied):
                 resp = self.as_role(denied).post(url, data)
                 self.assertEqual(resp.status_code, 403, f"{name} доступна роли {denied}")
@@ -272,10 +309,14 @@ class AllowedRoleTests(SecurityBase):
         for name, url, data, allowed, _denied in self.operations():
             with self.subTest(operation=name, role=allowed):
                 savepoint = transaction.savepoint()     # операции разрушительны — каждую откатываем
-                resp = self.as_role(allowed).post(url, data)
+                client = self.as_role(allowed)
+                existing = list(Payment.objects.values_list("pk", flat=True))
+                resp = client.post(url, self.with_key(name, data, client))
                 self.assertIn(resp.status_code, (200, 302), name)
                 if resp.status_code == 302:
                     self.assertNotIn(reverse("login"), resp.url, name)
+                if name in PAYMENT_OPERATIONS:
+                    self.assertPaymentCreated(name, resp, existing)
                 transaction.savepoint_rollback(savepoint)
 
     def test_manager_posts_invoice(self):
@@ -311,6 +352,65 @@ class AllowedRoleTests(SecurityBase):
         for name, url, data, _allowed, _denied in self.operations():
             with self.subTest(operation=name):
                 savepoint = transaction.savepoint()
-                resp = self.as_role(ADMIN).post(url, data)
+                client = self.as_role(ADMIN)
+                existing = list(Payment.objects.values_list("pk", flat=True))
+                resp = client.post(url, self.with_key(name, data, client))
                 self.assertIn(resp.status_code, (200, 302), name)
+                if name in PAYMENT_OPERATIONS:
+                    self.assertPaymentCreated(name, resp, existing)
                 transaction.savepoint_rollback(savepoint)
+
+
+class PaymentFromInvoiceRolesTests(SecurityBase):
+    """Платёж из счёта: для каждой роли — путь к ключу и результат в базе."""
+
+    CARD = (ADMIN, MANAGER)                       # карточка счёта с кнопками
+    ALLOWED = (ADMIN, MANAGER, ACCOUNTANT)        # само действие
+
+    def test_allowed_roles_create_payment_with_key_they_can_get(self):
+        for role in self.ALLOWED:
+            for name, kind in PAYMENT_OPERATIONS.items():
+                for path in (key_from_card, key_from_money):
+                    with self.subTest(role=role, operation=name, path=path.__name__):
+                        client = self.as_role(role)
+                        if path is key_from_card and role not in self.CARD:
+                            card = client.get(reverse("invoice_edit", args=[self.invoice.pk]))
+                            self.assertEqual(card.status_code, 403)
+                            continue
+                        savepoint = transaction.savepoint()
+                        existing = list(Payment.objects.values_list("pk", flat=True))
+                        response = send_key(client, self.invoice, path(client, self.invoice, kind), kind)
+                        self.assertPaymentCreated(name, response, existing)
+                        transaction.savepoint_rollback(savepoint)
+
+    def test_allowed_roles_without_key_create_nothing(self):
+        before = self.snapshot()
+        for role in self.ALLOWED:
+            for name, url, _data, _allowed, _denied in self.operations():
+                if name in PAYMENT_OPERATIONS:
+                    response = self.as_role(role).post(url, {})
+                    self.assertEqual(response.status_code, 302, (role, name))
+                    self.assertEqual(self.snapshot(), before, (role, name))
+        self.assertFalse(SubmitToken.objects.exists())
+
+    def test_forbidden_create_nothing_even_with_valid_key(self):
+        """Запрещённым не помогает ни ключ менеджера, ни ключ, подписанный на них самих."""
+        nobody = User.objects.create_user("norole", password="pass12345")
+        people = {"кладовщик": self.users[STOREKEEPER], "без роли": nobody, "гость": None}
+        before = self.snapshot()
+        for who, user in people.items():
+            for name, kind in PAYMENT_OPERATIONS.items():
+                client = Client()
+                if user is not None:
+                    client.force_login(user)
+                keys = [key_from_money(self.as_role(MANAGER), self.invoice, kind)]
+                if user is not None:
+                    keys.append(payment_keys.issue(user, self.invoice, kind))    # низкий уровень: подпись верна
+                for key in keys:
+                    with self.subTest(who=who, operation=name):
+                        response = send_key(client, self.invoice, key, kind)
+                        self.assertEqual(response.status_code, 302 if user is None else 403)
+                        if user is None:
+                            self.assertIn(reverse("login"), response.url)
+                        self.assertEqual(self.snapshot(), before)
+        self.assertFalse(SubmitToken.objects.exists())
