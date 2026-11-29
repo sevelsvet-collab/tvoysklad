@@ -1,6 +1,8 @@
 # Копирование счёта покупателю
 
-Этап 3 согласованной очереди ([crm-roadmap.md](crm-roadmap.md), «Согласованная очередь с 25.11.2026»). Ветка `feature/invoice-copy` от `77d2dd4` (ветка `fix/invoice-payment-idempotency`): копирование проверяется вместе с [защитой создания ордеров](invoice-payment-idempotency.md), устанавливать их решено одним пакетом. Ветка опубликована 29.11.2026 (`e5d204a`), в `main` не включена, на сервер не установлена. Миграций нет. Следующий этап пакета — [list-and-money-adjustments.md](list-and-money-adjustments.md).
+Этап 3 согласованной очереди ([crm-roadmap.md](crm-roadmap.md), «Согласованная очередь с 25.11.2026»). Ветка `feature/invoice-copy` от `77d2dd4` (ветка `fix/invoice-payment-idempotency`): копирование проверялось вместе с [защитой создания ордеров](invoice-payment-idempotency.md). Вершина этапа — `e5d204a`. Миграций в этом этапе нет.
+
+**Установлено на рабочий сервер 29.11.2026** в общем пакете `78fa291` и включено в `main`. Проверки выпуска, ограничения и откат — [update-2026-10.md](update-2026-10.md), раздел 13. Следующий этап пакета — [list-and-money-adjustments.md](list-and-money-adjustments.md).
 
 ## Как это работает
 
