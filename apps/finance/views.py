@@ -23,7 +23,7 @@ from apps.core.protection import protected_reason
 from apps.sales.models import Invoice
 
 from . import payment_keys, settlements
-from .forms import AccountCorrectionForm, AccountForm, PaymentForm, SettlementCorrectionForm
+from .forms import AccountBalanceForm, AccountCorrectionForm, AccountForm, PaymentForm, SettlementCorrectionForm
 from .models import Account, AccountCorrection, Payment, SettlementCorrection
 from .services import PaymentError
 
@@ -377,8 +377,13 @@ class _CorrectionEditMixin(RoleRequiredMixin):
                 if duplicate:
                     return duplicate
             response = super().post(request, *args, **kwargs)
-            if creating and getattr(self, "object", None) is not None and self.object.pk:
-                submit_once.remember(request, self.get_success_url())
+            if creating:
+                if getattr(self, "object", None) is not None and self.object.pk:
+                    submit_once.remember(request, self.get_success_url())
+                else:
+                    # форма с ошибкой: ничего не создано — токен не расходуется, иначе исправленная
+                    # форма, отправленная со старой страницы, молча пропала бы как «повтор»
+                    transaction.set_rollback(True)
             return response
 
     def form_valid(self, form):
@@ -427,6 +432,8 @@ class AccountCorrectionEditBase(_CorrectionEditMixin):
         ctx = super().get_context_data(**kwargs)
         ctx["account_kind"] = self.account_kind
         ctx["is_cash"] = self.account_kind == Account.KIND_CASH
+        base = ctx["form"].base()               # учётный остаток; на изменение полей — account_balance_before
+        ctx["base"], ctx["base_raw"] = base, "" if base is None else f"{base:f}"
         return ctx
 
 
@@ -462,6 +469,18 @@ class SettlementCorrectionUpdateView(SettlementCorrectionEditBase, UpdateView):
     pass
 
 
+@require_GET
+@never_cache
+@role_required(*MONEY_ROLES)
+def account_balance_before(request):
+    """Учётный остаток кассы или счёта на дату и время — для показа в форме корректировки.
+    Только чтение. При сохранении сервер считает его заново, присланному не верит."""
+    form = AccountBalanceForm(request.GET)
+    if not form.is_valid():
+        return JsonResponse({"error": "Выберите кассу или счёт, дату и время"}, status=400)
+    return JsonResponse({"balance": f"{form.balance():f}"})
+
+
 @require_POST
 @role_required(*MONEY_ROLES)
 def account_correction_post(request, pk):
@@ -479,7 +498,11 @@ def account_correction_post(request, pk):
 @role_required(*MONEY_ROLES)
 def account_correction_unpost(request, pk):
     obj = get_object_or_404(AccountCorrection, pk=pk)
-    obj.unpost()
+    try:
+        obj.unpost()
+    except PaymentError as exc:                  # удалена или перенесена в другую кассу одновременно
+        messages.error(request, f"Не удалось снять с проведения: {exc}")
+        return redirect("account_correction_edit", pk=pk)
     messages.info(request, f"{obj} — снята с проведения")
     return redirect("account_correction_edit", pk=pk)
 

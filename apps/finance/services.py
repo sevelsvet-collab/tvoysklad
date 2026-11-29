@@ -58,9 +58,12 @@
 начальный остаток → проведённые платежи и корректировки по порядку
 money_key. Проведённая корректировка фиксирует фактический остаток:
 расчётный остаток перед ней = остаток по предшествующим документам,
-разница = факт − расчётный, после неё остаток равен факту. Черновики на
-деньги не влияют; для черновика корректировки расчётный остаток и разница —
-предварительные (по документам до её момента).
+разница = факт − расчётный, после неё остаток равен факту. Так — если введён
+фактический остаток (input_mode = actual). Если введена сумма корректировки
+(input_mode = amount), постоянна она: факт = расчётный + сумма
+(correction_result). Черновики на деньги не влияют; для черновика
+корректировки расчётные значения — предварительные (по документам до её
+момента).
 """
 from decimal import Decimal
 
@@ -89,6 +92,9 @@ class CorrectionError(PaymentError):
 CONCURRENT_CORRECTION_CHANGE = (
     "Корректировку одновременно перенёс в другую кассу другой пользователь. Откройте её заново и повторите"
 )
+
+
+CORRECTION_DELETED = "Корректировку удалил другой пользователь — изменения не сохранены"
 
 
 class UnsupportedBulkChange(PaymentError):
@@ -493,6 +499,18 @@ def money_key(date, time, created_at, rank, pk):
     return (date, time, created_at or timezone.now(), rank, pk or _LAST_ID)
 
 
+MODE_ACTUAL = "actual"      # введён фактический остаток: сумма корректировки вычисляется
+MODE_AMOUNT = "amount"      # введена сумма корректировки: фактический остаток вычисляется
+
+
+def correction_result(mode, actual, amount, before):
+    """(фактический остаток, сумма корректировки) при расчётном остатке before:
+    введённое человеком значение сохраняется, второе вычисляется."""
+    if mode == MODE_AMOUNT:
+        return before + amount, amount
+    return actual, actual - before
+
+
 def _history_events(account_id):
     payment_model = apps.get_model("finance", "Payment")
     correction_model = apps.get_model("finance", "AccountCorrection")
@@ -502,10 +520,11 @@ def _history_events(account_id):
             "pk", "kind", "amount", "date", "time", "created_at"):
         signed = amount if kind == payment_model.KIND_IN else -amount
         events.append((money_key(date, time, created, PAYMENT_RANK, pk), "payment", pk, signed, True))
-    for pk, status, actual, date, time, created in correction_model._base_manager.filter(
-            account_id=account_id).values_list("pk", "status", "actual_balance", "date", "time", "created_at"):
-        events.append((money_key(date, time, created, CORRECTION_RANK, pk), "correction", pk, actual,
-                       status == DOC_POSTED))
+    for pk, status, mode, actual, amount, date, time, created in correction_model._base_manager.filter(
+            account_id=account_id).values_list(
+            "pk", "status", "input_mode", "actual_balance", "amount", "date", "time", "created_at"):
+        events.append((money_key(date, time, created, CORRECTION_RANK, pk), "correction", pk,
+                       (mode, actual, amount), status == DOC_POSTED))
     return sorted(events, key=lambda event: event[0])
 
 
@@ -514,8 +533,9 @@ def account_history(account_id):
 
     {"opening": начальный остаток, "balance": остаток после всех проведённых
     документов, "corrections": {id корректировки: (расчётный остаток перед
-    ней, разница)}}. Для черновика корректировки значения предварительные:
-    по проведённым документам до её момента; на остаток черновик не влияет.
+    ней, сумма корректировки)}}; фактический остаток — их сумма. Для черновика
+    корректировки значения предварительные: по проведённым документам до её
+    момента; на остаток черновик не влияет.
     """
     opening = apps.get_model("finance", "Account")._base_manager.filter(pk=account_id).values_list(
         "opening_balance", flat=True).first() or ZERO
@@ -524,9 +544,10 @@ def account_history(account_id):
         if kind == "payment":
             balance += value
             continue
-        corrections[pk] = (balance, value - balance)
+        actual, amount = correction_result(*value, balance)
+        corrections[pk] = (balance, amount)
         if posted:
-            balance = value
+            balance = actual
     return {"opening": opening, "balance": balance, "corrections": corrections}
 
 
@@ -541,7 +562,7 @@ def balance_before(account_id, key, exclude_correction_pk=None):
         if kind == "payment":
             balance += value
         elif posted and pk != exclude_correction_pk:
-            balance = value
+            balance, _ = correction_result(*value, balance)
     return balance
 
 
@@ -566,8 +587,9 @@ def lock_account_history(account_ids, extra_correction_ids=()):
 
 
 def recalculate_accounts(account_ids):
-    """Пересчитывает историю касс: расчётный остаток и разницу каждой
-    корректировки (проведённой — окончательно, черновика — предварительно).
+    """Пересчитывает историю касс: расчётный остаток и вычисляемое значение каждой
+    корректировки (разницу или фактический остаток — correction_result;
+    проведённой — окончательно, черновика — предварительно). Введённое не меняется.
     Пишет только изменившееся и только в строки корректировок. Вызывать под
     блокировками lock_account_history в той же транзакции.
     Возвращает {id кассы: account_history}."""
@@ -576,18 +598,20 @@ def recalculate_accounts(account_ids):
     for account_id in sorted({int(pk) for pk in account_ids if pk}):
         history = account_history(account_id)
         histories[account_id] = history
-        stored = model._base_manager.filter(account_id=account_id).values_list("pk", "balance_before", "amount")
-        for pk, stored_before, stored_amount in stored:
+        stored = model._base_manager.filter(account_id=account_id).values_list(
+            "pk", "balance_before", "actual_balance", "amount")
+        for pk, *written in stored:
             before, amount = history["corrections"][pk]
-            if (stored_before, stored_amount) != (before, amount):
-                model._base_manager.filter(pk=pk).update(balance_before=before, amount=amount)
+            if written != [before, before + amount, amount]:
+                model._base_manager.filter(pk=pk).update(
+                    balance_before=before, actual_balance=before + amount, amount=amount)
     return histories
 
 
 def correction_history_differences():
     """Диагностика: записанные значения против правила «остаток на момент» —
-    только чтение. [(касса, записанный остаток, остаток по правилу,
-    [(корректировка, (записано: расчётный, разница), (по правилу: расчётный, разница))])]."""
+    только чтение. [(касса, записанный остаток, остаток по правилу, [(корректировка,
+    (записано: расчётный, факт, разница), (по правилу: расчётный, факт, разница))])]."""
     account_model = apps.get_model("finance", "Account")
     correction_model = apps.get_model("finance", "AccountCorrection")
     found = []
@@ -596,9 +620,11 @@ def correction_history_differences():
         history = account_history(account.pk)
         rows = []
         for correction in correction_model._base_manager.filter(account_id=account.pk).order_by("pk"):
-            expected = history["corrections"][correction.pk]
-            if (correction.balance_before, correction.amount) != expected:
-                rows.append((correction, (correction.balance_before, correction.amount), expected))
+            before, amount = history["corrections"][correction.pk]
+            expected = (before, before + amount, amount)
+            written = (correction.balance_before, correction.actual_balance, correction.amount)
+            if written != expected:
+                rows.append((correction, written, expected))
         stored_balance = account.balance
         if rows or stored_balance != history["balance"]:
             found.append((account, stored_balance, history["balance"], rows))
@@ -607,7 +633,7 @@ def correction_history_differences():
 
 def fix_correction_history(account_ids):
     """Исправление: пересчёт истории касс — каждая касса в своей транзакции,
-    целиком или никак. Фактические остатки, даты и платежи не меняются."""
+    целиком или никак. Введённые значения, даты и платежи не меняются."""
     fixed = []
     for account_id in sorted(account_ids):
         with transaction.atomic():

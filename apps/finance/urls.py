@@ -33,6 +33,7 @@ urlpatterns = [
          views.AccountCorrectionCreateView.as_view(account_kind=Account.KIND_CASH), name="cash_correction_create"),
     path("money/corrections/bank/new/",
          views.AccountCorrectionCreateView.as_view(account_kind=Account.KIND_BANK), name="bank_correction_create"),
+    path("money/corrections/account/balance/", views.account_balance_before, name="account_balance_before"),
     path("money/corrections/account/<int:pk>/",
          views.AccountCorrectionUpdateView.as_view(), name="account_correction_edit"),
     path("money/corrections/account/<int:pk>/post/",

@@ -1,10 +1,11 @@
 import json
+from decimal import Decimal
 from functools import cached_property
 
 from django import forms
 from django.core.exceptions import ValidationError
 
-from apps.core.forms import DocumentHeaderMixin, BootstrapFormMixin
+from apps.core.forms import DocumentHeaderMixin, BootstrapFormMixin, document_time
 from apps.core.models import Organization
 from apps.partners.models import Counterparty
 from apps.sales.models import Invoice
@@ -173,16 +174,33 @@ class PaymentForm(DocumentHeaderMixin, BootstrapFormMixin, forms.ModelForm):
 
 
 class AccountCorrectionForm(DocumentHeaderMixin, BootstrapFormMixin, forms.ModelForm):
-    """Корректировка остатка кассы/счёта: вводится фактический остаток."""
+    """Корректировка остатка кассы/счёта: вводится фактический остаток или сумма корректировки.
+
+    Что введено, говорит input_mode (его ставит static/js/account-correction.js по
+    последнему изменённому полю). Из запроса берётся только это поле; второе поле
+    и показанный учётный остаток сервер не читает, а вычисляет сам. Окончательно
+    считает модель при сохранении и проведении — под блокировкой кассы."""
+
+    INPUTS = {AccountCorrection.MODE_ACTUAL: "actual_balance", AccountCorrection.MODE_AMOUNT: "amount"}
 
     class Meta:
         model = AccountCorrection
-        fields = ["date", "number", "time", "organization", "account", "actual_balance", "comment"]
-        widgets = {"date": forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d")}
+        fields = ["date", "number", "time", "organization", "account", "input_mode", "actual_balance", "amount",
+                  "comment"]
+        widgets = {"date": forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"),
+                   "input_mode": forms.HiddenInput}
 
     def __init__(self, *args, account_kind=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields["date"].input_formats = ["%Y-%m-%d"]
+        mode = self.fields["input_mode"]
+        for code in ("required", "invalid_choice"):
+            mode.error_messages[code] = ("Не указано, что введено: фактический остаток или сумма корректировки. "
+                                         "Введите нужное значение ещё раз")
+        for name in self.INPUTS.values():
+            self.fields[name].required = False          # обязательно только введённое — clean()
+            if not self.instance.pk:
+                self.fields[name].initial = None        # ноль — введённое значение, а не «ничего не введено»
         # account_kind ("cash"/"bank") ограничивает выбор — касса или счёт
         kind = account_kind or (self.instance.account.kind if self.instance.pk else None)
         qs = Account.objects.filter(is_active=True).select_related("organization")
@@ -198,6 +216,77 @@ class AccountCorrectionForm(DocumentHeaderMixin, BootstrapFormMixin, forms.Model
             default = qs.filter(is_default=True).first() or qs.first()
             if default:
                 self.fields["account"].initial = default
+
+    def _base_at(self, account, date, time):
+        if account is None or date is None or time is None:
+            return None
+        key = services.money_key(date, time, self.instance.created_at, services.CORRECTION_RANK, self.instance.pk)
+        return services.balance_before(account.pk, key, exclude_correction_pk=self.instance.pk)
+
+    def base(self):
+        """Учётный остаток для показа в форме — на её кассу, дату и время, без самой этой
+        корректировки; None — касса, дата или время не заданы. Только чтение."""
+        if self.is_bound:
+            data = getattr(self, "cleaned_data", {})
+            return self._base_at(data.get("account"), data.get("date"), data.get("time"))
+        if self.instance.pk:
+            return self._base_at(self.instance.account, self.instance.date, self.instance.time)
+        # поле времени отправит часы и минуты — на этот момент документ и запишется
+        time = self.get_initial_for_field(self.fields["time"], "time").replace(second=0)
+        return self._base_at(self.get_initial_for_field(self.fields["account"], "account"),
+                             self.get_initial_for_field(self.fields["date"], "date"), time)
+
+    def clean(self):
+        cleaned = super().clean()
+        mode = cleaned.get("input_mode")
+        if mode not in self.INPUTS:
+            return cleaned
+        entered = self.INPUTS[mode]
+        computed, = set(self.INPUTS.values()) - {entered}
+        self._errors.pop(computed, None)                # вычисляемое поле запроса не читаем вовсе
+        cleaned[computed] = getattr(self.instance, computed)
+        value = cleaned.get(entered)
+        if value is None:
+            if entered not in self._errors:
+                self.add_error(entered, self.fields[entered].error_messages["required"])
+            return cleaned
+        base = self._base_at(cleaned.get("account"), cleaned.get("date"), cleaned.get("time"))
+        if base is None:
+            return cleaned                              # касса, дата или время с ошибкой — форма не пройдёт
+        actual, amount = services.correction_result(mode, actual=value, amount=value, before=base)
+        result = {"actual_balance": actual, "amount": amount}[computed]
+        field = AccountCorrection._meta.get_field(computed)
+        if abs(result) >= Decimal(10) ** (field.max_digits - field.decimal_places):
+            self.add_error(entered, f"{field.verbose_name} получится слишком большим числом: {result:f}")
+        else:
+            cleaned[computed] = result
+        return cleaned
+
+    def save(self, commit=True):
+        """Правка записывает только поля формы: проведение, снятие с проведения и удаление,
+        выполненные другим пользователем тем временем, она не отменяет."""
+        if not commit or self.instance.pk is None:
+            return super().save(commit=commit)
+        super().save(commit=False)
+        self.instance.save(update_fields=list(self._meta.fields))
+        return self.instance
+
+
+class AccountBalanceForm(forms.Form):
+    """Запрос учётного остатка для формы корректировки (views.account_balance_before)."""
+
+    account = forms.ModelChoiceField(Account.objects.all())
+    date = forms.DateField(input_formats=["%Y-%m-%d"])
+    time = forms.TimeField(input_formats=["%H:%M", "%H:%M:%S"], required=False)
+    correction = forms.ModelChoiceField(AccountCorrection._base_manager.all(), required=False)
+
+    def balance(self):
+        data = self.cleaned_data
+        correction = data["correction"]
+        key = services.money_key(data["date"], document_time(data["time"], correction and correction.time),
+                                 correction and correction.created_at, services.CORRECTION_RANK,
+                                 correction and correction.pk)
+        return services.balance_before(data["account"].pk, key, exclude_correction_pk=correction and correction.pk)
 
 
 class SettlementCorrectionForm(DocumentHeaderMixin, BootstrapFormMixin, forms.ModelForm):

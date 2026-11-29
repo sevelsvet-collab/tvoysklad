@@ -26,7 +26,9 @@
 
 Он пересчитывает расчётные остатки и разницы корректировок — каждая касса
 целиком в своей транзакции — и больше ничего не меняет: введённые
-фактические остатки, даты, время и платежи остаются прежними.
+фактические остатки и суммы корректировок, даты, время и платежи остаются
+прежними. У корректировки, в которой введена сумма, пересчитывается
+фактический остаток.
 
 Недопустимые суммы команда не исправляет: знак не меняется, входящий платёж
 не превращается в исходящий. Такой платёж снимают с проведения и исправляют
@@ -130,13 +132,16 @@ class Command(BaseCommand):
                 f"  {account} ({account.organization}, id {account.pk}): остаток записан {stored_balance:f}, "
                 f"по правилу {expected_balance:f}"
             )
-            for correction, (stored_before, stored_amount), (before, amount) in rows:
+            for correction, (stored_before, stored_actual, stored_amount), (before, actual, amount) in rows:
                 state = "проведена" if correction.is_posted else "черновик, предварительно"
+                entered = (f"введена сумма {stored_amount:f}" if correction.input_mode == services.MODE_AMOUNT
+                           else f"факт {stored_actual:f}")
+                fact = "" if stored_actual == actual else f", факт {actual:f} вместо {stored_actual:f}"
                 self.stdout.write(
                     f"    корректировка № {correction.number} от {correction.date:%d.%m.%Y} "
-                    f"{correction.time:%H:%M} (id {correction.pk}, {state}, факт {correction.actual_balance:f}): "
+                    f"{correction.time:%H:%M} (id {correction.pk}, {state}, {entered}): "
                     f"записано — расчётный {stored_before:f}, разница {stored_amount:f}; по правилу — "
-                    f"расчётный {before:f}, разница {amount:f}"
+                    f"расчётный {before:f}, разница {amount:f}{fact}"
                 )
 
         self.stdout.write("")
@@ -149,7 +154,7 @@ class Command(BaseCommand):
         elif history:
             self.stdout.write(self.style.WARNING(
                 f"Корректировок не по правилу «остаток на момент»: касс — {len(history)}. Ничего не изменено. "
-                "Пересчёт: --fix-corrections --i-have-a-backup (факты, даты и платежи не меняются)."
+                "Пересчёт: --fix-corrections --i-have-a-backup (введённые значения, даты и платежи не меняются)."
             ))
         if fix:
             with transaction.atomic():

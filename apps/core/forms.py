@@ -22,6 +22,16 @@ class BootstrapFormMixin:
                 widget.attrs.setdefault("class", "form-control")
 
 
+def document_time(value, stored):
+    """Время документа из поля формы (часы и минуты): пустое — прежнее или текущее;
+    не изменённое — прежнее вместе с секундами (см. DocumentHeaderMixin.clean_time)."""
+    if value is None:
+        return stored or current_time()
+    if stored and (value.hour, value.minute, value.second) == (stored.hour, stored.minute, 0):
+        return stored
+    return value
+
+
 class DocumentHeaderMixin:
     """Номер, дата и время документа в заголовке — как в МойСклад:
     «Счёт покупателю № [___] от [дата] [время]».
@@ -57,13 +67,7 @@ class DocumentHeaderMixin:
         каждое сохранение обрезало бы секунды и могло бы переставить документ
         раньше другого, созданного в ту же минуту (порядок операций на складе
         определяется датой и временем документа)."""
-        value = self.cleaned_data.get("time")
-        stored = self.instance.time if self.instance.pk else None
-        if value is None:
-            return stored or current_time()
-        if stored and (value.hour, value.minute, value.second) == (stored.hour, stored.minute, 0):
-            return stored
-        return value
+        return document_time(self.cleaned_data.get("time"), self.instance.time if self.instance.pk else None)
 
     def number_scope(self):
         """Серия номеров: у видов (приход/расход) — своя."""

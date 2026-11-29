@@ -232,7 +232,8 @@ class EveningTests(Book, TestCase):
 
         def form(cash, action, comment=""):
             return {"date": "2026-10-14", "number": "", "time": "18:00", "organization": self.org.pk,
-                    "account": cash.pk, "actual_balance": "500", "comment": comment, "action": action}
+                    "account": cash.pk, "input_mode": "actual", "actual_balance": "500", "comment": comment,
+                    "action": action}
 
         def count(cash):
             self.client.post(reverse("cash_correction_create"), form(cash, "save_post"))
@@ -465,7 +466,7 @@ class RejectionAndReadingTests(Book, TestCase):
         writes = [q["sql"] for q in queries.captured_queries
                   if q["sql"].lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE"))]
         self.assertEqual(writes, [])
-        self.assertContains(page, "Расчётный остаток на 14.10.2026 18:00")
+        self.assertContains(page, "Учётный остаток, ₽")
         self.assertContains(page, "может уточниться")
 
     def test_form_shows_fact_balance_before_and_difference(self):

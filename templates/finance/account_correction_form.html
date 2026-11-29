@@ -1,40 +1,63 @@
 {% extends "base.html" %}
+{% load static %}
 {% load humanize %}
+{% load l10n %}
 {% block title %}Корректировка остатка — Склад{% endblock %}
 {% block page_title %}{% include "documents/_doc_heading.html" with title="Корректировка остатка" %}{% endblock %}
 {% block content %}
 <form id="doc-action" method="post">{% csrf_token %}</form>
-<form method="post" id="doc-form">
+{% comment %}
+data-unsaved: форма показана с ошибкой — введённое ещё не сохранено. autocomplete="off": браузер не
+восстанавливает поля сам, иначе режим ввода разошёлся бы со значениями.
+{% endcomment %}
+<form method="post" id="doc-form" autocomplete="off"{% if form.is_bound %} data-unsaved{% endif %}>
   {% csrf_token %}
   <div class="mb-3">
     {% url 'correction_list' as list_url %}
     {% include "documents/_doc_toolbar.html" with post_url_name="account_correction_post" unpost_url_name="account_correction_unpost" delete_url_name="account_correction_delete" list_url=list_url save_post_label="Сохранить и провести" post_label="Провести" posted_label="Проведена" %}
   </div>
   {% if form.non_field_errors %}<div class="alert alert-danger">{{ form.non_field_errors }}</div>{% endif %}
-  <div class="card mb-3" style="max-width:640px;">
+  <div class="card mb-3" style="max-width:860px;">
     <div class="card-body">
       <div class="row g-3">
         <div class="col-md-8"><label class="form-label">Организация</label>{{ form.organization }}</div>
         <div class="col-12"><label class="form-label">{% if is_cash %}Касса{% else %}Расчётный счёт{% endif %}</label>{{ form.account }}
           {% if form.account.errors %}<div class="text-danger small">{{ form.account.errors.0 }}</div>{% endif %}</div>
 
-        <div class="col-md-6"><label class="form-label">Фактический остаток на дату и время документа, ₽</label>{{ form.actual_balance }}
-          {% if form.actual_balance.errors %}<div class="text-danger small">{{ form.actual_balance.errors.0 }}</div>{% endif %}
-          <div class="form-text">Сколько фактически было в кассе или на счёте в указанные дату и время.</div></div>
-        {% if object %}
-        <div class="col-md-6" data-balance-before>
-          <label class="form-label">Расчётный остаток на {{ object.date|date:"d.m.Y" }} {{ object.time|time:"H:i" }}</label>
-          <div class="form-control-plaintext fw-semibold">{{ object.balance_before|floatformat:2|intcomma }} ₽</div>
-          <div class="form-text">По документам раньше этого момента{% if not object.is_posted %} — предварительно{% endif %}.</div>
+        {% comment %}
+        Вводится фактический остаток или сумма; второе поле считает static/js/account-correction.js, а при
+        сохранении — сервер: учётный остаток и вычисленное поле из запроса он не читает.
+        {% endcomment %}
+        <div class="col-12">
+          <div class="row g-3" id="correction-calc" data-balance-url="{% url 'account_balance_before' %}"
+               data-correction="{{ object.pk|default_if_none:''|unlocalize }}" data-base="{{ base_raw }}">
+            {{ form.input_mode }}
+            {% if form.input_mode.errors %}<div class="col-12"><div class="alert alert-danger py-2 mb-0">{{ form.input_mode.errors.0 }}</div></div>{% endif %}
+            <div class="col-md-4" data-balance-before>
+              <span class="form-label d-inline-block">Учётный остаток, ₽</span>
+              <output class="form-control-plaintext fw-semibold d-block" id="calc-base" for="{{ form.account.id_for_label }} {{ form.date.id_for_label }} {{ form.time.id_for_label }}">{% if base is None %}—{% else %}{{ base|floatformat:2|intcomma }}{% endif %}</output>
+              <div class="form-text">На дату и время документа — по документам раньше этого момента. Только чтение.</div>
+            </div>
+            <div class="col-md-4"><label class="form-label" for="{{ form.actual_balance.id_for_label }}">Фактический остаток на дату и время документа, ₽</label>{{ form.actual_balance }}
+              {% if form.actual_balance.errors %}<div class="text-danger small">{{ form.actual_balance.errors.0 }}</div>{% endif %}
+              <div class="form-text">Сколько фактически было в кассе или на счёте. <span class="text-primary" data-entered="actual"></span></div></div>
+            <div class="col-md-4"><label class="form-label" for="{{ form.amount.id_for_label }}">Сумма корректировки, ₽</label>{{ form.amount }}
+              {% if form.amount.errors %}<div class="text-danger small">{{ form.amount.errors.0 }}</div>{% endif %}
+              <div class="form-text">Плюс — увеличить остаток, минус — уменьшить. <span class="text-primary" data-entered="amount"></span></div></div>
+          </div>
         </div>
+        {% if object %}
         <div class="col-12" data-correction-amount>
           <div class="alert {% if object.amount < 0 %}alert-warning{% else %}alert-success{% endif %} py-2 mb-0">
-            {% if object.amount > 0 %}Излишек{% elif object.amount < 0 %}Недостача{% else %}Расхождения нет{% endif %}:
+            Сохранено. {% if object.input_mode == "amount" %}Изменение остатка{% elif object.amount > 0 %}Излишек{% elif object.amount < 0 %}Недостача{% else %}Расхождения нет{% endif %}:
             <b>{% if object.amount > 0 %}+{% endif %}{{ object.amount|floatformat:2|intcomma }} ₽</b>
             {% if object.is_posted %} — учтена в остатке счёта{% else %} (предварительно; проведите, чтобы применить){% endif %}
-            <div class="small mt-1">Разница = фактический остаток − расчётный. Она может уточниться, если изменятся
+            <div class="small mt-1">Учётный остаток {{ object.balance_before|floatformat:2|intcomma }} ₽, фактический {{ object.actual_balance|floatformat:2|intcomma }} ₽.
+              {% if object.input_mode == "amount" %}Введена сумма корректировки: она не меняется. Фактический остаток может
+              уточниться, если изменятся документы раньше этого момента (платежи, начальный остаток, более ранние
+              корректировки).{% else %}Введён фактический остаток: он не меняется. Разница может уточниться, если изменятся
               документы раньше этого момента (платежи, начальный остаток, более ранние корректировки); остаток после
-              корректировки всегда начинается с введённого факта.</div>
+              корректировки всегда начинается с введённого факта.{% endif %}</div>
           </div>
         </div>
         {% endif %}
@@ -44,3 +67,4 @@
   </div>
 </form>
 {% endblock %}
+{% block scripts %}<script src="{% static 'js/account-correction.js' %}{% if asset_version %}?v={{ asset_version }}{% endif %}"></script>{% endblock %}

@@ -681,8 +681,8 @@ class AccountCorrectionQuerySet(models.QuerySet):
     не поддерживаются (отказ до записи)."""
 
     # поля, от которых зависят проверки или история кассы
-    _HISTORY = {"organization", "organization_id", "account", "account_id", "status", "actual_balance",
-                "date", "time", "balance_before", "amount", "created_at"}
+    _HISTORY = {"organization", "organization_id", "account", "account_id", "status", "input_mode",
+                "actual_balance", "date", "time", "balance_before", "amount", "created_at"}
 
     def _checked(self, values):
         from . import services
@@ -791,22 +791,34 @@ class AccountCorrectionQuerySet(models.QuerySet):
 
 
 class AccountCorrection(models.Model):
-    """Корректировка остатка кассы или расчётного счёта: «в указанные дату и
-    время фактически было actual_balance» (правило «остаток на момент»).
+    """Корректировка остатка кассы или расчётного счёта (правило «остаток на момент»).
 
-    actual_balance — введённый человеком факт, автоматически не меняется;
-    balance_before — расчётный остаток непосредственно перед корректировкой
-    (по документам раньше неё в общем порядке services.money_key);
-    amount = actual_balance − balance_before: плюс — излишек, минус —
-    недостача. Проведённая корректировка входит в остаток кассы суммой
-    amount, поэтому сразу после неё остаток равен факту, а документы после
-    неё меняют остаток от этого факта. Изменение предшествующей истории
-    (платежи, начальный остаток, более ранние корректировки) пересчитывает
-    разницу — services.recalculate_accounts в той же транзакции. У черновика
-    balance_before и amount предварительные.
+    Всегда actual_balance = balance_before + amount, где balance_before —
+    расчётный (учётный) остаток непосредственно перед корректировкой (по
+    документам раньше неё в общем порядке services.money_key). Человек вводит
+    одно значение, второе вычисляется; что введено — input_mode:
+
+    * actual — «в указанные дату и время фактически было actual_balance»:
+      факт постоянен, сумма amount пересчитывается (плюс — излишек, минус —
+      недостача). Так работают все корректировки до 29.11.2026;
+    * amount — «изменить остаток на amount»: постоянна сумма, пересчитывается
+      фактический остаток.
+
+    Проведённая корректировка входит в остаток кассы суммой amount. Изменение
+    предшествующей истории (платежи, начальный остаток, более ранние
+    корректировки) пересчитывает вычисляемое значение —
+    services.recalculate_accounts в той же транзакции; введённое не меняется.
+    У черновика balance_before и вычисляемое значение предварительные.
     """
 
     DOC_TYPE = "account_correction"
+
+    MODE_ACTUAL = "actual"          # те же значения — services.MODE_*
+    MODE_AMOUNT = "amount"
+    MODE_CHOICES = [
+        (MODE_ACTUAL, "Фактический остаток"),
+        (MODE_AMOUNT, "Сумма корректировки"),
+    ]
 
     number = models.CharField("Номер", max_length=32, blank=True)
     date = models.DateField("Дата", default=timezone.localdate)
@@ -816,6 +828,10 @@ class AccountCorrection(models.Model):
     balance_before = models.DecimalField("Расчётный остаток", max_digits=15, decimal_places=2, default=0)
     actual_balance = models.DecimalField("Фактический остаток", max_digits=15, decimal_places=2, default=0)
     amount = models.DecimalField("Сумма корректировки", max_digits=15, decimal_places=2, default=0)
+    # db_default: строки, записанные без этого поля (старые данные, прежняя версия программы
+    # при откате кода), — «фактический остаток», как и было
+    input_mode = models.CharField("Что введено", max_length=8, choices=MODE_CHOICES,
+                                  default=MODE_ACTUAL, db_default=MODE_ACTUAL)
     comment = models.CharField("Комментарий", max_length=512, blank=True)
     status = models.CharField("Статус", max_length=16, choices=DOC_STATUS_CHOICES, default=DOC_DRAFT)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -826,6 +842,13 @@ class AccountCorrection(models.Model):
         verbose_name = "Корректировка остатка"
         verbose_name_plural = "Корректировки остатков"
         ordering = ["-date", "-time", "-id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(input_mode__in=["actual", "amount"]),
+                name="finance_accountcorrection_input_mode_valid",
+                violation_error_message="Укажите, что введено: фактический остаток или сумма корректировки",
+            ),
+        ]
 
     def __str__(self):
         return f"Корректировка остатка № {self.number} от {self.date:%d.%m.%Y}"
@@ -833,15 +856,16 @@ class AccountCorrection(models.Model):
     def recalc(self):
         """Предварительный расчёт в памяти, по данным базы и без записи:
         расчётный остаток непосредственно перед моментом этой корректировки
-        (её дата, время, момент создания) и разница. Начальный остаток
-        кассы берётся из базы, а не из объекта кассы в памяти. Окончательные
-        значения проведённой корректировки записывает save() — пересчётом
-        истории кассы."""
+        (её дата, время, момент создания) и вычисляемое значение — разница
+        или фактический остаток. Начальный остаток кассы берётся из базы, а
+        не из объекта кассы в памяти. Окончательные значения проведённой
+        корректировки записывает save() — пересчётом истории кассы."""
         from . import services
 
         key = services.money_key(self.date, self.time, self.created_at, services.CORRECTION_RANK, self.pk)
         self.balance_before = services.balance_before(self.account_id, key, exclude_correction_pk=self.pk)
-        self.amount = self.actual_balance - self.balance_before
+        self.actual_balance, self.amount = services.correction_result(
+            self.input_mode, self.actual_balance, self.amount, self.balance_before)
 
     @property
     def is_surplus(self):
@@ -869,8 +893,11 @@ class AccountCorrection(models.Model):
         записано: при update_fields поля вне списка берутся из базы. Снятие с
         проведения (только статус «черновик») не проверяется: им исправляют
         старые несовместимые корректировки. Отказ — services.CorrectionError,
-        ничего не записывается. balance_before и amount объекта после
-        сохранения — значения из пересчёта.
+        ничего не записывается. balance_before, actual_balance и amount
+        объекта после сохранения — значения из пересчёта.
+
+        Частичная запись (update_fields) удалённой другим пользователем
+        корректировки — отказ: проведение или правка её не воскрешают.
         """
         from . import services
 
@@ -890,12 +917,15 @@ class AccountCorrection(models.Model):
                     if fresh["account_id"] not in accounts:
                         raise services.CorrectionError({"__all__": services.CONCURRENT_CORRECTION_CHANGE})
                     values = services.written_correction_values(self, fresh, update_fields)
+                elif update_fields is not None:
+                    raise services.CorrectionError({"__all__": services.CORRECTION_DELETED})
             services.check_correction_links([(values, None)], update_fields)
             super().save(*args, **kwargs)
             histories = services.recalculate_accounts(accounts)
             own = histories.get(values["account_id"], {}).get("corrections", {}).get(self.pk)
             if own is not None:
                 self.balance_before, self.amount = own
+                self.actual_balance = self.balance_before + self.amount
 
     def delete(self, *args, **kwargs):
         """Удаление разрешено всегда; история кассы пересчитывается в той же

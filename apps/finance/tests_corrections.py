@@ -84,7 +84,8 @@ class CorrectionBase:
 
     def form_data(self, organization, account, action="save", actual="500"):
         return {"date": "2026-10-16", "number": "", "time": "12:00", "organization": organization.pk,
-                "account": account.pk, "actual_balance": actual, "comment": "", "action": action}
+                "account": account.pk, "input_mode": "actual", "actual_balance": actual, "comment": "",
+                "action": action}
 
 
 class ReportedCaseTests(CorrectionBase, TestCase):
