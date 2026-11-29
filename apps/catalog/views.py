@@ -8,7 +8,7 @@ from django.views.decorators.http import require_POST
 from django.views.generic import CreateView, FormView, ListView, UpdateView
 
 from apps.core import roles
-from apps.core.bulk import back, selected_ids
+from apps.core.bulk import InvalidIds, back, refuse_ids, selected_ids
 from apps.core.embed_window import modal_token
 from apps.core.listing import ChoiceFilter, FilteredListMixin, TextFilter
 from apps.core.models import Organization
@@ -225,7 +225,10 @@ class CatalogImportView(RoleRequiredMixin, FormView):
 @role_required(*EDIT_ROLES)
 def product_bulk(request, action):
     """Отмеченные товары: в архив, из архива или удалить (если их нет в документах)."""
-    ids = selected_ids(request)
+    try:
+        ids = selected_ids(request, Product)
+    except InvalidIds:
+        return refuse_ids(request, "product_list")
     products = Product.objects.filter(pk__in=ids)
     if not ids:
         messages.warning(request, "Ничего не выбрано")

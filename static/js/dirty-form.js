@@ -16,7 +16,14 @@
     );
   }
 
+  // Отметка строк списка (static/js/list.js) — выбор для действия, а не правка данных.
+  // Остальные флажки меняют сохраняемые данные и считаются правкой, как и прежде.
+  function isRowSelection(el) {
+    return !!(el && el.matches && el.matches('.list-check, [data-list-select-all]'));
+  }
+
   function markDirty(e) {
+    if (isRowSelection(e.target)) return;
     const form = e.target && e.target.form;
     if (isEditForm(form)) { dirty = true; dirtyForm = form; }
   }

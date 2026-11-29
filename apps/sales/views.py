@@ -11,7 +11,7 @@ from django.views.generic import CreateView, ListView, UpdateView
 
 from apps.core import return_to, roles, submit_once
 from apps.core.based_on import create_based_on, create_return
-from apps.core.bulk import bulk_delete_view
+from apps.core.bulk import InvalidIds, bulk_delete_view, parse_ids, refuse_ids, selected_ids
 from apps.core.document_edit import LineDocumentMixin
 from apps.core.listing import FilteredListMixin, delete_action, document_filters
 from apps.core.models import SubmitToken
@@ -276,11 +276,14 @@ def invoice_copy_selected(request):
     if len(ids) != 1:
         messages.error(request, f"Для копирования отметьте один счёт — сейчас отмечено: {len(ids)}")
         return redirect(back.url)
-    pk = ids[0]
-    if not (pk.isascii() and pk.isdigit() and Invoice.objects.filter(pk=pk).exists()):
+    try:
+        source = Invoice.objects.filter(pk__in=parse_ids(Invoice, ids)).first()
+    except InvalidIds:
+        source = None
+    if source is None:
         messages.error(request, "Копировать нечего: отмеченный счёт не найден — возможно, он удалён")
         return redirect(back.url)
-    return redirect(reverse("invoice_copy", args=[int(pk)]) + return_to.query_for(back.value or return_to.LIST))
+    return redirect(reverse("invoice_copy", args=[source.pk]) + return_to.query_for(back.value or return_to.LIST))
 
 
 @require_POST
@@ -304,7 +307,10 @@ def invoice_unpost(request, pk):
 @require_POST
 @role_required(*SALES_ROLES)
 def invoice_bulk_delete(request):
-    ids = request.POST.getlist("ids")
+    try:
+        ids = selected_ids(request, Invoice)
+    except InvalidIds:
+        return refuse_ids(request, "invoice_list")
     if ids:
         # всё или ничего: счёт со связанной задачей не даёт удалить отмеченные
         try:

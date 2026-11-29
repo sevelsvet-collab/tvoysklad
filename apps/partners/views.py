@@ -10,7 +10,7 @@ from django.views.decorators.http import require_POST
 from django.views.generic import CreateView, FormView, ListView, UpdateView
 
 from apps.core import roles
-from apps.core.bulk import back, selected_ids
+from apps.core.bulk import InvalidIds, back, refuse_ids, selected_ids
 from apps.core.forms import ImportForm
 from apps.core.listing import ChoiceFilter, FilteredListMixin, PeriodFilter, TextFilter, organizations
 from apps.core.permissions import RoleRequiredMixin, role_required
@@ -358,7 +358,10 @@ def contract_download(request, pk, fmt="pdf"):
 @role_required(*EDIT_ROLES)
 def contract_bulk_delete(request):
     """Удаление отмеченных договоров из списка."""
-    ids = request.POST.getlist("ids")
+    try:
+        ids = selected_ids(request, Contract)
+    except InvalidIds:
+        return refuse_ids(request, "contract_list")
     if not ids:
         messages.warning(request, "Не выбрано ни одного договора")
     else:
@@ -439,7 +442,10 @@ class PartnersImportView(RoleRequiredMixin, FormView):
 @role_required(*EDIT_ROLES)
 def counterparty_bulk(request, action):
     """Отмеченные контрагенты: в архив или обратно."""
-    ids = selected_ids(request)
+    try:
+        ids = selected_ids(request, Counterparty)
+    except InvalidIds:
+        return refuse_ids(request, "counterparty_list")
     if not ids:
         messages.warning(request, "Ничего не выбрано")
     elif action in ("archive", "restore"):

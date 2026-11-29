@@ -1,6 +1,9 @@
 """Действия с отмеченными строками списка (чекбоксы)."""
+import re
+
 from django.contrib import messages
 from django.db import transaction
+from django.db.backends.base.operations import BaseDatabaseOperations
 from django.db.models import ProtectedError
 from django.shortcuts import redirect
 from django.urls import reverse
@@ -11,8 +14,37 @@ from .permissions import role_required
 from .protection import protected_details
 
 
-def selected_ids(request):
-    return [int(i) for i in request.POST.getlist("ids") if str(i).isdigit()]
+class InvalidIds(ValueError):
+    """В запросе есть некорректный идентификатор — выполнять его нельзя даже частично."""
+
+
+_DIGITS = re.compile(r"[0-9]{1,19}")         # только ASCII: «²» и «١» — тоже «цифры», но не числа запроса
+
+
+def parse_ids(model, raw):
+    """Идентификаторы строк из запроса — по типу первичного ключа модели (целый, от 1 до
+    предела типа). Повторы убираются, порядок сохраняется. Хотя бы один некорректный —
+    InvalidIds: пропустить его и выполнить остальное значило бы сделать не то, что отмечено."""
+    _, limit = BaseDatabaseOperations.integer_field_ranges[model._meta.pk.get_internal_type()]
+    ids = []
+    for value in raw:
+        number = int(value) if _DIGITS.fullmatch(value) else 0
+        if not 1 <= number <= limit:
+            raise InvalidIds(value)
+        ids.append(number)
+    return list(dict.fromkeys(ids))
+
+
+def selected_ids(request, model):
+    """Отмеченные строки списка (поле ids). Некорректный идентификатор — InvalidIds."""
+    return parse_ids(model, request.POST.getlist("ids"))
+
+
+def refuse_ids(request, list_url_name):
+    """Ответ на InvalidIds: ничего не изменено, назад в тот же список."""
+    messages.error(request, "Запрос не выполнен: в нём есть некорректный идентификатор. Ничего не изменено. "
+                            "Обновите страницу и отметьте строки заново")
+    return back(request, reverse(list_url_name))
 
 
 def back(request, fallback_url):
@@ -34,7 +66,10 @@ def bulk_delete_view(model, list_url_name, roles, noun="документов"):
     def view(request):
         from apps.inventory.services import StockError
 
-        ids = selected_ids(request)
+        try:
+            ids = selected_ids(request, model)
+        except InvalidIds:
+            return refuse_ids(request, list_url_name)
         if not ids:
             messages.warning(request, "Ничего не выбрано")
             return back(request, reverse(list_url_name))
