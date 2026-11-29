@@ -15,7 +15,7 @@ from .models import (
 )
 
 
-def _customer_queryset():
+def customers():
     return Counterparty.objects.filter(
         partner_type__in=[Counterparty.TYPE_CUSTOMER, Counterparty.TYPE_BOTH], is_active=True,
     )
@@ -47,7 +47,7 @@ class InvoiceForm(DocumentHeaderMixin, _HeaderDefaultsMixin, BootstrapFormMixin,
         super().__init__(*args, **kwargs)
         self._apply_defaults()
         self.fields["due_date"].input_formats = ["%Y-%m-%d"]
-        self.fields["customer"].queryset = _customer_queryset()
+        self.fields["customer"].queryset = customers()
         self.fields["contract"].queryset = self.fields["contract"].queryset.none()
         if self.instance.pk and self.instance.customer_id:
             from apps.partners.models import Contract
@@ -66,6 +66,41 @@ InvoiceLineFormSet = inlineformset_factory(
 )
 
 
+class InvoiceCopyForm(InvoiceForm):
+    """Форма копии счёта: те же поля, но недействующие организация и склад не принимаются —
+    исходный счёт мог быть выписан, когда они ещё действовали."""
+
+    INVALID = {
+        "organization": "Организация в архиве или удалена — выберите действующую",
+        "warehouse": "Склад в архиве или удалён — выберите действующий",
+        "customer": "Контрагент в архиве, удалён или не отмечен как покупатель — выберите другого",
+    }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        for name, text in self.INVALID.items():
+            self.fields[name].error_messages["invalid_choice"] = text
+        for name in ("organization", "warehouse"):      # покупатели и так только действующие
+            self.fields[name].queryset = self.fields[name].queryset.filter(is_active=True)
+
+
+class InvoiceCopyLineForm(InvoiceLineForm):
+    def clean(self):
+        data = super().clean()
+        product = data.get("product")
+        if product is not None and not product.is_active:
+            from .invoice_copy import archived_product
+
+            # ошибка строки, а не поля: товар остаётся в строке, пока его не заменят или не удалят
+            self.add_error(None, f"Строка не сохранена: {archived_product(product)}")
+        return data
+
+
+InvoiceCopyLineFormSet = inlineformset_factory(
+    Invoice, InvoiceLine, form=InvoiceCopyLineForm, extra=0, can_delete=True,
+)
+
+
 class ShipmentForm(DocumentHeaderMixin, _HeaderDefaultsMixin, BootstrapFormMixin, forms.ModelForm):
     class Meta:
         model = Shipment
@@ -78,7 +113,7 @@ class ShipmentForm(DocumentHeaderMixin, _HeaderDefaultsMixin, BootstrapFormMixin
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._apply_defaults()
-        self.fields["customer"].queryset = _customer_queryset()
+        self.fields["customer"].queryset = customers()
 
 
 class ShipmentLineForm(SkipEmptyLineMixin, BootstrapFormMixin, forms.ModelForm):
@@ -104,7 +139,7 @@ class CustomerReturnForm(DocumentHeaderMixin, _HeaderDefaultsMixin, BootstrapFor
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._apply_defaults()
-        self.fields["customer"].queryset = _customer_queryset()
+        self.fields["customer"].queryset = customers()
 
 
 class CustomerReturnLineForm(SkipEmptyLineMixin, BootstrapFormMixin, forms.ModelForm):

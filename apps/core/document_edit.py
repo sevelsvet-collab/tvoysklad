@@ -39,7 +39,7 @@ class LineDocumentMixin:
         ctx = super().get_context_data(**kwargs)
         if "formset" not in ctx:
             ctx["formset"] = self.get_formset(self.request.POST or None)
-        ctx["submit_token"] = submit_once.new_token()
+        ctx["submit_token"] = self.new_submit_token()
         # НДС строк берётся из организации документа. Карту ставок всех фирм
         # отдаём в JS — при смене организации ставки в строках пересчитываются.
         from apps.core.models import Organization
@@ -96,7 +96,7 @@ class LineDocumentMixin:
         creating = self.object.pk is None
         was_posted = False
         if creating:
-            duplicate = submit_once.claim(self.request)
+            duplicate = self.claim_submit()
             if duplicate:
                 return duplicate   # повторная отправка той же формы — документ уже создан
             self._write(formset)
@@ -113,7 +113,7 @@ class LineDocumentMixin:
 
         if was_posted:
             messages.success(self.request, f"{self.object} — сохранён и перепроведён")
-        elif self.request.POST.get("action") == "save_post":
+        elif self.posts_on_save():
             try:
                 self.object.post()
                 messages.success(self.request, f"{self.object} — проведён")
@@ -124,8 +124,22 @@ class LineDocumentMixin:
             messages.success(self.request, f"{self.object} — сохранён")
         url = self.get_edit_url()
         if creating:
-            submit_once.remember(self.request, url)
+            self.remember_submit(url)
         return redirect(url)
+
+    # Защита от повторной отправки формы создания (submit_once). Копия счёта
+    # заменяет токен своим ключом (apps/sales/invoice_copy.py).
+    def new_submit_token(self):
+        return submit_once.new_token()
+
+    def claim_submit(self):
+        return submit_once.claim(self.request)
+
+    def remember_submit(self, url):
+        submit_once.remember(self.request, url)
+
+    def posts_on_save(self):
+        return self.request.POST.get("action") == "save_post"
 
     def _write(self, formset):
         self.object.save()

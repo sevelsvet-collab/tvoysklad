@@ -23,6 +23,14 @@
 
   document.addEventListener('input', markDirty);
   document.addEventListener('change', markDirty);
+  // Выбор из подсказок без ввода текста меняет скрытое поле — событий ввода при этом нет
+  document.addEventListener('ac:select', (e) => {
+    const form = e.target.closest('form');
+    if (isEditForm(form)) { dirty = true; dirtyForm = form; }
+  });
+  // Форма показана с ошибкой (data-unsaved): введённое в базе ещё не сохранено
+  const unsaved = document.querySelector('form[data-unsaved]');
+  if (isEditForm(unsaved)) { dirty = true; dirtyForm = unsaved; }
   // Любая отправка формы (сохранить/провести/удалить) снимает защиту
   document.addEventListener('submit', () => { submitting = true; });
 
@@ -44,10 +52,11 @@
     if (a.hasAttribute('hx-get') || a.hasAttribute('hx-post')) return;  // htmx — не навигация
     e.preventDefault();
     e.stopPropagation();
-    showUnsavedModal(href);
+    showUnsavedModal(href, a.dataset.unsavedNote || '');
   }, true);
 
-  function showUnsavedModal(href) {
+  // note — пояснение ссылки (data-unsaved-note): что будет с несохранёнными изменениями
+  function showUnsavedModal(href, note) {
     let el = document.getElementById('unsavedModal');
     if (!el) {
       el = document.createElement('div');
@@ -58,7 +67,8 @@
         '<div class="modal-dialog modal-dialog-centered"><div class="modal-content">' +
         '<div class="modal-header"><h5 class="modal-title">Несохранённые изменения</h5>' +
         '<button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>' +
-        '<div class="modal-body">Вы внесли изменения, но не сохранили их. Что сделать?</div>' +
+        '<div class="modal-body">Вы внесли изменения, но не сохранили их. Что сделать?' +
+        '<div class="small text-muted mt-2 um-note"></div></div>' +
         '<div class="modal-footer">' +
         '<button type="button" class="btn btn-outline-danger me-auto" id="um-discard">Уйти без сохранения</button>' +
         '<button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Отмена</button>' +
@@ -66,6 +76,7 @@
         '</div></div></div>';
       document.body.appendChild(el);
     }
+    el.querySelector('.um-note').textContent = note;
     const modal = new bootstrap.Modal(el);
     el.querySelector('#um-discard').onclick = () => { submitting = true; window.location = href; };
     el.querySelector('#um-save').onclick = () => {

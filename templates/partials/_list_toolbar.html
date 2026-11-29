@@ -26,7 +26,8 @@ list_filters, filters_active, bulk_actions, search_placeholder, keep_query.
         {% for a in bulk_actions %}
         <li>
           <button type="submit" form="bulk-form" formaction="{{ a.url }}"
-                  class="dropdown-item{% if a.danger %} text-danger{% endif %}"
+                  class="dropdown-item{% if a.danger %} text-danger{% endif %}{% if a.single %} list-bulk-single{% endif %}"
+                  {% if a.single %}disabled title="Отметьте одну строку"{% endif %}
                   {% if a.confirm %}data-confirm="{{ a.confirm }}" data-confirm-ok="{{ a.ok|default:a.label }}"{% endif %}>
             {% if a.icon %}<i class="bi {{ a.icon }} me-1"></i>{% endif %}{{ a.label }}
           </button>

@@ -14,6 +14,7 @@ from urllib.parse import urlencode
 from django.db.models import Q
 from django.urls import reverse
 
+from . import return_to
 from .constants import DOC_STATUS_CHOICES
 from .pagination import PageSizeMixin
 
@@ -152,7 +153,9 @@ class FilteredListMixin(PageSizeMixin):
 
     search_fields = ()
     list_filters = ()
-    bulk_actions = ()        # [{"label", "url" (имя маршрута), "kwargs", "confirm", "danger", "icon"}]
+    # [{"label", "url" (имя маршрута), "kwargs", "confirm", "danger", "icon",
+    #   "single" — только для одной отмеченной строки, "back" — передать место возврата в этот список}]
+    bulk_actions = ()
     keep_params = ()         # параметры, которые не сбрасывает «Очистить» (например, группа товаров)
     search_placeholder = "Поиск"
 
@@ -172,7 +175,9 @@ class FilteredListMixin(PageSizeMixin):
         return qs
 
     def get_bulk_actions(self):
-        return [{**a, "url": reverse(a["url"], kwargs=a.get("kwargs"))} for a in self.bulk_actions]
+        back = return_to.query_for(return_to.list_value(self.request))
+        return [{**a, "url": reverse(a["url"], kwargs=a.get("kwargs")) + (back if a.get("back") else "")}
+                for a in self.bulk_actions]
 
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)

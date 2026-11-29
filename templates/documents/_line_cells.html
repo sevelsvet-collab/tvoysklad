@@ -74,7 +74,8 @@
   <div class="input-group input-group-sm">
     <input type="hidden" name="{{ form.discount.html_name }}" id="{{ form.discount.auto_id }}"
            value="{{ form.discount.value|default_if_none:'0' }}" class="line-discount-value">
-    <input type="number" step="0.01" min="0" class="form-control line-discount-input text-end"
+    {# три знака — как хранится: иначе скидку 33,333 % браузер не даст отправить #}
+    <input type="number" step="0.001" min="0" class="form-control line-discount-input text-end"
            value="{{ form.discount.value|default_if_none:'0' }}">
     <button type="button" class="btn btn-outline-secondary line-discount-mode" data-mode="percent"
             title="Переключить: скидка в % или в рублях">%</button>

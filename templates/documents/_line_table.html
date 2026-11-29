@@ -27,10 +27,11 @@
         </thead>
         <tbody class="lines-body">
           {% for form in formset %}
-            <tr class="line-row">
+            {# удалённая до ошибки строка остаётся удалённой и не показывается: она не сохранится #}
+            <tr class="line-row{% if form.DELETE.value %} d-none{% endif %}">
               {% include "documents/_line_cells.html" with show_stock=show_stock %}
             </tr>
-            {% if form.errors %}<tr><td colspan="10" class="text-danger small">{{ form.errors }}</td></tr>{% endif %}
+            {% if form.errors and not form.DELETE.value %}<tr><td colspan="10" class="text-danger small">{% for text in form.non_field_errors %}<div>{{ text }}</div>{% endfor %}{% for field in form %}{% for text in field.errors %}<div>{{ field.label }}: {{ text }}</div>{% endfor %}{% endfor %}</td></tr>{% endif %}
           {% endfor %}
         </tbody>
         <tfoot class="table-light">

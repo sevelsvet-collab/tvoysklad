@@ -10,7 +10,7 @@
 """
 import re
 from decimal import Decimal
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
@@ -195,6 +195,20 @@ class TabsAndLaterOpeningTests(ReturnBase):
         self.assertEqual(close_url(self.client.get(first["Location"])), reverse("payment_list"))
 
 
+    def test_long_filters_do_not_break_creation(self):
+        """Адрес в записи токена ограничен 512 знаками (PostgreSQL отклоняет длиннее)."""
+        url = reverse("payment_create_in") + "?" + urlencode({"back": "list?" + urlencode({"q": "Ы" * 100})})
+        data = {"date": "2026-11-20", "number": "", "time": "10:00", "organization": self.org.pk,
+                "account": self.cash.pk, "counterparty": self.customer.pk, "invoice": "", "amount": "10",
+                "settlement_purpose": Payment.PURPOSE_UNALLOCATED, "purpose": "", "action": "save",
+                "submit_token": "long-return"}
+        first, second = self.client.post(url, data), self.client.post(url, data)
+        payment = Payment.objects.get(amount=Decimal("10"))
+        self.assertGreater(len(first["Location"]), 512)
+        self.assertEqual(second["Location"], reverse("payment_edit", args=[payment.pk]))
+        self.assertIn(quote("Ы" * 100), close_url(self.client.get(first["Location"])))
+
+
 class SafetyTests(ReturnBase):
     def card(self, payment, back):
         return self.client.get(reverse("payment_edit", args=[payment.pk]), {"back": back})
@@ -203,6 +217,7 @@ class SafetyTests(ReturnBase):
         _, payment = self.order_from(self.invoice_a)
         for back in ("https://evil.example/", "//evil.example", "/admin/", "javascript:alert(1)",
                      "invoice:abc", "invoice:", "invoice:999999", "shipment:1", "payment:1", "list/../admin",
+                     "invoice:²", "invoice:١", "invoice:" + "9" * 40, "list?" + "q=x&" * 1000,
                      f"invoice:{self.invoice_a.pk}/../../admin", "list?next=//evil.example&q=x"):
             close = close_url(self.card(payment, back))
             self.assertTrue(close.startswith(reverse("payment_list")) or close == self.invoice_url(self.invoice_a),

@@ -19,6 +19,11 @@
       el.classList.toggle('active', n > 0);
     });
     document.querySelectorAll('.list-bulk-menu').forEach((el) => { el.disabled = n === 0; });
+    // действия с одной строкой (например, «Копировать»)
+    document.querySelectorAll('.list-bulk-single').forEach((el) => {
+      el.disabled = n !== 1;
+      el.title = n === 1 ? '' : 'Отметьте одну строку';
+    });
     const all = document.querySelector('[data-list-select-all]');
     if (all) {
       all.checked = n > 0 && n === checks.length;
@@ -73,4 +78,6 @@
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', refreshSelection);
   else refreshSelection();
+  // Возврат на страницу: браузер восстанавливает отметки, а submit-once.js включает кнопки
+  window.addEventListener('pageshow', refreshSelection);
 })();

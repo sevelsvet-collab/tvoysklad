@@ -25,7 +25,7 @@ LIST = "list"
 CARDS = {"invoice": "invoice_edit"}             # вид → маршрут карточки, куда можно вернуться
 LIST_KEY = re.compile(r"^[a-z_]{1,32}$")
 LIST_DROP = {"next", PARAM}                     # не переносим в адрес списка
-MAX_RAW = 500
+MAX_RAW = 1500                                  # кириллица в фильтрах занимает по 6 знаков на букву
 
 
 def card_value(kind, pk):
@@ -49,7 +49,8 @@ def clean_list_query(query):
 def list_value(request):
     """Значение back для ссылок из списка: list или list?<текущие фильтры>."""
     query = clean_list_query(request.GET.urlencode())
-    return f"{LIST}?{query}" if query else LIST
+    value = f"{LIST}?{query}" if query else LIST
+    return value if len(value) <= MAX_RAW else LIST     # обрезанные фильтры показали бы другой список
 
 
 def _card_opens(user, url):
@@ -76,11 +77,17 @@ def card_or_list(user, kind, pk, list_url_name):
 
 class ReturnTo:
     """Место возврата карточки: url — куда ведёт «Закрыть», query — что дописать
-    к адресам, которые остаются на карточке (сохранение, проведение, отмена)."""
+    к адресам, которые остаются на карточке (сохранение, проведение, отмена).
 
-    def __init__(self, request, list_url_name):
+    own=(вид, id) — сама открытая карточка: вернуться в неё же нельзя, «Закрыть»
+    ведёт в список."""
+
+    def __init__(self, request, list_url_name, own=None):
         self.list_url = reverse(list_url_name)
-        raw = (request.GET.get(PARAM) or "").strip()[:MAX_RAW]
+        self.own = card_value(*own) if own else ""
+        raw = (request.GET.get(PARAM) or "").strip()
+        if len(raw) > MAX_RAW:
+            raw = LIST if raw.startswith(LIST + "?") else ""
         self.url, self.value = self._resolve(request.user, raw)
 
     def _resolve(self, user, raw):
@@ -88,9 +95,10 @@ class ReturnTo:
             query = clean_list_query(raw[len(LIST) + 1:])
             return (f"{self.list_url}?{query}" if query else self.list_url), (f"{LIST}?{query}" if query else LIST)
         kind, sep, pk = raw.partition(":")
-        if sep and kind in CARDS and pk.isdigit() and len(pk) <= 12:
+        # isascii: «²» — тоже digit, но не число
+        if sep and kind in CARDS and pk.isascii() and pk.isdigit() and len(pk) <= 12:
             url = reverse(CARDS[kind], args=[int(pk)])
-            if _card_opens(user, url):
+            if card_value(kind, pk) != self.own and _card_opens(user, url):
                 return url, card_value(kind, pk)
         return self.list_url, ""
 

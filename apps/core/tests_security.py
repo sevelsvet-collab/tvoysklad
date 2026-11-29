@@ -152,6 +152,7 @@ class SecurityBase(TestCase):
             ("invoice_unpost", one("invoice_unpost", self.invoice), {}, MANAGER, ACCOUNTANT),
             ("invoice_delete", one("invoice_delete", self.invoice), {}, MANAGER, STOREKEEPER),
             ("invoice_bulk_delete", reverse("invoice_bulk_delete"), ids(self.invoice), MANAGER, STOREKEEPER),
+            ("invoice_copy_selected", reverse("invoice_copy_selected"), ids(self.invoice), MANAGER, STOREKEEPER),
             ("invoice_to_shipment", one("invoice_to_shipment", self.invoice), {}, STOREKEEPER, ACCOUNTANT),
             ("shipment_post", one("shipment_post", self.shipment), {}, STOREKEEPER, ACCOUNTANT),
             ("shipment_unpost", one("shipment_unpost", self.shipment), {}, MANAGER, ACCOUNTANT),

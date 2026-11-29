@@ -4,22 +4,27 @@ from django.contrib import messages
 from django.db import IntegrityError, transaction
 from django.db.models import ProtectedError, Q
 from django.shortcuts import get_object_or_404, redirect
-from django.urls import reverse
+from django.urls import Resolver404, resolve, reverse
+from django.utils.functional import cached_property
 from django.views.decorators.http import require_POST
 from django.views.generic import CreateView, ListView, UpdateView
 
-from apps.core import roles
+from apps.core import return_to, roles, submit_once
 from apps.core.based_on import create_based_on, create_return
 from apps.core.bulk import bulk_delete_view
 from apps.core.document_edit import LineDocumentMixin
 from apps.core.listing import FilteredListMixin, delete_action, document_filters
+from apps.core.models import SubmitToken
 from apps.core.permissions import RoleRequiredMixin, role_required
 from apps.core.protection import concurrent_reason, protected_reason
 from apps.inventory.services import StockError
 
+from . import invoice_copy
 from .forms import (
     CustomerReturnForm,
     CustomerReturnLineFormSet,
+    InvoiceCopyForm,
+    InvoiceCopyLineFormSet,
     InvoiceForm,
     InvoiceLineFormSet,
     ShipmentForm,
@@ -42,7 +47,10 @@ class InvoiceListView(FilteredListMixin, RoleRequiredMixin, ListView):
     search_fields = ("number", "customer__name", "comment")
     search_placeholder = "Номер, покупатель или комментарий"
     list_filters = document_filters("customer", "Покупатель", status_choices=Invoice.STATUS_CHOICES)
-    bulk_actions = [delete_action("invoice_bulk_delete", "счета")]
+    bulk_actions = [
+        {"label": "Копировать", "url": "invoice_copy_selected", "icon": "bi-files", "single": True, "back": True},
+        delete_action("invoice_bulk_delete", "счета"),
+    ]
 
     def get_queryset(self):
         qs = Invoice.objects.select_related("customer", "warehouse", "organization").prefetch_related(
@@ -69,33 +77,177 @@ class InvoiceListView(FilteredListMixin, RoleRequiredMixin, ListView):
         return ctx
 
 
-class InvoiceCreateView(RoleRequiredMixin, LineDocumentMixin, CreateView):
+def invoice_return_to(request, pk=None):
+    """Куда ведёт «Закрыть» счёта (apps/core/return_to.py); pk — сам открытый счёт."""
+    return return_to.ReturnTo(request, "invoice_list", own=("invoice", pk) if pk else None)
+
+
+class InvoiceEditBase(RoleRequiredMixin, LineDocumentMixin):
     allowed_roles = SALES_ROLES
     model = Invoice
     form_class = InvoiceForm
     formset_class = InvoiceLineFormSet
     template_name = "sales/invoice_form.html"
 
-    def get_success_url(self):
-        return reverse("invoice_list")
-
-    def get_edit_url(self):
-        return reverse("invoice_edit", args=[self.object.pk])
-
-
-class InvoiceUpdateView(RoleRequiredMixin, LineDocumentMixin, UpdateView):
-    allowed_roles = SALES_ROLES
-    model = Invoice
-    form_class = InvoiceForm
-    formset_class = InvoiceLineFormSet
-    template_name = "sales/invoice_form.html"
+    @cached_property
+    def return_to(self):
+        return invoice_return_to(self.request, self.kwargs.get("pk"))
 
     def get_success_url(self):
         return reverse("invoice_list")
 
     def get_edit_url(self):
-        return reverse("invoice_edit", args=[self.object.pk])
+        # после сохранения остаёмся на карточке с тем же местом возврата
+        return self.return_to.card_url("invoice_edit", self.object.pk)
 
+    def get_context_data(self, **kwargs):
+        ctx = super().get_context_data(**kwargs)
+        ctx["close_url"] = self.return_to.url
+        ctx["return_query"] = self.return_to.query        # для «Выставить», «Снять», «Удалить»
+        return ctx
+
+
+class InvoiceCreateView(InvoiceEditBase, CreateView):
+    pass
+
+
+class InvoiceCopyView(InvoiceCreateView):
+    """Форма нового счёта, заполненная сохранёнными данными исходного (apps/sales/invoice_copy.py).
+
+    Открытие ничего не записывает. Первое сохранение создаёт черновик — без проведения,
+    какой бы кнопкой форму ни отправили. Одна открытая форма — один счёт: ключ формы
+    забирается в одной транзакции с созданием, повтор ведёт к созданной копии.
+    Исходный счёт в адресе — source_pk, а не pk: CreateView не примет его за
+    редактируемый объект."""
+
+    form_class = InvoiceCopyForm
+    formset_class = InvoiceCopyLineFormSet
+    http_method_names = ["get", "head", "options", "post"]
+    copy_token = None           # имя токена проверенного ключа формы
+    keep_key = False            # ключ действителен: после ошибки заполнения остаётся в форме
+
+    @cached_property
+    def source(self):
+        return (Invoice.objects.select_related("organization", "warehouse", "customer")
+                .filter(pk=self.kwargs["source_pk"]).first())
+
+    @cached_property
+    def source_lines(self):
+        return invoice_copy.source_lines(self.source)
+
+    def get(self, request, *args, **kwargs):
+        if self.source is None:
+            messages.error(request, "Копировать нечего: исходный счёт не найден — возможно, он удалён")
+            return redirect(self.return_to.url)
+        return super().get(request, *args, **kwargs)
+
+    def post(self, request, *args, **kwargs):
+        try:
+            self.copy_token, stale = invoice_copy.read_key(
+                request.POST.get(submit_once.FIELD), request.user, self.kwargs["source_pk"])
+        except invoice_copy.CopyKeyError as exc:
+            return self._refuse(str(exc))
+        # Повтор узнаём до проверки полей: номер уже созданной копии для неё «занят»
+        repeated = self._already_saved()
+        if repeated:
+            return repeated
+        if stale:
+            return self._refuse("Счёт не сохранён: форма открыта больше суток назад. "
+                                "Проверьте данные и нажмите «Сохранить» ещё раз.")
+        self.keep_key = True
+        if self.source is None:
+            return self._refuse("Счёт не сохранён: исходный счёт удалён, копировать больше нечего. "
+                                "Создайте обычный новый счёт.")
+        response = super().post(request, *args, **kwargs)
+        if response.status_code == 200:
+            # Форма не прошла проверку. Одновременный повтор мог завершиться, пока она шла
+            # (например, занял введённый номер) — тогда это не ошибка, а уже сохранённая копия.
+            return self._already_saved() or response
+        return response
+
+    def _refuse(self, text):
+        self.object = None
+        form = self.get_form()
+        form.is_valid()
+        form.add_error(None, text)
+        return self.form_invalid(form)
+
+    # ----- заполнение формы
+
+    def get_initial(self):
+        return {} if self.request.method == "POST" else invoice_copy.header_values(self.source)
+
+    def get_form(self, form_class=None):
+        form = super().get_form(form_class)
+        if not form.is_bound and form.initial["customer"] is not None:
+            form.instance.customer = form.initial["customer"]       # название — сразу в странице
+        return form
+
+    def get_formset(self, data=None):
+        if self.request.method == "POST":
+            return super().get_formset(self.request.POST)
+        formset = self.formset_class(prefix=self.formset_prefix, initial=invoice_copy.line_values(self.source_lines))
+        formset.extra = len(self.source_lines)
+        formset.max_num = max(formset.max_num, formset.extra)       # строки не обрезаются
+        for form, line in zip(formset.forms, self.source_lines, strict=True):
+            form.instance.product = line.product                    # ссылка на товар вместо поля поиска
+        return formset
+
+    def _document_organization(self):
+        organization = super()._document_organization()
+        if organization is None and self.source is not None and self.source.organization.is_active:
+            return self.source.organization
+        return organization
+
+    def get_context_data(self, **kwargs):
+        ctx = super().get_context_data(**kwargs)
+        ctx["draft_only"] = True
+        ctx["copy_source"] = self.source
+        if self.request.method != "POST":
+            ctx["copy_problems"] = invoice_copy.problems(self.source, self.source_lines)
+        return ctx
+
+    # ----- одна форма — один счёт
+
+    def new_submit_token(self):
+        if self.keep_key:
+            return self.request.POST[submit_once.FIELD]
+        return invoice_copy.issue_key(self.request.user, self.kwargs["source_pk"])
+
+    def claim_submit(self):
+        claimed, done = submit_once.claim_token(self.copy_token)
+        return None if claimed else self._repeated(done)
+
+    def remember_submit(self, url):
+        # без места возврата: повтор пришлёт своё, а длина адреса в записи ограничена
+        submit_once.remember_token(self.copy_token, reverse("invoice_edit", args=[self.object.pk]))
+
+    def posts_on_save(self):
+        return False
+
+    def _already_saved(self):
+        done = SubmitToken.objects.filter(token=self.copy_token).first()
+        return self._repeated(done) if done else None
+
+    def _repeated(self, done):
+        """Повтор сохранённой формы: ведём к созданной копии, ничего в ней не меняя."""
+        try:
+            match = resolve(done.url) if done and done.url else None
+        except Resolver404:
+            match = None
+        copy = None
+        if match and match.url_name == "invoice_edit":
+            copy = Invoice.objects.filter(pk=match.kwargs["pk"]).first()
+        if copy is None:
+            messages.error(self.request, "Копия, сохранённая из этой формы, уже удалена — новая не создана. "
+                                         "Чтобы сделать ещё одну, нажмите «Копировать» заново")
+            return redirect(self.return_to.url)
+        messages.info(self.request, f"Эта копия уже сохранена: {copy}. Новый счёт не создан, "
+                                    "повторно отправленные данные не применены")
+        return redirect(self.return_to.card_url("invoice_edit", copy.pk))
+
+
+class InvoiceUpdateView(InvoiceEditBase, UpdateView):
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
         # Ключи кнопок «Входящий платёж» и «Приходный ордер»: каждое открытие страницы —
@@ -104,6 +256,9 @@ class InvoiceUpdateView(RoleRequiredMixin, LineDocumentMixin, UpdateView):
         from apps.finance.models import Account
 
         if self.object is not None and self.object.pk:
+            # «Закрыть» в копии вернёт в этот счёт
+            ctx["copy_url"] = (reverse("invoice_copy", args=[self.object.pk])
+                               + return_to.query_for(return_to.card_value("invoice", self.object.pk)))
             ctx["payment_keys"] = {
                 "bank": payment_keys.issue(self.request.user, self.object, Account.KIND_BANK),
                 "cash": payment_keys.issue(self.request.user, self.object, Account.KIND_CASH),
@@ -113,11 +268,28 @@ class InvoiceUpdateView(RoleRequiredMixin, LineDocumentMixin, UpdateView):
 
 @require_POST
 @role_required(*SALES_ROLES)
+def invoice_copy_selected(request):
+    """«Копировать» в списке: ровно один отмеченный счёт → та же форма копии, что из карточки.
+    Ничего не записывает; место возврата — список с фильтрами и страницей."""
+    back = invoice_return_to(request)
+    ids = request.POST.getlist("ids")
+    if len(ids) != 1:
+        messages.error(request, f"Для копирования отметьте один счёт — сейчас отмечено: {len(ids)}")
+        return redirect(back.url)
+    pk = ids[0]
+    if not (pk.isascii() and pk.isdigit() and Invoice.objects.filter(pk=pk).exists()):
+        messages.error(request, "Копировать нечего: отмеченный счёт не найден — возможно, он удалён")
+        return redirect(back.url)
+    return redirect(reverse("invoice_copy", args=[int(pk)]) + return_to.query_for(back.value or return_to.LIST))
+
+
+@require_POST
+@role_required(*SALES_ROLES)
 def invoice_post(request, pk):
     invoice = get_object_or_404(Invoice, pk=pk)
     invoice.post()
     messages.success(request, f"{invoice} — выставлен")
-    return redirect("invoice_edit", pk=pk)
+    return redirect(invoice_return_to(request, pk).card_url("invoice_edit", pk))
 
 
 @require_POST
@@ -126,7 +298,7 @@ def invoice_unpost(request, pk):
     invoice = get_object_or_404(Invoice, pk=pk)
     invoice.unpost()
     messages.info(request, f"{invoice} — возвращён в черновики")
-    return redirect("invoice_edit", pk=pk)
+    return redirect(invoice_return_to(request, pk).card_url("invoice_edit", pk))
 
 
 @require_POST
@@ -154,17 +326,18 @@ def invoice_bulk_delete(request):
 @role_required(*SALES_ROLES)
 def invoice_delete(request, pk):
     invoice = get_object_or_404(Invoice, pk=pk)
+    back = invoice_return_to(request, pk)
     try:
         with transaction.atomic():
             invoice.delete()
     except ProtectedError as exc:
         messages.error(request, protected_reason(exc, "Счёт не удалён"))
-        return redirect("invoice_edit", pk=pk)
+        return redirect(back.card_url("invoice_edit", pk))
     except IntegrityError:
         messages.error(request, concurrent_reason("Счёт не удалён"))
-        return redirect("invoice_edit", pk=pk)
+        return redirect(back.card_url("invoice_edit", pk))
     messages.info(request, "Счёт удалён")
-    return redirect("invoice_list")
+    return redirect(back.url)                # туда, откуда открыт счёт (или в список)
 
 
 @require_POST

@@ -3,13 +3,14 @@
 object (может быть None), post_url_name, unpost_url_name, delete_url_name, list_url (опц.),
 save_post_label, post_label, posted_label.
 action_query (опц.) — хвост адреса «?back=…» для «Провести», «Снять с проведения» и «Удалить»:
-карточка, открытая из другого документа, после этих действий закрывается туда же (платежи).
+карточка, открытая из другого документа, после этих действий закрывается туда же (платежи, счета).
+draft_only (опц.) — первое сохранение только черновиком (копия счёта).
 {% endcomment %}
 <div class="d-flex align-items-center gap-2 flex-wrap">
   {# одноразовый токен: двойной клик по «Сохранить» не создаст второй документ #}
   {% if submit_token and not object %}<input type="hidden" name="submit_token" value="{{ submit_token }}">{% endif %}
   <button type="submit" name="action" value="save" class="btn btn-success btn-sm"><i class="bi bi-check-lg me-1"></i>Сохранить</button>
-  {% if not object.is_posted %}
+  {% if not object.is_posted and not draft_only %}
     <button type="submit" name="action" value="save_post" class="btn btn-primary btn-sm"><i class="bi bi-check2-all me-1"></i>{{ save_post_label|default:"Сохранить и провести" }}</button>
   {% endif %}
   {% if object %}

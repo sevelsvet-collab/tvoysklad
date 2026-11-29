@@ -287,7 +287,10 @@
     var del = tr.querySelector('.line-del');
     if (del) del.addEventListener('click', function () {
       var chk = tr.querySelector('input[type=checkbox][name$="-DELETE"]');
-      if (chk) chk.checked = true;
+      if (chk) {
+        chk.checked = true;
+        chk.dispatchEvent(new Event('change', { bubbles: true }));  // для защиты несохранённых изменений
+      }
       tr.classList.add('d-none');
       recalc(root);
     });

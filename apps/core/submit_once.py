@@ -42,7 +42,10 @@ def claim_token(token):
 
 
 def remember_token(token, url):
-    """Запоминает, куда ведёт токен, — туда отправим повторный запрос."""
+    """Запоминает, куда ведёт токен, — туда отправим повторный запрос. Адрес с длинным
+    местом возврата (фильтры списка) в поле не помещается — запоминаем саму карточку."""
+    if len(url) > SubmitToken._meta.get_field("url").max_length:
+        url = url.split("?")[0]
     SubmitToken.objects.filter(token=token).update(url=url)
 
 
