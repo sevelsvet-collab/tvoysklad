@@ -1,0 +1,244 @@
+{% extends "base.html" %}
+{% load humanize %}
+{% load l10n %}
+{% block title %}Заказ № {{ order.number }} — Склад{% endblock %}
+{% block page_title %}Заказ № {{ order.number }} <span class="text-muted fw-normal fs-6">от {{ order.date|date:"d.m.Y" }}</span>{% endblock %}
+{% block page_actions %}
+{% if can_edit %}<a href="{% url 'order_edit' order.pk %}" class="btn btn-outline-secondary btn-sm"><i class="bi bi-pencil me-1"></i>Изменить</a>{% endif %}
+<a href="{% url 'order_list' %}" class="btn btn-outline-secondary btn-sm">К списку</a>
+{% endblock %}
+{% block content %}
+<div class="task-card order-card">
+<div class="mb-3">
+  <h2 class="h5 mb-1 task-title">{{ order.title }}</h2>
+  <div class="d-flex flex-wrap gap-1 align-items-center">
+    {% include "orders/_status.html" %}
+    <span class="badge {% if paid.ok %}text-bg-success{% elif payment_lost %}text-bg-danger{% else %}text-bg-light border{% endif %}" id="order-paid">{% if paid.ok %}оплата подтверждена{% else %}оплата не подтверждена{% endif %}</span>
+    {% if order.condition_open %}<span class="badge {% if order.condition_overdue %}text-bg-danger{% else %}text-bg-warning{% endif %}">условие не выполнено</span>{% endif %}
+  </div>
+</div>
+
+{% if unread %}
+<form method="post" action="{% url 'order_read' order.pk %}" class="alert alert-info py-2 d-flex align-items-center gap-2 flex-wrap">
+  {% csrf_token %}
+  <span><i class="bi bi-bell me-1"></i>Новых уведомлений по заказу: {{ unread }}</span>
+  <button type="submit" class="btn btn-sm btn-outline-primary ms-auto">Отметить прочитанными</button>
+</form>
+{% endif %}
+{% if payment_lost %}
+<div class="alert alert-danger py-2" id="payment-lost">
+  <b>Работы начаты, а подтверждённой оплаты сейчас нет:</b> {{ paid.problem }}.
+  Выполненное и история не отменяются. Новые работы без оплаты начать нельзя.
+</div>
+{% endif %}
+{% if order.status == "cancelled" %}<div class="alert alert-secondary py-2"><b>Отменён:</b> <span class="task-text">{{ order.status_reason }}</span></div>{% endif %}
+{% if not is_active and active_tasks %}<div class="alert alert-warning py-2" id="unfinished-tasks">Незавершённых задач: {{ active_tasks }}. Они остались как есть — завершите или отмените их.{% if active_work %} Задачи выполнения работ начать нельзя.{% endif %}</div>{% endif %}
+
+<div class="row g-3">
+  <div class="col-lg-8 order-2 order-lg-1">
+    <div class="card mb-3"><div class="card-body">
+      {% if order.description %}<div class="task-text">{{ order.description }}</div>{% else %}<div class="text-muted">Описания нет</div>{% endif %}
+    </div></div>
+
+    {% if order.condition %}
+    <div class="card mb-3 {% if order.condition_overdue %}border-danger{% endif %}" id="order-condition">
+      <div class="card-header bg-white py-2 small fw-semibold">Дополнительное условие</div>
+      <div class="card-body d-flex flex-wrap align-items-center gap-2">
+        <div class="flex-grow-1">
+          <div class="{% if order.condition_done_at %}text-decoration-line-through text-muted{% endif %}">{{ order.condition }}</div>
+          <div class="small text-muted">
+            {{ order.condition_owner.display_name }}{% if order.condition_due %} · до {{ order.condition_due|date:"d.m.Y" }}{% endif %}
+            {% if order.condition_done_at %} · выполнено {{ order.condition_done_at|date:"d.m.Y H:i" }}, {{ order.condition_done_by.display_name }}
+            {% elif order.condition_overdue %} · <span class="text-danger">срок прошёл</span>{% endif %}
+          </div>
+          <div class="form-text">Напоминание. Работу и завершение заказа не запрещает.</div>
+        </div>
+        {% if can_mark %}
+        <form method="post" action="{% url 'order_condition' order.pk %}" class="m-0">
+          {% csrf_token %}<input type="hidden" name="done" value="{% if order.condition_done_at %}0{% else %}1{% endif %}">
+          <button type="submit" class="btn btn-sm {% if order.condition_done_at %}btn-outline-secondary{% else %}btn-outline-success{% endif %}">{% if order.condition_done_at %}Снять отметку{% else %}Выполнено{% endif %}</button>
+        </form>
+        {% endif %}
+      </div>
+    </div>
+    {% endif %}
+
+    {% if lines %}
+    <div class="card mb-3" id="order-lines">
+      <div class="card-header bg-white py-2 small fw-semibold">Предварительные позиции</div>
+      <div class="table-responsive"><table class="table table-sm mb-0 align-middle">
+        <tbody>
+        {% for line in lines %}
+        <tr><td class="ps-3">{{ line.product.name }}</td><td class="text-end text-nowrap">{{ line.quantity.normalize }} {{ line.product.unit.name }}</td>
+          <td class="text-end text-nowrap">{% if line.price is None %}<span class="text-muted">цена не согласована</span>{% else %}{{ line.price|floatformat:2|intcomma }}{% endif %}</td>
+          <td class="text-end text-nowrap pe-3">{% if line.price is None %}—{% else %}{{ line.total|floatformat:2|intcomma }}{% endif %}</td></tr>
+        {% endfor %}
+        </tbody>
+      </table></div>
+      <div class="card-body py-2 small">Предварительно: <b>{{ lines_total|floatformat:2|intcomma }} ₽</b>{% if lines_unknown %} <span class="text-muted">— без позиций, цена которых не согласована</span>{% endif %}. Долга не создаёт, счёт не заменяет.</div>
+    </div>
+    {% endif %}
+
+    <div class="card mb-3" id="order-invoices">
+      <div class="card-header bg-white py-2 small fw-semibold">Счета и оплата</div>
+      <ul class="list-group list-group-flush">
+        {% for invoice in invoices %}
+        <li class="list-group-item d-flex flex-wrap gap-2 align-items-center">
+          <a href="{% url 'invoice_edit' invoice.pk %}">{{ invoice }}</a>
+          <span class="small text-muted">{{ invoice.total|floatformat:2|intcomma }} ₽ · оплачено {{ invoice.paid_amount|floatformat:2|intcomma }} ₽</span>
+          {% if can_edit and not order.work_started %}
+          <form method="post" action="{% url 'order_invoice_unlink' order.pk %}" class="m-0 ms-auto">{% csrf_token %}
+            <input type="hidden" name="invoice" value="{{ invoice.pk|unlocalize }}"><button type="submit" class="btn btn-sm btn-link text-danger p-0">Отвязать</button></form>
+          {% endif %}
+        </li>
+        {% empty %}<li class="list-group-item text-muted">Счетов нет. Без проведённого платежа по счёту заказа работы не начинаются.</li>{% endfor %}
+        {% for refund in refunds %}
+        <li class="list-group-item d-flex flex-wrap gap-2 align-items-center">
+          <span>{% if refund.unrelated %}К заказам не относится{% else %}Возврат клиенту{% endif %}: <a href="{% url 'payment_edit' refund.pk %}">{{ refund }}</a></span>
+          <span class="small text-muted">−{{ refund.amount|floatformat:2|intcomma }} ₽{% if not refund.counted %} · <span class="text-danger">платёж изменён: отметка больше не действует</span>{% elif not refund.is_posted %} · черновик, не учитывается{% endif %}</span>
+          {% if can_manage %}
+          <form method="post" action="{% url 'order_refund_unlink' order.pk %}" class="m-0 ms-auto">{% csrf_token %}
+            <input type="hidden" name="payment" value="{{ refund.pk|unlocalize }}"><button type="submit" class="btn btn-sm btn-link text-danger p-0">Отвязать</button></form>
+          {% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+      <div class="card-body small" id="order-money">
+        Поступило <b>{{ paid.received|floatformat:2|intcomma }} ₽</b>{% if paid.refunded %}, возвращено <b>{{ paid.refunded|floatformat:2|intcomma }} ₽</b>{% endif %}{% if paid.doubtful %}, под вопросом <b>{{ paid.doubtful|floatformat:2|intcomma }} ₽</b>{% endif %}.
+        Подтверждено: <b>{{ paid.confirmed|floatformat:2|intcomma }} ₽</b>.
+        {% if not paid.ok %}<div class="text-muted">Работы начать нельзя: {{ paid.problem }}.</div>
+        {% elif paid.doubtful %}<div class="text-muted">Есть исходящие платежи этому клиенту, не отнесённые к заказам: до уточнения они вычтены.</div>{% endif %}
+      </div>
+      {% if invoice_choices %}
+      <form method="post" action="{% url 'order_invoice_link' order.pk %}" class="card-body border-top pt-2 d-flex gap-2 flex-wrap align-items-center">
+        {% csrf_token %}
+        <select name="invoice" class="form-select form-select-sm w-auto" aria-label="Счёт">{% for invoice in invoice_choices %}<option value="{{ invoice.pk|unlocalize }}">{{ invoice }}</option>{% endfor %}</select>
+        <button type="submit" class="btn btn-sm btn-outline-primary">Связать счёт</button>
+      </form>
+      {% endif %}
+      {% if refund_choices %}
+      <form method="post" action="{% url 'order_refund_link' order.pk %}" class="card-body border-top pt-2 d-flex gap-2 flex-wrap align-items-center">
+        {% csrf_token %}
+        <select name="payment" class="form-select form-select-sm w-auto" aria-label="Возврат">{% for refund in refund_choices %}<option value="{{ refund.pk|unlocalize }}">{{ refund }}, {{ refund.amount|floatformat:2 }} ₽{% if not refund.is_posted %} (черновик){% endif %}</option>{% endfor %}</select>
+        <button type="submit" class="btn btn-sm btn-outline-secondary">Отнести возврат к заказу</button>
+        <button type="submit" name="unrelated" value="1" class="btn btn-sm btn-outline-secondary">К заказам не относится</button>
+      </form>
+      {% endif %}
+    </div>
+
+    <div class="card mb-3" id="order-tasks">
+      <div class="card-header bg-white py-2 small fw-semibold d-flex align-items-center">Задачи
+        {% if can_add_task %}<a href="{% url 'task_create' %}?order={{ order.pk|unlocalize }}" class="btn btn-sm btn-outline-primary ms-auto"><i class="bi bi-plus-lg me-1"></i>Поставить задачу</a>{% endif %}</div>
+      <ul class="list-group list-group-flush">
+        {% for task in tasks %}
+        <li class="list-group-item d-flex flex-wrap gap-2 align-items-center">
+          <a href="{% url 'task_detail' task.pk %}" class="fw-semibold text-decoration-none">№ {{ task.number }} {{ task.title }}</a>
+          {% include "tasks/_status.html" with task=task overdue=task.is_overdue %}
+          <span class="badge text-bg-light border">{% if task.is_work %}работы{% else %}подготовка{% endif %}</span>
+          <span class="small text-muted">{{ task.assignee.display_name }}{% if task.due_at %} · до {{ task.due_at|date:"d.m.Y H:i" }}{% endif %}{% if task.taken %} · взял в работу {{ task.taken.author.display_name }}, {{ task.taken.created_at|date:"d.m.Y H:i" }}{% endif %}</span>
+        </li>
+        {% empty %}{% if not hidden_tasks %}<li class="list-group-item text-muted">Задач нет</li>{% endif %}{% endfor %}
+        {% if hidden_tasks %}<li class="list-group-item text-muted small">Ещё задач: {{ hidden_tasks }} — видны их участникам, ответственному за заказ и администратору</li>{% endif %}
+      </ul>
+    </div>
+
+    {% if transitions %}
+    <div class="card mb-3" id="actions">
+      <div class="card-body d-flex flex-column gap-2">
+        {% for name, rule in transitions %}
+          {% if rule.text %}
+          <details class="task-action" data-action="{{ name }}">
+            <summary class="btn btn-sm {% if name == 'cancel' %}btn-outline-danger{% else %}btn-outline-primary{% endif %}">{{ rule.title }}</summary>
+            <form method="post" action="{% url 'order_action' order.pk name %}" class="mt-2">
+              {% csrf_token %}
+              <label class="form-label small mb-1" for="text-{{ name }}">{{ rule.text|capfirst }}</label>
+              <textarea name="text" id="text-{{ name }}" class="form-control" rows="2" required></textarea>
+              {% if name == "cancel" and active_tasks %}<div class="form-text">Незавершённых задач: {{ active_tasks }}. Они останутся как есть.</div>{% endif %}
+              <button type="submit" class="btn btn-sm {% if name == 'cancel' %}btn-danger{% else %}btn-primary{% endif %} mt-2">{{ rule.title }}</button>
+            </form>
+          </details>
+          {% else %}
+          <form method="post" action="{% url 'order_action' order.pk name %}" class="m-0" data-action="{{ name }}">
+            {% csrf_token %}
+            <button type="submit" class="btn btn-sm {% if name == 'start' %}btn-success{% else %}btn-primary{% endif %}">{{ rule.title }}</button>
+            {% if name == "start" and not paid.ok %}<span class="form-text ms-2">нужна подтверждённая оплата</span>{% endif %}
+            {% if name == "complete" and active_work %}<span class="form-text ms-2">не завершены задачи выполнения работ: {{ active_work }}</span>{% endif %}
+          </form>
+          {% endif %}
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+
+    <div class="card mb-3" id="feed">
+      <div class="card-header bg-white py-2 small fw-semibold d-flex align-items-center flex-wrap gap-1">
+        Комментарии и история
+        {% if feed.has_other_pages %}
+        <span class="ms-auto fw-normal">
+          {% if feed.has_previous %}<a href="?history={{ feed.previous_page_number|unlocalize }}#feed">← раньше</a>{% endif %}
+          <span class="text-muted mx-1">{{ feed.number }} / {{ feed.paginator.num_pages }}</span>
+          {% if feed.has_next %}<a href="?history={{ feed.next_page_number|unlocalize }}#feed">позже →</a>{% endif %}
+        </span>
+        {% endif %}
+      </div>
+      <ul class="list-group list-group-flush task-feed">
+        {% for event in feed %}
+        <li class="list-group-item {% if event.action == 'commented' %}task-comment{% else %}task-event{% endif %}">
+          <div class="small text-muted">{{ event.created_at|date:"d.m.Y H:i" }} · {{ event.author.display_name }}</div>
+          {% if event.action == "commented" %}<div class="task-text">{{ event.text }}</div>
+          {% else %}
+          <div class="small"><b>{{ event.get_action_display }}</b>{% if event.field %}: {{ event.field }}{% endif %}{% if event.old_status and event.new_status %}: {{ event.get_old_status_display }} → {{ event.get_new_status_display }}{% elif event.action == "created" %}. Ответственный: {{ event.new_value }}{% endif %}</div>
+          {% if not event.old_status and event.action != "created" %}
+          {% if event.old_value %}<div class="small"><span class="text-muted">Было:</span> <span class="task-text">{{ event.old_value }}</span></div>{% endif %}
+          {% if event.new_value %}<div class="small"><span class="text-muted">Стало:</span> <span class="task-text">{{ event.new_value }}</span></div>{% endif %}
+          {% endif %}
+          {% if event.text %}<div class="small task-text">{{ event.text }}</div>{% endif %}
+          {% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+      <div class="card-body border-top" id="feed-end">
+        <form method="post" action="{% url 'order_comment' order.pk %}" class="task-comment-form">
+          {% csrf_token %}
+          <input type="hidden" name="submit_token" value="{{ submit_token }}">
+          <label class="form-label small mb-1" for="comment-text">Комментарий</label>
+          <textarea name="text" id="comment-text" class="form-control" rows="2" required maxlength="5000"></textarea>
+          <button type="submit" class="btn btn-sm btn-outline-primary mt-2">Отправить</button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <div class="col-lg-4 order-1 order-lg-2">
+    <div class="card mb-3">
+      <div class="card-body small">
+        <dl class="row mb-0 task-facts" id="order-facts">
+          <dt class="col-5 fw-normal text-muted">Клиент</dt><dd class="col-7"><a href="{% url 'counterparty_edit' order.customer_id %}">{{ order.customer.name }}</a></dd>
+          <dt class="col-5 fw-normal text-muted">Организация</dt><dd class="col-7">{{ order.organization.name }}</dd>
+          <dt class="col-5 fw-normal text-muted">Ответственный</dt><dd class="col-7">{{ order.responsible.display_name }}{% if not order.responsible.is_active %} <span class="badge text-bg-light border">отключён</span>{% endif %}</dd>
+          <dt class="col-5 fw-normal text-muted">Автор</dt><dd class="col-7">{{ order.author.display_name }}, {{ order.created_at|date:"d.m.Y H:i" }}</dd>
+          <dt class="col-5 fw-normal text-muted">Желаемый срок</dt><dd class="col-7">{% if order.desired_date %}{{ order.desired_date|date:"d.m.Y" }}{% else %}не указан{% endif %}</dd>
+          <dt class="col-5 fw-normal text-muted">Следующее действие</dt><dd class="col-7">{% if order.next_action %}{{ order.next_action }}{% if order.next_action_date %}<div class="{% if order.next_action_date < today and is_active %}text-danger{% else %}text-muted{% endif %}">{{ order.next_action_date|date:"d.m.Y" }}</div>{% endif %}{% else %}—{% endif %}</dd>
+          {% if order.work_started_at %}<dt class="col-5 fw-normal text-muted">Работы начаты</dt><dd class="col-7">{{ order.work_started_at|date:"d.m.Y H:i" }}</dd>{% endif %}
+          {% if order.completed_at %}<dt class="col-5 fw-normal text-muted">Завершён</dt><dd class="col-7">{{ order.completed_at|date:"d.m.Y H:i" }}</dd>{% endif %}
+          <dt class="col-5 fw-normal text-muted">Изменён</dt><dd class="col-7 mb-0">{{ order.updated_at|date:"d.m.Y H:i" }}</dd>
+        </dl>
+      </div>
+    </div>
+    {% if can_manage %}
+    <details class="card mb-3 task-reassign" id="order-responsible">
+      <summary class="card-body py-2 small">Сменить ответственного</summary>
+      <form method="post" action="{% url 'order_responsible' order.pk %}" class="card-body pt-0">
+        {% csrf_token %}
+        <label class="form-label small mb-1" for="{{ responsible_form.responsible.id_for_label }}">Новый ответственный</label>
+        {{ responsible_form.responsible }}
+        <label class="form-label small mb-1 mt-2" for="{{ responsible_form.reason.id_for_label }}">Причина</label>
+        {{ responsible_form.reason }}
+        <button type="submit" class="btn btn-sm btn-outline-primary mt-2">Передать</button>
+      </form>
+    </details>
+    {% endif %}
+  </div>
+</div>
+</div>
+{% endblock %}

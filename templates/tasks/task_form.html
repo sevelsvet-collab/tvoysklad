@@ -19,7 +19,13 @@
       <a href="{% url 'task_create' %}">поставьте задачу без связи</a>.</div>{% endif %}
   </div>
   {% endif %}
-  {% if creating %}{{ form.link_type }}{{ form.link_pk }}{% else %}{{ form.version }}{% endif %}
+  {% if order and creating %}
+  <div class="alert alert-light border py-2 small" id="task-order">
+    <i class="bi bi-clipboard-check me-1"></i>Заказ: <a href="{{ order_url }}" target="_blank">{{ order }} — {{ order.title }}</a>
+    <div class="text-muted mt-1">Исполнитель без доступа к заказам увидит только номер заказа: напишите в задаче всё, что нужно для работы. Заказ и вид задачи потом не меняются.</div>
+  </div>
+  {% endif %}
+  {% if creating %}{{ form.link_type }}{{ form.link_pk }}{{ form.order_pk }}{% else %}{{ form.version }}{% endif %}
   <div class="card mb-3">
     <div class="card-body">
       <div class="mb-3">
@@ -32,6 +38,13 @@
         {{ form.description }}
         {% if form.description.errors %}<div class="text-danger small">{{ form.description.errors.0 }}</div>{% endif %}
       </div>
+      {% if order and creating %}
+      <div class="mb-3">
+        <label class="form-label" for="{{ form.is_work.id_for_label }}">{{ form.is_work.label }}</label>
+        {{ form.is_work }}
+        {% if form.is_work.errors %}<div class="text-danger small">{{ form.is_work.errors.0 }}</div>{% endif %}
+      </div>
+      {% endif %}
       <div class="row g-3">
         {% if creating %}
         <div class="col-md-6">
@@ -89,7 +102,7 @@
   </div>
   <div class="d-flex gap-2">
     <button type="submit" class="btn btn-primary">{% if creating %}Поставить задачу{% else %}Сохранить{% endif %}</button>
-    <a href="{% if creating %}{% if link %}{{ link_url }}{% else %}{% url 'task_mine' %}{% endif %}{% else %}{% url 'task_detail' task.pk %}{% endif %}" class="btn btn-outline-secondary">Отмена</a>
+    <a href="{% if creating %}{% if link %}{{ link_url }}{% elif order %}{{ order_url }}{% else %}{% url 'task_mine' %}{% endif %}{% else %}{% url 'task_detail' task.pk %}{% endif %}" class="btn btn-outline-secondary">Отмена</a>
   </div>
 </form>
 {% endblock %}

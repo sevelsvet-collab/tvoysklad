@@ -33,7 +33,7 @@ FEED_PAGE = 50
 
 def _visible_task(request, pk):
     viewer = viewer_for(request)
-    task = (Task.objects.select_related("creator", "assignee", *LINK_CODES).filter(pk=pk).first())
+    task = (Task.objects.select_related("creator", "assignee", "order", *LINK_CODES).filter(pk=pk).first())
     if task is None or not viewer.can_view(task):
         raise Http404("Задача не найдена")
     return task
@@ -140,7 +140,8 @@ class TaskListView(FilteredListMixin, RoleRequiredMixin, ListView):
         if self.mode == "delegated":
             return Q(creator_id=viewer.pk) & ~Q(assignee_id=viewer.pk)
         if self.mode == "review":
-            return Q(status=Task.REVIEW) if viewer.is_admin else Q(status=Task.REVIEW, creator_id=viewer.pk)
+            lead = Q(creator_id=viewer.pk) | Q(order__responsible_id=viewer.pk)
+            return Q(status=Task.REVIEW) if viewer.is_admin else Q(status=Task.REVIEW) & lead
         return Q()
 
     def filter_queryset(self, qs):
@@ -158,7 +159,7 @@ class TaskListView(FilteredListMixin, RoleRequiredMixin, ListView):
     def get_queryset(self):
         viewer = self.viewer
         qs = (Task.objects.filter(viewer.visible_q()).filter(self.mode_q())
-              .select_related("creator", "assignee", *LINK_CODES)
+              .select_related("creator", "assignee", "order", *LINK_CODES)
               .annotate(items_total=Count("checklist", filter=Q(checklist__is_removed=False)),
                         items_done=Count("checklist", filter=Q(checklist__is_removed=False,
                                                                 checklist__is_done=True)))
@@ -223,7 +224,9 @@ class TaskDetailView(RoleRequiredMixin, TemplateView):
             "link_object": link[1] if link else None,
             "link_url": link[0].url(link[1].pk) if link else "",
             "items": list(task.checklist.filter(is_removed=False).select_related("done_by")),
-            "can_check": viewer.is_executor(task) and task.status in Task.BEFORE_REVIEW,
+            "can_check": (viewer.is_executor(task) and task.status in Task.BEFORE_REVIEW
+                          and (not task.is_work or task.status == Task.IN_PROGRESS)),
+            **_order_context(viewer, task),
             "can_manage": can_manage,
             "can_edit": can_manage and task.status not in Task.FINAL,
             "can_reassign": can_manage and viewer.can_delegate and task.status in Task.BEFORE_REVIEW,
@@ -237,6 +240,24 @@ class TaskDetailView(RoleRequiredMixin, TemplateView):
             "is_overdue": task.is_overdue,
         })
         return ctx
+
+
+def _order_context(viewer, task):
+    """Что показать о заказе: исполнителю без права на заказы — номер и подтверждена ли оплата,
+    без клиента, сумм и ссылки."""
+    if not task.order_id:
+        return {}
+    from apps.orders import payment
+    from apps.orders.models import Order
+
+    waits = (task.is_work and task.status in (Task.NEW, Task.WAITING, *Task.FINAL))
+    return {
+        "order": task.order,
+        "order_url": reverse("order_detail", args=[task.order_id]) if viewer.order_allowed else "",
+        "order_closed": task.order.status in Order.FINAL,
+        "order_paid": payment.for_order(task.order).ok if task.is_work else None,
+        "order_waits_payment": waits,
+    }
 
 
 # ---------- создание и правка
@@ -267,6 +288,17 @@ class TaskCreateView(RoleRequiredMixin, TemplateView):
             raise Http404("Связанный объект не найден")
         return {"link": link, "link_object": obj, "link_url": link.url(obj.pk)}
 
+    def order_context(self, pk):
+        """Заказ новой задачи: нужно право на заказы; состояние проверит services."""
+        from apps.orders.models import Order
+
+        if not viewer_for(self.request).order_allowed:
+            raise PermissionDenied("Ставить задачи по заказу могут администратор и менеджер")
+        order = Order.objects.filter(pk=pk).first()
+        if order is None:
+            raise Http404("Заказ не найден")
+        return {"order": order, "order_url": reverse("order_detail", args=[order.pk])}
+
     def render_form(self, form, link_ctx, status=200):
         viewer = viewer_for(self.request)
         ctx = self.get_context_data(form=form, creating=True, can_delegate=viewer.can_delegate,
@@ -280,6 +312,12 @@ class TaskCreateView(RoleRequiredMixin, TemplateView):
             code, pk = _parse_link(request.GET["link"])
             link_ctx = self.link_context(code, pk)
             initial = {"link_type": code, "link_pk": pk}
+        elif request.GET.get("order"):
+            raw = request.GET["order"]
+            if not (raw.isascii() and raw.isdigit() and len(raw) <= 18):
+                raise Http404("Заказ не найден")
+            link_ctx = self.order_context(int(raw))
+            initial = {"order_pk": int(raw), "requires_review": True}
         return self.render_form(TaskCreateForm(user=request.user, initial=initial), link_ctx)
 
     def post(self, request, *args, **kwargs):
@@ -291,6 +329,8 @@ class TaskCreateView(RoleRequiredMixin, TemplateView):
         if form.is_valid():
             if form.cleaned_data["link_type"]:
                 link_ctx = self.link_context(form.cleaned_data["link_type"], form.cleaned_data["link_pk"] or 0)
+            elif form.cleaned_data["order_pk"]:
+                link_ctx = self.order_context(form.cleaned_data["order_pk"])
             try:
                 with transaction.atomic():
                     duplicate = submit_once.claim(request)
@@ -309,6 +349,8 @@ class TaskCreateView(RoleRequiredMixin, TemplateView):
             return redirect(url)
         if form.data.get("link_type") in BY_CODE and str(form.data.get("link_pk", "")).isdigit():
             link_ctx = self.link_context(form.data["link_type"], int(form.data["link_pk"]))
+        elif form.cleaned_data.get("order_pk"):
+            link_ctx = self.order_context(form.cleaned_data["order_pk"])
         return self.render_form(form, link_ctx)
 
 
@@ -447,7 +489,8 @@ class NotificationListView(PageSizeMixin, RoleRequiredMixin, ListView):
     def get_queryset(self):
         viewer = viewer_for(self.request)
         return (services.visible_notifications(viewer)
-                .select_related("task", "event", "event__author")
+                .select_related("task", "task__order", "event", "event__author", "order_event", "order_event__author",
+                                "order_event__order")
                 .order_by("-pk"))
 
     def get_context_data(self, **kwargs):
@@ -455,7 +498,7 @@ class NotificationListView(PageSizeMixin, RoleRequiredMixin, ListView):
         viewer = viewer_for(self.request)
         rows = []
         for item in ctx["notifications"]:
-            open_task = viewer.can_view(item.task)
+            open_task = True if item.order_event_id else viewer.can_view(item.task)
             rows.append({"n": item, "open": open_task, "text": notice_text(item), "change": notice_change(item)})
         ctx["rows"] = rows
         return ctx
@@ -469,6 +512,8 @@ def notification_open(request, pk):
     if item is None:
         raise Http404("Уведомление не найдено")
     services.mark_read(viewer, notification_ids=[pk])
+    if item.order_event_id:
+        return redirect("order_detail", pk=item.order_event.order_id)
     if viewer.can_view(item.task):
         return redirect("task_detail", pk=item.task_id)
     return redirect("task_notifications")

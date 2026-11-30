@@ -16,10 +16,13 @@ def protected_details(exc):
     """Причина отказа без начала фразы: «есть связанные задачи (2). …»"""
     objects = list(getattr(exc, "protected_objects", ()) or ())
     tasks = sum(1 for obj in objects if obj._meta.label == "tasks.Task")
+    orders = sum(1 for obj in objects if obj._meta.app_label == "orders")
     reasons = []
     if tasks:
         reasons.append(f"есть связанные задачи ({tasks})")
-    if len(objects) > tasks or not objects:
+    if orders:
+        reasons.append("есть связь с заказом покупателя")
+    if len(objects) > tasks + orders or not objects:
         reasons.append("есть ссылки из других документов")
     text = f"{', '.join(reasons)}."
     if tasks:

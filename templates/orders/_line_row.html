@@ -1,0 +1,24 @@
+{# Предварительная позиция заказа. Ожидает: line (форма строки). Пустая цена — «не согласована» #}
+{% load l10n %}
+{% localize off %}
+{% with product=line.chosen %}
+<div class="order-line border rounded p-2 mb-2{% if line.DELETE.value %} d-none{% endif %}">
+  <div class="row g-2 align-items-center">
+    <div class="col-md-6">
+      <div class="ac" data-ac-url="{% url 'api_product_search' %}" data-ac-params='{"price": "sale"}'>
+        <input type="hidden" name="{{ line.product.html_name }}" value="{{ product.pk|default_if_none:'' }}" class="ac-value order-line-product">
+        <input type="text" class="form-control form-control-sm ac-input" placeholder="Товар или услуга" value="{{ product.name|default_if_none:'' }}" aria-label="Товар или услуга">
+      </div>
+    </div>
+    <div class="col-4 col-md-2"><input type="number" step="0.001" min="0" name="{{ line.quantity.html_name }}" value="{{ line.quantity.value|default_if_none:'' }}" class="form-control form-control-sm order-line-qty text-end" aria-label="Количество"></div>
+    <div class="col-4 col-md-2"><input type="number" step="0.01" min="0" name="{{ line.price.html_name }}" value="{{ line.price.value|default_if_none:'' }}" placeholder="не согласована" class="form-control form-control-sm order-line-price text-end" aria-label="Цена"></div>
+    <div class="col-4 col-md-2 d-flex align-items-center gap-1">
+      <span class="order-line-sum small text-end flex-grow-1">—</span>
+      <span class="d-none">{{ line.DELETE }}</span>
+      <button type="button" class="btn btn-sm btn-link text-danger order-line-del p-0" title="Удалить позицию"><i class="bi bi-x-lg"></i></button>
+    </div>
+  </div>
+  {% if not line.DELETE.value %}{% for field in line %}{% for text in field.errors %}<div class="text-danger small">{{ text }}</div>{% endfor %}{% endfor %}{% for text in line.non_field_errors %}<div class="text-danger small">{{ text }}</div>{% endfor %}{% endif %}
+</div>
+{% endwith %}
+{% endlocalize %}

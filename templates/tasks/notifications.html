@@ -16,9 +16,11 @@
     <li class="list-group-item d-flex align-items-start gap-2 {% if not row.n.read_at %}notice-unread{% endif %}">
       <i class="bi {% if row.n.read_at %}bi-bell text-muted{% else %}bi-bell-fill text-primary{% endif %} mt-1"></i>
       <div class="flex-grow-1 min-w-0">
-        <div class="small text-muted">{{ row.n.created_at|date:"d.m.Y H:i" }} · {{ row.n.event.author.display_name }}</div>
+        <div class="small text-muted">{{ row.n.created_at|date:"d.m.Y H:i" }} · {% if row.n.order_event_id %}{{ row.n.order_event.author.display_name }}{% else %}{{ row.n.event.author.display_name }}{% endif %}</div>
         <div><b>{{ row.text }}</b>{% if row.change %}: {{ row.change }}{% endif %}</div>
-        {% if row.open %}
+        {% if row.n.order_event_id %}
+        <div class="text-truncate">{{ row.n.order_event.order }} — {{ row.n.order_event.order.title }}</div>
+        {% elif row.open %}
         <div class="text-truncate">Задача № {{ row.n.task.number }} — {{ row.n.task.title }}</div>
         {% else %}
         <div class="text-muted small">Задача № {{ row.n.task.number }} — вы больше не участник этой задачи</div>

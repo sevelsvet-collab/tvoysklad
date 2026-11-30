@@ -1,0 +1,7 @@
+{# Состояние заказа. Ожидает: order #}
+{% if order.status == "new" %}<span class="badge text-bg-secondary">Новый</span>
+{% elif order.status == "agreement" %}<span class="badge text-bg-info">Согласование</span>
+{% elif order.status == "ready" %}<span class="badge text-bg-warning">Готов к работе</span>
+{% elif order.status == "in_progress" %}<span class="badge text-bg-primary">В работе</span>
+{% elif order.status == "done" %}<span class="badge text-bg-success">Завершён</span>
+{% else %}<span class="badge text-bg-light border">Отменён</span>{% endif %}

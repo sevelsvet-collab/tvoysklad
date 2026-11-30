@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% load static %}
+{% load l10n %}
+{% block title %}{% if creating %}Новый заказ{% else %}Заказ № {{ order.number }}{% endif %} — Склад{% endblock %}
+{% block page_title %}{% if creating %}Новый заказ{% else %}Изменить заказ № {{ order.number }}{% endif %}{% endblock %}
+{% block content %}
+{% url 'api_counterparty_search' as cp_search_url %}
+{% url 'api_counterparty_quick_create' as cp_create_url %}
+{% comment %}
+data-unsaved: форма показана с ошибкой — введённое ещё не сохранено (static/js/dirty-form.js).
+{% endcomment %}
+<form method="post" class="order-form" id="order-form" style="max-width:900px;"{% if form.is_bound %} data-unsaved{% endif %} novalidate>
+  {% csrf_token %}
+  {% if creating %}<input type="hidden" name="submit_token" value="{{ submit_token }}">{% else %}<input type="hidden" name="version" value="{{ form.version.value|default_if_none:''|unlocalize }}">{% endif %}
+  {% if form.non_field_errors %}
+  <div class="alert alert-danger" role="alert">
+    {% for error in form.non_field_errors %}<div>{{ error }}</div>{% endfor %}
+    {% if not creating %}<a href="{% url 'order_edit' order.pk %}" class="alert-link">Открыть актуальную версию</a>{% endif %}
+  </div>
+  {% endif %}
+  <div class="card mb-3">
+    <div class="card-body">
+      <div class="mb-3">
+        <label class="form-label" for="{{ form.title.id_for_label }}">Название</label>
+        {{ form.title }}
+        {% if form.title.errors %}<div class="text-danger small">{{ form.title.errors.0 }}</div>{% endif %}
+      </div>
+      <div class="row g-3">
+        <div class="col-md-6"><label class="form-label">Клиент</label>
+          {% include "documents/_ac_field.html" with field=form.customer selected=form.selected_customer value_from_selected=True search_url=cp_search_url create_url=cp_create_url create_label="Создать контрагента" ac_params='{"type": "customer"}' %}
+        </div>
+        <div class="col-md-6"><label class="form-label" for="{{ form.organization.id_for_label }}">Организация</label>{{ form.organization }}
+          {% if form.organization.errors %}<div class="text-danger small">{{ form.organization.errors.0 }}</div>{% endif %}</div>
+        <div class="col-12"><label class="form-label" for="{{ form.description.id_for_label }}">Описание потребности</label>{{ form.description }}
+          {% if form.description.errors %}<div class="text-danger small">{{ form.description.errors.0 }}</div>{% endif %}</div>
+        {% if creating %}
+        <div class="col-md-6"><label class="form-label" for="{{ form.responsible.id_for_label }}">Ответственный</label>{{ form.responsible }}
+          {% if form.responsible.errors %}<div class="text-danger small">{{ form.responsible.errors.0 }}</div>{% endif %}</div>
+        {% endif %}
+        <div class="col-md-6"><label class="form-label" for="{{ form.desired_date.id_for_label }}">Желаемый срок</label>{{ form.desired_date }}
+          {% if form.desired_date.errors %}<div class="text-danger small">{{ form.desired_date.errors.0 }}</div>{% endif %}</div>
+        <div class="col-md-8"><label class="form-label" for="{{ form.next_action.id_for_label }}">Следующее действие</label>{{ form.next_action }}
+          {% if form.next_action.errors %}<div class="text-danger small">{{ form.next_action.errors.0 }}</div>{% endif %}</div>
+        <div class="col-md-4"><label class="form-label" for="{{ form.next_action_date.id_for_label }}">Когда</label>{{ form.next_action_date }}
+          {% if form.next_action_date.errors %}<div class="text-danger small">{{ form.next_action_date.errors.0 }}</div>{% endif %}</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card mb-3">
+    <div class="card-header bg-white py-2 small fw-semibold">Предварительные позиции</div>
+    <div class="card-body order-lines">
+      <div class="form-text mt-0 mb-2">Можно не заполнять. Пустая цена — «не согласована», это не ноль. Итог предварительный: долга не создаёт и счёт не заменяет.</div>
+      {{ formset.management_form }}
+      {% if formset.non_form_errors %}<div class="alert alert-danger py-2">{{ formset.non_form_errors.0 }}</div>{% endif %}
+      <div class="order-lines-body">
+        {% for line in formset %}{% include "orders/_line_row.html" with line=line %}{% endfor %}
+      </div>
+      <div class="d-flex align-items-center gap-3 flex-wrap mt-2">
+        <button type="button" class="btn btn-sm btn-outline-primary order-line-add"><i class="bi bi-plus-lg me-1"></i>Добавить позицию</button>
+        <span class="ms-auto small">Предварительно: <b class="order-total">0,00</b> ₽ <span class="order-total-note text-muted"></span></span>
+      </div>
+      <template class="order-line-template">{% include "orders/_line_row.html" with line=formset.empty_form %}</template>
+    </div>
+  </div>
+
+  <div class="card mb-3">
+    <div class="card-header bg-white py-2 small fw-semibold">Дополнительное условие</div>
+    <div class="card-body">
+      <div class="row g-3">
+        <div class="col-12">{{ form.condition }}
+          {% if form.condition.errors %}<div class="text-danger small">{{ form.condition.errors.0 }}</div>{% endif %}
+          <div class="form-text">Необязательное напоминание: работу и завершение заказа не запрещает. К сроку подсветится в карточке и в списке; писем и уведомлений по времени программа не отправляет.</div></div>
+        <div class="col-md-6"><label class="form-label" for="{{ form.condition_owner.id_for_label }}">Ответственный за условие</label>{{ form.condition_owner }}
+          {% if form.condition_owner.errors %}<div class="text-danger small">{{ form.condition_owner.errors.0 }}</div>{% endif %}</div>
+        <div class="col-md-6"><label class="form-label" for="{{ form.condition_due.id_for_label }}">Срок напоминания</label>{{ form.condition_due }}
+          {% if form.condition_due.errors %}<div class="text-danger small">{{ form.condition_due.errors.0 }}</div>{% endif %}</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="d-flex gap-2">
+    <button type="submit" class="btn btn-primary">{% if creating %}Создать заказ{% else %}Сохранить{% endif %}</button>
+    <a href="{% if creating %}{% url 'order_list' %}{% else %}{% url 'order_detail' order.pk %}{% endif %}" class="btn btn-outline-secondary">Закрыть</a>
+  </div>
+</form>
+{% endblock %}
+{% block scripts %}<script src="{% static 'js/order-lines.js' %}{% if asset_version %}?v={{ asset_version }}{% endif %}" defer></script>{% endblock %}

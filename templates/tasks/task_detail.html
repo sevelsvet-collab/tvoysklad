@@ -14,6 +14,7 @@
     {% include "tasks/_status.html" with task=task overdue=is_overdue %}
     {% if task.priority == "high" %}<span class="badge text-bg-light border text-danger">Высокий приоритет</span>{% endif %}
     {% if task.requires_review %}<span class="badge text-bg-light border">Проверка результата</span>{% endif %}
+    {% if task.is_work %}<span class="badge text-bg-light border">Выполнение работ</span>{% endif %}
   </div>
 </div>
 
@@ -35,6 +36,17 @@
           <span class="text-muted">{{ link.label }}:</span>
           <a href="{{ link_url }}">{{ link_object }}</a>
         </div>
+        {% endif %}
+        {% if order %}
+        <div class="mt-2 small" id="task-order">
+          <span class="text-muted">Заказ:</span>
+          {% if order_url %}<a href="{{ order_url }}">{{ order }} — {{ order.title }}</a>{% else %}№ {{ order.number }}{% endif %}
+          <span class="text-muted">· {% if task.is_work %}выполнение работ{% else %}подготовка{% endif %}</span>
+          {% if order_paid is not None %}<span class="badge {% if order_paid %}text-bg-success{% else %}text-bg-warning{% endif %}" id="task-order-paid">{% if order_paid %}оплата подтверждена{% else %}оплата не подтверждена{% endif %}</span>{% endif %}
+        </div>
+        {% if order_closed %}<div class="alert alert-secondary py-2 small mt-2 mb-0">Заказ {{ order.get_status_display|lower }}.{% if task.is_work %} Начать работу по нему нельзя.{% endif %}</div>
+        {% elif order_waits_payment and not order_paid %}<div class="alert alert-warning py-2 small mt-2 mb-0">Начать выполнение работ можно после оплаты заказа. Подготовительные задачи оплаты не ждут.</div>
+        {% elif task.is_work and not order_paid %}<div class="alert alert-warning py-2 small mt-2 mb-0">Оплата заказа сейчас не подтверждена. Начатая работа не отменяется; новое начало будет проверено заново.</div>{% endif %}
         {% endif %}
         {% if task.status == "waiting" and task.status_reason %}<div class="alert alert-warning py-2 small mt-3 mb-0"><b>Ожидание:</b> <span class="task-text">{{ task.status_reason }}</span></div>{% endif %}
         {% if task.status == "cancelled" and task.status_reason %}<div class="alert alert-secondary py-2 small mt-3 mb-0"><b>Отменена:</b> <span class="task-text">{{ task.status_reason }}</span></div>{% endif %}

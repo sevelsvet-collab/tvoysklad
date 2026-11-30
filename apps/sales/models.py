@@ -102,15 +102,33 @@ class Invoice(models.Model):
         )
         return {name: text for name in changed}
 
+    def _linked_order_error(self, fields=None):
+        """Счёт, связанный с заказом покупателя (apps/orders), остаётся счётом той же
+        организации и того же клиента: иначе оплата одного клиента открывала бы работы по
+        заказу другого. Строка счёта уже заблокирована (_linked_payments_error): связь с
+        заказом блокирует её же."""
+        changed = self._changed_parties(fields=fields)
+        if not changed:
+            return None
+        from apps.orders.models import OrderInvoice
+
+        link = OrderInvoice.objects.select_related("order").filter(invoice_id=self.pk).first()
+        if link is None:
+            return None
+        text = (f"Счёт связан с заказом № {link.order.number}: организация и покупатель счёта и заказа должны "
+                "совпадать. Сначала отвяжите счёт в карточке заказа")
+        return {name: text for name in changed}
+
     def clean(self):
-        errors = self._linked_payments_error()
+        errors = self._linked_payments_error() or self._linked_order_error()
         if errors:
             raise ValidationError(errors)
 
     def save(self, *args, **kwargs):
         assign_document_number(self, self.DOC_TYPE)
         with transaction.atomic():
-            errors = self._linked_payments_error(lock=True, fields=kwargs.get("update_fields"))
+            fields = kwargs.get("update_fields")
+            errors = self._linked_payments_error(lock=True, fields=fields) or self._linked_order_error(fields=fields)
             if errors:
                 raise ValidationError(errors)
             if self.pk and not self._state.adding and kwargs.get("update_fields") is None:
