@@ -101,11 +101,15 @@ class World:
         doc.post()
         return doc
 
-    def pay(self, cp, kind, amount, purpose="", org=None, invoice=None, post=True):
+    def pay(self, cp, kind, amount, purpose="", org=None, invoice=None, post=True, sources=()):
+        """sources — исходные оплаты возврата покупателю [(платёж, сумма)]: без них его не провести."""
         org = org or self.org_a
-        return Payment.objects.create(kind=kind, organization=org, account=self.bank[org.pk], counterparty=cp,
-                                      invoice=invoice, amount=amount, settlement_purpose=purpose,
-                                      status=POSTED if post else "draft")
+        payment = Payment(kind=kind, organization=org, account=self.bank[org.pk], counterparty=cp, invoice=invoice,
+                          amount=amount, settlement_purpose=purpose, status=POSTED if post else "draft")
+        if sources:
+            payment.plan_refund(sources)
+        payment.save()
+        return payment
 
     def pay_in(self, cp, amount, purpose="", **extra):
         return self.pay(cp, Payment.KIND_IN, amount, purpose, **extra)
@@ -173,9 +177,9 @@ class ModelScenarioTests(SettlementsBase):
         to_supplier, to_customer = self.cp, self.party("Второй")
         for cp, purpose in ((to_supplier, SUPPLIER_PAYMENT), (to_customer, CUSTOMER_REFUND)):
             self.ship(cp, 1000)
-            self.pay_in(cp, 1200, CUSTOMER_PAYMENT)
+            paid = self.pay_in(cp, 1200, CUSTOMER_PAYMENT)
             self.receive(cp, 500)
-            self.pay_out(cp, 200, purpose)
+            self.pay_out(cp, 200, purpose, sources=[(paid, 200)] if purpose == CUSTOMER_REFUND else ())
         # оплата поставщику: продажи 1000 − 1200 = −200 (переплата); закупки 500 − 200 = 300; разница −500
         self.assertSides(to_supplier, (-200, 300, -500))
         # возврат покупателю: продажи 1000 − 1200 + 200 = 0; закупки 500; разница −500
@@ -187,7 +191,7 @@ class ModelScenarioTests(SettlementsBase):
         self.ship(self.cp, 1000)
         paid = self.pay_in(self.cp, 1000, CUSTOMER_PAYMENT)
         self.customer_return(self.cp, 300)
-        refund = self.pay_out(self.cp, 300, CUSTOMER_REFUND)
+        refund = self.pay_out(self.cp, 300, CUSTOMER_REFUND, sources=[(paid, 300)])
         self.assertTrue(self.assertSides(self.cp, (0, 0, 0)).closed)
         receipt = self.receive(self.cp, 500)
         # возврат денег покупателю остаётся возвратом: 0; закупки 500; разница −500
@@ -314,11 +318,11 @@ class DocumentScenarioTests(SettlementsBase):
                          (D("1000"), D("1000"), D("600")))
 
     def test_customer_advance_shipment_and_refund(self):
-        self.pay_in(self.cp, 500, CUSTOMER_PAYMENT)         # аванс
+        advance = self.pay_in(self.cp, 500, CUSTOMER_PAYMENT)         # аванс
         self.assertSides(self.cp, (-500, 0, -500))
         self.ship(self.cp, 300)
         self.assertSides(self.cp, (-200, 0, -200))
-        self.pay_out(self.cp, 200, CUSTOMER_REFUND)         # вернули остаток аванса
+        self.pay_out(self.cp, 200, CUSTOMER_REFUND, sources=[(advance, 200)])         # вернули остаток аванса
         self.assertTrue(self.assertSides(self.cp, (0, 0, 0)).closed)
 
     def test_supplier_advance_receipt_and_refund(self):
@@ -422,7 +426,10 @@ class PurposeRuleTests(SettlementsBase):
         self.assertEqual(self.state(), before)
         for kind, purpose in ((Payment.KIND_IN, SUPPLIER_REFUND), (Payment.KIND_OUT, SUPPLIER_PAYMENT),
                               (Payment.KIND_OUT, CUSTOMER_REFUND), (Payment.KIND_IN, UNALLOCATED)):
-            self.assertEqual(self.pay(self.cp, kind, 100, purpose).settlement_purpose, purpose)
+            sources = ()
+            if purpose == CUSTOMER_REFUND:
+                sources = [(self.pay_in(self.cp, 100, CUSTOMER_PAYMENT), 100)]
+            self.assertEqual(self.pay(self.cp, kind, 100, purpose, sources=sources).settlement_purpose, purpose)
 
     def test_invoice_payment_is_only_customer_payment(self):
         before = self.state()

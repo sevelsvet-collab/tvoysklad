@@ -31,7 +31,7 @@ from django.urls import reverse
 from apps.catalog.models import Product, Unit
 from apps.core import roles
 from apps.core.models import Organization, Warehouse
-from apps.finance import settlements
+from apps.finance import refunds, settlements
 from apps.finance.models import Account, AccountCorrection, Payment, SettlementCorrection
 from apps.finance.services import PaymentError
 from apps.inventory.models import DeficitCover, StockBalance
@@ -156,11 +156,16 @@ class Scenario:
             doc.post()
         return doc
 
-    def pay(self, kind, cp, amount, at, purpose="", invoice=None, account=None, org=None, day=DAY):
+    def pay(self, kind, cp, amount, at, purpose="", invoice=None, account=None, org=None, day=DAY, sources=()):
+        """sources — исходные оплаты возврата покупателю [(платёж, сумма)]: без них его не провести."""
         org = org or self.org
-        return Payment.objects.create(kind=kind, organization=org, account=account or self.bank, counterparty=cp,
-                                      invoice=invoice, amount=amount, settlement_purpose=purpose,
-                                      status=POSTED, date=date.fromisoformat(day), time=time.fromisoformat(at))
+        payment = Payment(kind=kind, organization=org, account=account or self.bank, counterparty=cp, invoice=invoice,
+                          amount=amount, settlement_purpose=purpose, status=POSTED, date=date.fromisoformat(day),
+                          time=time.fromisoformat(at))
+        if sources:
+            payment.plan_refund(sources)
+        payment.save()
+        return payment
 
     def run_main(self, check=True):
         """Основной сценарий. check=False — только документы (для сценариев поверх него)."""
@@ -168,13 +173,15 @@ class Scenario:
             lambda: self.receipt(self.supplier, 10, 100, "09:00"),
             lambda: self.pay(Payment.KIND_OUT, self.supplier, 1000, "09:30", Payment.PURPOSE_SUPPLIER_PAYMENT),
             lambda: setattr(self, "main_invoice", self.invoice(self.customer, 5, 200, "10:00")),
-            lambda: self.pay(Payment.KIND_IN, self.customer, 1000, "10:30", invoice=self.main_invoice),
+            lambda: setattr(self, "main_payment", self.pay(Payment.KIND_IN, self.customer, 1000, "10:30",
+                                                           invoice=self.main_invoice)),
             lambda: setattr(self, "main_shipment",
                             self.ship(self.customer, 5, 200, "11:00", invoice=self.main_invoice)),
             lambda: setattr(self, "main_return",
                             self.customer_return(self.customer, 2, 200, "12:00", basis=self.main_shipment)),
             lambda: setattr(self, "refund", self.pay(Payment.KIND_OUT, self.customer, 400, "13:00",
-                                                     Payment.PURPOSE_CUSTOMER_REFUND)),
+                                                     Payment.PURPOSE_CUSTOMER_REFUND,
+                                                     sources=[(self.main_payment, 400)])),
         ]
         for action, (title, expected) in zip(steps, MAIN):
             action()
@@ -526,15 +533,25 @@ class AdditionalScenarioTests(EndToEndBase):
         self.assertEqual(shot["identity"], D("500"))           # −400 + 500 + 400
         CustomerReturn.objects.get(pk=s.main_return.pk).post()
         self.assertEqual(self.state(), final)
-        # снять оплату по счёту: счёт «Не оплачен», деньги −1400, покупатель должен 1000
+        # оплату, по которой вернули деньги, снять нельзя: возврат остался бы без полученных денег
         invoice_payment = Payment.objects.get(invoice=s.main_invoice)
-        invoice_payment.unpost()
+        with self.assertRaises(PaymentError):
+            invoice_payment.unpost()
+        self.assertEqual(self.state(), final)
+        # снять возврат и убрать из него оплату, затем снять оплату по счёту: счёт «Не оплачен»,
+        # деньги −1000, покупатель должен 600 (отгружено 1000, вернул товар на 400)
+        refund = Payment.objects.get(pk=s.refund.pk)
+        refund.unpost()
+        refunds.allocate(refund.pk, [])
+        Payment.objects.get(pk=invoice_payment.pk).unpost()
         shot = s.snapshot()
         self.assertEqual((shot["invoices"][s.main_invoice.pk][:2], shot["money"]["Р/с"],
                           shot["pairs"][("Альфа", "Покупатель")][:3]),
-                         ((D("0.00"), "Не оплачен"), D("-1400.00"), (D("1000"), D("0"), D("1000"))))
+                         ((D("0.00"), "Не оплачен"), D("-1000.00"), (D("600"), D("0"), D("600"))))
         Payment.objects.get(pk=invoice_payment.pk).post()
         Payment.objects.get(pk=invoice_payment.pk).post()       # повторное проведение не удваивает
+        refunds.allocate(refund.pk, [(invoice_payment, 400)])
+        Payment.objects.get(pk=refund.pk).post()
         self.assertEqual(self.state(), final)
         self.assertIn("Расхождений нет", self.diagnostics()["check_costs"])
 

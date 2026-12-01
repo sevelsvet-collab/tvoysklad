@@ -355,9 +355,12 @@ class PostedEffectTests(Base):
     def balance(self):
         return Account.objects.get(pk=self.account.pk).balance
 
-    def post_payment(self, kind, party, purpose, amount):
+    def post_payment(self, kind, party, purpose, amount, source=None):
+        rows = {} if source is None else {
+            "refund-TOTAL_FORMS": 1, "refund-INITIAL_FORMS": 0, "refund-0-source": source.pk,
+            "refund-0-amount": str(amount), "refund_seen": ""}
         response = self.client.post(reverse(CREATE_URL[kind]), self.data(
-            counterparty=party.pk, settlement_purpose=purpose, amount=str(amount), action="save_post"))
+            counterparty=party.pk, settlement_purpose=purpose, amount=str(amount), action="save_post", **rows))
         self.assertEqual(response.status_code, 302, response.context and response.context["form"].errors)
         return Payment.objects.order_by("-pk").first()
 
@@ -368,10 +371,10 @@ class PostedEffectTests(Base):
     def test_customer_refund_takes_money_and_closes_advance(self):
         self.ship(self.customer, 1000)
         self.customer_return(self.customer, 400)
-        self.pay_in(self.customer, 1000, CUSTOMER_PAYMENT)
+        paid = self.pay_in(self.customer, 1000, CUSTOMER_PAYMENT)
         self.assertSides(self.customer, (-400, 0, -400))            # мы должны покупателю 400
         before = self.balance()
-        refund = self.post_payment(OUT, self.customer, CUSTOMER_REFUND, 400)
+        refund = self.post_payment(OUT, self.customer, CUSTOMER_REFUND, 400, source=paid)
         self.assertEqual((refund.kind, refund.status), (OUT, "posted"))
         self.assertEqual(self.balance(), before - D("400"))
         item = self.assertSides(self.customer, (0, 0, 0))

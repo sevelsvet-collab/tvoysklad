@@ -100,17 +100,23 @@ class SearchByPurposeTests(PaymentPageWorld):
         self.assertNoErrors()
 
     def test_customer_refund_is_saved_and_posted(self):
+        paid = Payment.objects.create(kind="incoming", organization=self.org, account=self.account,
+                                      counterparty=self.customer, amount=1000, settlement_purpose="customer_payment",
+                                      status="posted")
         self.open("payment_create_out")
         self.purpose("customer_refund")
         self.search()
         self.assertMenu(BOTH, CUSTOMER)
         self.choose(CUSTOMER)
         self.page.fill("[name=amount]", "400")
+        self.page.locator("#refund-add").click()
+        self.page.locator(".refund-row .refund-source").select_option(str(paid.pk))
+        self.expect(self.page.locator(".refund-row .refund-amount")).to_have_value("400.00")
         self.save()
-        payment = Payment.objects.get()
+        payment = Payment.objects.exclude(pk=paid.pk).get()
         self.assertEqual((payment.kind, payment.settlement_purpose, payment.counterparty_id, payment.status,
                           payment.amount), ("outgoing", "customer_refund", self.customer.pk, "posted", D("400")))
-        self.assertEqual(Account.objects.get(pk=self.account.pk).balance, D("-400"))
+        self.assertEqual(Account.objects.get(pk=self.account.pk).balance, D("600"))
         self.assertNoErrors()
 
     def test_supplier_refund_is_saved_and_posted(self):
