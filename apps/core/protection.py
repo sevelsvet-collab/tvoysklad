@@ -16,10 +16,14 @@ def protected_details(exc):
     """Причина отказа без начала фразы: «есть связанные задачи (2). …»"""
     objects = list(getattr(exc, "protected_objects", ()) or ())
     tasks = sum(1 for obj in objects if obj._meta.label == "tasks.Task")
+    refunds = {obj.refund_id: str(obj.refund) for obj in objects if obj._meta.label == "finance.RefundAllocation"}
     reasons = []
     if tasks:
         reasons.append(f"есть связанные задачи ({tasks})")
-    if len(objects) > tasks or not objects:
+    if refunds:
+        names = ", ".join(sorted(refunds.values())[:3])
+        reasons.append(f"по оплате оформлен возврат покупателю ({names}): сначала уберите её из его распределения")
+    if any(obj._meta.label not in ("tasks.Task", "finance.RefundAllocation") for obj in objects) or not objects:
         reasons.append("есть ссылки из других документов")
     text = f"{', '.join(reasons)}."
     if tasks:

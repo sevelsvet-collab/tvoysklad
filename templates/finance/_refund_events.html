@@ -1,0 +1,16 @@
+{# События истории распределения. Ожидает: events #}
+{% load humanize %}
+<ul class="list-unstyled mb-1 refund-events">
+  {% for event in events %}
+  <li class="border-top py-1">
+    <div class="text-muted">{{ event.created_at|date:"d.m.Y H:i" }} · {% if event.actor_name %}{{ event.actor_name }}{% else %}служебная операция{% endif %} · {{ event.refund_label }}, {{ event.refund_amount|floatformat:2|intcomma }} ₽{% if event.refund_posted %}, проведён{% else %}, черновик{% endif %}</div>
+    <div><b>{{ event.get_action_display }}</b>{% if event.text %}. {{ event.text }}{% endif %}</div>
+    {% if event.action == "changed" %}
+    <div>Было: {% for row in event.before %}{{ row.label }} — {{ row.amount }}{% if not forloop.last %}; {% endif %}{% empty %}не распределён{% endfor %}</div>
+    <div>Стало: {% for row in event.after %}{{ row.label }} — {{ row.amount }}{% if not forloop.last %}; {% endif %}{% empty %}не распределён{% endfor %}</div>
+    {% elif event.before %}
+    <div>Распределение: {% for row in event.before %}{{ row.label }} — {{ row.amount }}{% if not forloop.last %}; {% endif %}{% endfor %}</div>
+    {% endif %}
+  </li>
+  {% empty %}<li class="text-muted">Записей нет</li>{% endfor %}
+</ul>

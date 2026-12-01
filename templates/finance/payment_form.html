@@ -49,6 +49,9 @@
     </div>
   </div>
 
+  {% if not is_incoming %}{% include "finance/_refund_rows.html" %}{% elif refund_refs %}
+  <div class="alert alert-light border py-2 small" style="max-width:760px;" id="payment-refunded">На эту оплату ссылаются возвраты: {{ refund_refs }}. Возвращено {{ refunded.refunded|floatformat:2|intcomma }} из {{ object.amount|floatformat:2|intcomma }} ₽, осталось {{ refunded.left|floatformat:2|intcomma }} ₽. Пока на неё ссылается возврат, её нельзя снять с проведения, удалить, уменьшить ниже возвращённого, сменить клиента, организацию, назначение и счёт.</div>
+  {% endif %}
   {# Вкладки (только для сохранённого документа) #}
   {% if object %}{% with related_docs=object.related_docs %}
   <div style="max-width:760px;">
@@ -74,4 +77,5 @@
   {% endif %}
 </form>
 {% endblock %}
-{% block scripts %}<script src="{% static 'js/payment-counterparty.js' %}{% if asset_version %}?v={{ asset_version }}{% endif %}" defer></script>{% endblock %}
+{% block scripts %}<script src="{% static 'js/payment-counterparty.js' %}{% if asset_version %}?v={{ asset_version }}{% endif %}" defer></script>
+{% if not is_incoming %}<script src="{% static 'js/payment-refund.js' %}{% if asset_version %}?v={{ asset_version }}{% endif %}" defer></script>{% endif %}{% endblock %}

@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}История распределения возвратов — Склад{% endblock %}
+{% block page_title %}История распределения возвратов{% endblock %}
+{% block page_actions %}<a href="{% url 'payment_list' %}?refund=all" class="btn btn-outline-secondary btn-sm">К возвратам</a>{% endblock %}
+{% block content %}
+{% include "partials/_list_toolbar.html" %}
+<div class="card"><div class="card-body small">
+  {% include "finance/_refund_events.html" %}
+</div></div>
+{% include "partials/_pagination.html" %}
+{% endblock %}

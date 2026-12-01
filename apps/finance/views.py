@@ -3,8 +3,9 @@ from functools import cached_property
 from urllib.parse import urlsplit
 
 from django.contrib import messages
-from django.db import transaction
-from django.db.models import ProtectedError
+from django.db import IntegrityError, transaction
+from django.db.models import DecimalField, F, ProtectedError, Sum
+from django.db.models.functions import Coalesce
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import Resolver404, resolve, reverse, reverse_lazy
@@ -19,12 +20,15 @@ from apps.core.listing import (
     ChoiceFilter, FilteredListMixin, PeriodFilter, TextFilter, delete_action, organizations,
 )
 from apps.core.permissions import RoleRequiredMixin, role_required
-from apps.core.protection import protected_reason
+from apps.core.protection import concurrent_reason, protected_reason
 from apps.sales.models import Invoice
 
-from . import payment_keys, settlements
-from .forms import AccountBalanceForm, AccountCorrectionForm, AccountForm, PaymentForm, SettlementCorrectionForm
-from .models import Account, AccountCorrection, Payment, SettlementCorrection
+from . import payment_keys, refunds, settlements
+from .forms import (
+    AccountBalanceForm, AccountCorrectionForm, AccountForm, PaymentForm, RefundRowFormSet, RefundSourcesForm,
+    SettlementCorrectionForm, refund_rows_of,
+)
+from .models import Account, AccountCorrection, LegacyRefund, Payment, RefundAllocationEvent, SettlementCorrection
 from .services import PaymentError
 
 MONEY_ROLES = [roles.ROLE_ADMIN, roles.ROLE_ACCOUNTANT, roles.ROLE_MANAGER]
@@ -66,6 +70,23 @@ def _accounts():
     return Account.objects.filter(is_active=True).values_list("pk", "name")
 
 
+def _by_refund(qs, value):
+    """Отбор по распределению возвратов покупателям."""
+    if value not in dict(REFUND_STATES):
+        return qs
+    qs = qs.filter(kind=Payment.KIND_OUT, settlement_purpose=Payment.PURPOSE_CUSTOMER_REFUND)
+    allocated = Coalesce(Sum("refund_rows__amount"), refunds.ZERO, output_field=DecimalField())
+    if value == "all":
+        return qs
+    if value == "old":
+        return qs.filter(legacy_refund__closed_at__isnull=True, legacy_refund__isnull=False)
+    return qs.annotate(refund_allocated=allocated).exclude(refund_allocated=F("amount"))
+
+
+REFUND_STATES = [("all", "Все возвраты покупателям"), ("rest", "Распределены не полностью"),
+                 ("old", "Старые: исходная оплата не указана полностью")]
+
+
 class PaymentListView(FilteredListMixin, RoleRequiredMixin, ListView):
     allowed_roles = MONEY_ROLES
     model = Payment
@@ -81,6 +102,7 @@ class PaymentListView(FilteredListMixin, RoleRequiredMixin, ListView):
         ChoiceFilter("status", "Статус", choices=DOC_STATUS_CHOICES),
         ChoiceFilter("organization", "Организация", "organization_id", organizations),
         ChoiceFilter("account", "Счёт/касса", "account_id", _accounts),
+        ChoiceFilter("refund", "Возвраты покупателям", choices=REFUND_STATES, apply=_by_refund),
     ]
     bulk_actions = [delete_action("payment_bulk_delete", "платежи")]
 
@@ -91,7 +113,16 @@ class PaymentListView(FilteredListMixin, RoleRequiredMixin, ListView):
         ctx = super().get_context_data(**kwargs)
         # карточка, открытая из списка, закрывается в этот же список — с фильтрами и страницей
         ctx["back_from_list"] = return_to.list_value(self.request)
+        ids = [payment.pk for payment in ctx["payments"]]
+        ctx["old_refunds"] = set(LegacyRefund.objects.filter(payment_id__in=ids, closed_at__isnull=True)
+                                 .values_list("payment_id", flat=True))
         return ctx
+
+
+def _number(value):
+    """id из поля формы (объект, число или строка); не число — 0."""
+    text = str(getattr(value, "pk", value) or "")
+    return int(text) if text.isascii() and text.isdigit() and len(text) <= 18 else 0
 
 
 class PaymentEditBase(RoleRequiredMixin):
@@ -122,30 +153,80 @@ class PaymentEditBase(RoleRequiredMixin):
         ctx["submit_token"] = submit_once.new_token()
         ctx["close_url"] = self.return_to.url
         ctx["return_query"] = self.return_to.query        # для «Провести», «Снять», «Удалить»
+        ctx["refund_errors"] = self.refund_errors
+        if kind == Payment.KIND_OUT:
+            ctx.update(self._refund_context(ctx["form"]))
+        elif self.object:
+            ctx["refund_refs"] = self.object.refunded_by.count()        # и черновики: они тоже держат оплату
+            ctx["refunded"] = refunds.payment_money([self.object])[self.object.pk]
         return ctx
+
+    # ----- исходные оплаты возврата покупателю
+
+    refund_errors = ()
+
+    @cached_property
+    def refund_rows(self):
+        """Строки распределения: присланные или записанные. None — запрос их не содержит (тогда
+        записанное распределение не трогаем)."""
+        if self.request.method == "POST":
+            if "refund-TOTAL_FORMS" not in self.request.POST:
+                return None
+            return RefundRowFormSet(self.request.POST, prefix="refund")
+        stored = self.object.refund_rows.all() if self.object else ()
+        return RefundRowFormSet(prefix="refund", initial=[
+            {"source": row.source_id, "amount": row.amount} for row in stored])
+
+    def _refund_context(self, form):
+        rows = self.refund_rows or RefundRowFormSet(prefix="refund")
+        pk = self.object.pk if self.object else None
+        ids = [_number(form[name].value()) for name in ("organization", "counterparty")]
+        sources = refunds.candidates(*ids, pk, show_invoice(self.request.user)) if all(ids) else []
+        shown = {source["id"] for source in sources}
+        chosen = [(row, _number(row["source"].value())) for row in rows]
+        chosen = [(row, number, bool(number) and number not in shown) for row, number in chosen]
+        stored = refunds.current_rows(pk) if pk else {}
+        saved = Payment.objects.filter(pk=pk).first() if pk else None       # не то, что ввели, а то, что записано
+        return {
+            "refund_rows": rows, "refund_chosen": chosen, "refund_sources": sources,
+            "refund_visible": (form["settlement_purpose"].value() == Payment.PURPOSE_CUSTOMER_REFUND or bool(chosen)
+                               or bool(self.refund_errors)),
+            "refund_seen": self.request.POST.get("refund_seen") or refunds.rows_token(stored),
+            "refund_status": refunds.status_of(saved) if saved else None,
+            "refund_events": RefundAllocationEvent.objects.filter(refund_ref=pk).order_by("-pk")[:20] if pk else [],
+        }
 
     def form_valid(self, form):
         """Сохранение, проведение и пересчёт оплаты счетов — одна транзакция:
         при любой ошибке не остаётся ни изменённого платежа, ни старой оплаты."""
         creating = form.instance.pk is None
+        rows = self.refund_rows if form.instance.kind == Payment.KIND_OUT else None
+        if rows is not None and not rows.is_valid():
+            self.refund_errors = [*rows.non_form_errors()] or ["Исправьте строки исходных оплат"]
+            return self.form_invalid(form)
         try:
             with transaction.atomic():
-                return self._save(form)
+                return self._save(form, rows)
         except PaymentError as exc:
+            self.refund_errors = [text for field, text in exc.errors.items() if field == refunds.ROWS]
             for field, text in exc.errors.items():
-                form.add_error(field if field in form.fields else None, text)
+                if field != refunds.ROWS:
+                    form.add_error(field if field in form.fields else None, text)
             if creating:
                 form.instance.pk = None      # сохранение откатилось — платежа в базе нет
                 self.object = None
             return self.form_invalid(form)
 
-    def _save(self, form):
+    def _save(self, form, rows=None):
         creating = form.instance.pk is None
         if creating:
             duplicate = submit_once.claim(self.request)
             if duplicate:
                 return duplicate   # повторная отправка — платёж уже создан
-        response = super().form_valid(form)
+        if rows is None:
+            response = super().form_valid(form)
+        else:
+            response = self._save_refund(form, refund_rows_of(rows))
         if self.request.POST.get("action") == "save_post":
             self.object.post()
             messages.success(self.request, f"{self.object} — проведён")
@@ -154,6 +235,26 @@ class PaymentEditBase(RoleRequiredMixin):
         if creating:
             submit_once.remember(self.request, self.get_success_url())
         return response
+
+
+    def _save_refund(self, form, rows):
+        """Исходящий платёж и его исходные оплаты — вместе. Если изменились только строки, платёж
+        не сохраняется вовсе: разбор старого возврата деньги заново не проводит."""
+        # у нового платежа чужого распределения быть не может; у записанного без отпечатка — отказ
+        seen = self.request.POST.get("refund_seen", "") if form.instance.pk else None
+        unchanged = form.instance.pk is not None and Payment.objects.filter(
+            pk=form.instance.pk, **{name: form.cleaned_data[name] for name in form.fields}).exists()
+        if unchanged:
+            refunds.allocate(form.instance.pk, rows, expected=seen)
+            self.object = form.instance
+            return redirect(self.get_success_url())
+        form.instance.plan_refund(rows, expected=seen)
+        return super().form_valid(form)
+
+
+def show_invoice(user):
+    """Номер счёта исходной оплаты показывается тем, кому открыта карточка счёта."""
+    return return_to.card_opens(user, "invoice")
 
 
 class PaymentCreateView(PaymentEditBase, CreateView):
@@ -205,8 +306,12 @@ def payment_post(request, pk):
 @role_required(*MONEY_ROLES)
 def payment_unpost(request, pk):
     payment = get_object_or_404(Payment, pk=pk)
-    payment.unpost()
-    messages.info(request, f"{payment} — снят с проведения")
+    try:
+        payment.unpost()
+    except PaymentError as exc:             # по оплате оформлен возврат покупателю
+        messages.error(request, f"Платёж не снят с проведения: {exc}")
+    else:
+        messages.info(request, f"{payment} — снят с проведения")
     return redirect(return_to.ReturnTo(request, "payment_list").card_url("payment_edit", pk))
 
 
@@ -220,8 +325,41 @@ def payment_delete(request, pk):
     except ProtectedError as exc:
         messages.error(request, protected_reason(exc, "Платёж не удалён"))
         return redirect(back.card_url("payment_edit", pk))
+    except IntegrityError:                  # связь появилась одновременно с удалением
+        messages.error(request, concurrent_reason("Платёж не удалён"))
+        return redirect(back.card_url("payment_edit", pk))
     messages.info(request, "Платёж удалён")
     return redirect(back.url)                # туда, откуда открыт платёж (или в список)
+
+
+@require_GET
+@never_cache
+@role_required(*MONEY_ROLES)
+def refund_sources(request):
+    """Оплаты клиента, по которым можно вернуть деньги, — для карточки возврата. Только чтение.
+    Карточек счетов не открывает: номер счёта видит тот, кому она открыта."""
+    form = RefundSourcesForm(request.GET)
+    if not form.is_valid():
+        return JsonResponse({"error": "Выберите организацию и клиента"}, status=400)
+    data = form.cleaned_data
+    return JsonResponse({"sources": refunds.candidates(data["organization"], data["counterparty"], data["refund"],
+                                                       show_invoice(request.user))})
+
+
+class RefundHistoryView(FilteredListMixin, RoleRequiredMixin, ListView):
+    """История распределения возвратов — в том числе удалённых платежей."""
+
+    allowed_roles = MONEY_ROLES
+    model = RefundAllocationEvent
+    template_name = "finance/refund_history.html"
+    context_object_name = "events"
+    search_fields = ("refund_label", "actor_name")
+    search_placeholder = "Возврат или сотрудник"
+    list_filters = [PeriodFilter("period", "Когда", "created_at__date"),
+                    ChoiceFilter("action", "Действие", choices=RefundAllocationEvent.ACTION_CHOICES)]
+
+    def get_queryset(self):
+        return self.filter_queryset(RefundAllocationEvent.objects.order_by("-created_at", "-pk"))
 
 
 @require_GET

@@ -64,6 +64,7 @@ def bulk_delete_view(model, list_url_name, roles, noun="документов"):
     @require_POST
     @role_required(*roles)
     def view(request):
+        from apps.finance.services import PaymentError
         from apps.inventory.services import StockError
 
         try:
@@ -86,7 +87,7 @@ def bulk_delete_view(model, list_url_name, roles, noun="документов"):
                 deleted += 1
             except ProtectedError as exc:
                 failed.append(f"{obj}: {protected_details(exc)}")
-            except StockError as exc:
+            except (StockError, PaymentError) as exc:
                 failed.append(f"{obj}: {exc}")
         if deleted:
             messages.success(request, f"Удалено {noun}: {deleted}")

@@ -1,0 +1,39 @@
+{% comment %}
+Исходные оплаты возврата покупателю. Ожидает: refund_rows, refund_chosen, refund_sources, refund_seen,
+refund_status, refund_errors, refund_events, refund_visible. Поведение — static/js/payment-refund.js; без него строки
+показываются и сохраняются, но список оплат не обновляется при смене клиента.
+{% endcomment %}
+{% load humanize %}
+{% load l10n %}
+<div class="card mb-3{% if not refund_visible %} d-none{% endif %}" style="max-width:760px;" id="refund-rows" data-url="{% url 'payment_refund_sources' %}"
+     data-refund="{% if object %}{{ object.pk|unlocalize }}{% endif %}">
+  <div class="card-header bg-white py-2 d-flex flex-wrap align-items-center gap-2">
+    <span class="fw-semibold">Исходные оплаты</span>
+    {% if refund_status %}<span class="badge {% if refund_status.legacy %}text-bg-warning{% elif refund_status.full %}text-bg-success{% else %}text-bg-secondary{% endif %}" id="refund-status">{{ refund_status.text }}</span>{% endif %}
+    <span class="ms-auto small" id="refund-sum" aria-live="polite"></span>
+  </div>
+  <div class="card-body">
+    <div class="form-text mt-0 mb-2">Чьи деньги возвращаются: выберите оплату клиента и сумму. Касса и взаиморасчёты меняются один раз — самим платежом. Провести возврат можно, когда указаны оплаты на всю сумму.</div>
+    {% if refund_status.legacy %}
+    <div class="alert alert-warning py-2 small">Возврат проведён до появления этого раздела. Укажите исходные оплаты, если они известны: можно частично. Деньги при этом заново не проводятся. Изменить сумму, клиента, организацию, кассу, дату или назначение можно только вместе с полным распределением.</div>
+    {% endif %}
+    {% for text in refund_errors %}<div class="alert alert-danger py-2 refund-error">{{ text }}</div>{% endfor %}
+    <div class="alert alert-warning py-2 small d-none" id="refund-mismatch"></div>
+    <input type="hidden" name="refund_seen" value="{{ refund_seen }}">
+    {{ refund_rows.management_form }}
+    <div id="refund-list">
+      {% for row, chosen, foreign in refund_chosen %}{% include "finance/_refund_row.html" %}{% endfor %}
+    </div>
+    <div class="small text-muted d-none" id="refund-empty">По этому клиенту нет проведённых оплат с доступным остатком.</div>
+    <button type="button" class="btn btn-sm btn-outline-primary mt-1" id="refund-add"><i class="bi bi-plus-lg me-1"></i>Добавить оплату</button>
+    <template id="refund-template">{% include "finance/_refund_row.html" with row=refund_rows.empty_form chosen=0 foreign=False %}</template>
+    {{ refund_sources|json_script:"refund-sources" }}
+    {% if refund_events %}
+    <details class="mt-3 small" id="refund-history">
+      <summary>История распределения</summary>
+      {% include "finance/_refund_events.html" with events=refund_events %}
+      <a href="{% url 'payment_refund_history' %}" target="_blank">Вся история, включая удалённые возвраты</a>
+    </details>
+    {% endif %}
+  </div>
+</div>

@@ -1,5 +1,6 @@
 from decimal import Decimal
 
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import connection, models, transaction
 from django.db.models import Sum
@@ -284,7 +285,8 @@ class PaymentQuerySet(models.QuerySet):
       окажется в базе, под блокировками в общем порядке (платежи → прежние и
       новые кассы → их корректировки → счета покупателям). Одна недопустимая
       строка — отказ всего пакета до записи. Снятие с проведения
-      (update(status="draft")) разрешено всегда. После записи — пересчёт
+      (update(status="draft")) разрешено всегда — кроме оплаты, на которую
+      ссылается возврат покупателю (apps/finance/refunds.py). После записи — пересчёт
       истории касс и оплаты счетов.
     * bulk_update(objs, fields) — блокировки всего пакета берутся заранее
       (платежи → все прежние и новые кассы → их корректировки → все прежние
@@ -302,24 +304,26 @@ class PaymentQuerySet(models.QuerySet):
     """
 
     def _locked(self):
-        """Блокирует выбранные платежи (по возрастанию id); возвращает их
-        строки {id: значения} и id счетов, с которыми они связаны."""
+        """Блокирует выбранные платежи и исходные оплаты выбранных возвратов (одним
+        запросом по возрастанию id); возвращает строки выбранных {id: значения} и id
+        счетов, с которыми они связаны. Строка, которая за время ожидания перестала
+        подходить под выборку, в неё не входит."""
         from . import services
 
-        rows = self.order_by("pk")
-        if connection.features.has_select_for_update:
-            rows = rows.select_for_update()
-        rows = {row["pk"]: row for row in rows.values("pk", *services.LINK_FIELDS)}
+        pks = list(self.order_by("pk").values_list("pk", flat=True))
+        services.lock_payments(pks)
+        rows = {row["pk"]: row for row in self.filter(pk__in=pks).order_by("pk").values("pk", *services.LINK_FIELDS)}
         return rows, {row["invoice_id"] for row in rows.values() if row["invoice_id"]}
 
     def delete(self):
-        from . import services
+        from . import refunds, services
 
         with transaction.atomic():
             rows, invoice_ids = self._locked()                                 # 1) платежи
             accounts = {row["account_id"] for row in rows.values()}
             services.lock_account_history(accounts)                            # 2) кассы, 3) корректировки
             services.lock_invoices(invoice_ids)                                # 4) счета покупателям
+            refunds.before_delete(rows)                                        # история распределения
             result = Payment._base_manager.filter(pk__in=list(rows)).delete()
             services.recalculate_accounts(accounts)
             services.recompute_invoices(invoice_ids)
@@ -350,7 +354,7 @@ class PaymentQuerySet(models.QuerySet):
         return checked
 
     def update(self, **kwargs):
-        from . import services
+        from . import refunds, services
 
         checked = self._checked_values(kwargs)        # до любых блокировок и записи
         with transaction.atomic():
@@ -370,6 +374,7 @@ class PaymentQuerySet(models.QuerySet):
                             {field: f"платёж id {pk}: {text}" for field, text in errors.items()}
                         )
             result = Payment._base_manager.filter(pk__in=list(rows)).update(**kwargs)
+            refunds.settle(rows, unposting=only_unposting)
             services.recalculate_accounts(accounts)
             services.recompute_invoices(before | after)
         return result
@@ -389,7 +394,7 @@ class PaymentQuerySet(models.QuerySet):
         всё в одной транзакции; одна недопустимая строка — отказ всего пакета
         до записи. Возвращает число действительно обновлённых платежей.
         """
-        from . import services
+        from . import refunds, services
 
         objs = list(objs)
         if any(obj.pk is None for obj in objs):
@@ -422,14 +427,16 @@ class PaymentQuerySet(models.QuerySet):
             for pk in sorted(new_rows):
                 # прямая запись: блокировки уже взяты, проверка выполнена
                 models.QuerySet.update(Payment.objects.filter(pk=pk), **values_by_pk[pk][0])
+            refunds.settle(rows)
             services.recalculate_accounts(accounts)
             services.recompute_invoices(before | after)
         return len(new_rows)
 
     def bulk_create(self, objs, *args, **kwargs):
         """Каждая запись проверяется так же, как при save(); оплата счетов
-        пересчитывается. Номера документов не присваиваются."""
-        from . import services
+        пересчитывается. Номера документов не присваиваются. Проведённый «Возврат
+        покупателю» так не создать: у него нет исходных оплат."""
+        from . import refunds, services
 
         if kwargs.get("ignore_conflicts") or kwargs.get("update_conflicts"):
             raise services.UnsupportedBulkChange(
@@ -450,6 +457,7 @@ class PaymentQuerySet(models.QuerySet):
                 if errors:
                     raise services.PaymentError(errors)
             result = super().bulk_create(objs, *args, **kwargs)
+            refunds.settle({obj.pk: None for obj in result})
             services.recalculate_accounts(accounts)
             services.recompute_invoices(invoice_ids)
         return result
@@ -553,14 +561,30 @@ class Payment(models.Model):
         if not self.settlement_purpose:
             self.settlement_purpose = services.auto_purpose(services.link_values(self))
         errors = services.consistency_errors(self)
+        if not errors and not self.refund_checked_on_save:
+            from . import refunds
+
+            errors = refunds.preview_errors(self)
         if errors:
             raise ValidationError(errors)
+
+    # карточка платежа записывает поля и строки распределения вместе: проверять строки по
+    # прежним записям в clean() нельзя, их проверяет save() (apps/finance/refunds.py)
+    refund_checked_on_save = False
+
+    def plan_refund(self, rows, expected=None, actor=None):
+        """Исходные оплаты возврата [(оплата или её id, сумма)] — запишутся при ближайшем
+        save() вместе с платежом или не запишутся вовсе."""
+        from . import refunds
+
+        self._refund_plan = refunds.Plan.of(rows, expected, actor)
 
     def save(self, *args, **kwargs):
         """Сохраняет платёж и в той же транзакции пересчитывает оплату счетов,
         которых он касается: прежнего (из базы) и нового.
 
-        Порядок (services): своя строка платежа → прежняя и новая касса →
+        Порядок (services): своя строка платежа и исходные оплаты возврата
+        (прежние и новые, по возрастанию id) → прежняя и новая касса →
         корректировки этих касс → счета покупателям, затем проверка связей по
         свежим данным из базы, запись, пересчёт истории касс (разницы
         корректировок) и оплаты счетов — в одной транзакции.
@@ -575,24 +599,25 @@ class Payment(models.Model):
         покупателя», без него «не распределено». Указанное назначение не
         меняется: противоречие направлению денег или счёту — PaymentError.
         """
-        from . import services
+        from . import refunds, services
 
         assign_document_number(self, f"payment_{self.kind}", kind=self.kind)
         update_fields = kwargs.get("update_fields")
+        plan = self.__dict__.pop("_refund_plan", None)
         with transaction.atomic():
             stored = None
-            if self.pk and not self._state.adding:
-                rows = Payment.objects.filter(pk=self.pk)
-                if connection.features.has_select_for_update:
-                    rows = rows.select_for_update()                      # 1) свой платёж
-                stored = rows.values(*services.LINK_FIELDS).first()
+            existing = bool(self.pk) and not self._state.adding
+            sources = plan.source_ids if plan else set()
+            services.lock_payments([self.pk] if existing else [], sources)   # 1) свой платёж и исходные оплаты
+            if existing:
+                stored = Payment.objects.filter(pk=self.pk).values(*services.LINK_FIELDS).first()
             values = services.written_values(self, stored, update_fields)
             if not values["settlement_purpose"]:
                 values["settlement_purpose"] = self.settlement_purpose = services.auto_purpose(values)
             invoice_ids = {values["invoice_id"], stored and stored["invoice_id"]}
             accounts = {values["account_id"], stored and stored["account_id"]}
             services.lock_account_history(accounts)                      # 2) кассы, 3) их корректировки
-            services.lock_invoices(invoice_ids)                          # 4) счета покупателям
+            services.lock_invoices(invoice_ids | refunds.invoice_ids(sources))   # 4) счета покупателям
             only_unposting = (
                 update_fields is not None and set(update_fields) == {"status"}
                 and values["status"] != DOC_POSTED
@@ -605,23 +630,25 @@ class Payment(models.Model):
                 if errors:
                     raise services.PaymentError(errors)
             super().save(*args, **kwargs)
+            refunds.settle({self.pk: stored}, plan, unposting=only_unposting)    # исходные оплаты возвратов
             services.recalculate_accounts(accounts)                      # история касс
             services.recompute_invoices(invoice_ids)                     # сумма — после блокировок
 
     def delete(self, *args, **kwargs):
-        from . import services
+        from . import refunds, services
 
         with transaction.atomic():
             invoice_ids, accounts = {self.invoice_id}, {self.account_id}
             if self.pk:
+                services.lock_payments([self.pk])                        # 1) свой платёж и исходные оплаты
                 stored = Payment.objects.filter(pk=self.pk)
-                if connection.features.has_select_for_update:
-                    stored = stored.select_for_update()                  # 1) свой платёж
                 for invoice_id, account_id in stored.values_list("invoice_id", "account_id"):
                     invoice_ids.add(invoice_id)
                     accounts.add(account_id)
             services.lock_account_history(accounts)                      # 2) касса, 3) её корректировки
             services.lock_invoices(invoice_ids)                          # 4) счета покупателям
+            if self.pk:
+                refunds.before_delete([self.pk])                         # история распределения
             result = super().delete(*args, **kwargs)
             services.recalculate_accounts(accounts)
             services.recompute_invoices(invoice_ids)
@@ -653,7 +680,163 @@ class Payment(models.Model):
                 "is_posted": i.is_posted, "url": reverse("invoice_edit", args=[i.pk]),
                 "is_source": True,
             })
+        rows = [(row.source, "Исходная оплата", True) for row in self.refund_rows.select_related("source")]
+        rows += [(row.refund, "Возврат покупателю", False) for row in self.refunded_by.select_related("refund")]
+        for payment, label, is_source in rows:
+            docs.append({
+                "type_label": label, "icon": "bi-cash-coin", "number": payment.number, "date": payment.date,
+                "amount": payment.amount, "is_posted": payment.is_posted,
+                "url": reverse("payment_edit", args=[payment.pk]), "is_source": is_source,
+            })
         return docs
+
+
+class RefundAllocation(models.Model):
+    """Строка распределения: какую входящую оплату и на сколько вернули этим возвратом.
+
+    Денег не двигает. Пишется только операциями Payment.save() и refunds.allocate() —
+    правила и блокировки в apps/finance/refunds.py. Удалить исходную оплату и её счёт,
+    пока на них ссылается строка, не даёт база."""
+
+    refund = models.ForeignKey(Payment, on_delete=models.CASCADE, related_name="refund_rows",
+                               verbose_name="Возврат покупателю")
+    source = models.ForeignKey(Payment, on_delete=models.PROTECT, related_name="refunded_by",
+                               verbose_name="Исходная оплата")
+    amount = models.DecimalField("Сумма", max_digits=15, decimal_places=2)
+    # счёт исходной оплаты на момент распределения: сменить или удалить его молча нельзя —
+    # возврат перешёл бы на другую покупку
+    source_invoice = models.ForeignKey("sales.Invoice", on_delete=models.PROTECT, null=True, blank=True,
+                                       related_name="refund_rows", verbose_name="Счёт исходной оплаты")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "Распределение возврата"
+        verbose_name_plural = "Распределения возвратов"
+        ordering = ["pk"]
+        constraints = [
+            models.UniqueConstraint(fields=["refund", "source"], name="finance_refund_source_once"),
+            models.CheckConstraint(condition=models.Q(amount__gt=0), name="finance_refund_amount_positive"),
+            models.CheckConstraint(condition=~models.Q(refund=models.F("source")), name="finance_refund_not_itself"),
+        ]
+
+    def __str__(self):
+        return f"{self.refund} ← {self.source}: {self.amount}"
+
+
+class FixedRecordError(Exception):
+    """Запись, которую программа не создаёт, не правит или не удаляет."""
+
+
+class FixedQuerySet(models.QuerySet):
+    def update(self, **kwargs):
+        raise FixedRecordError("Эти записи изменить нельзя")
+
+    def delete(self):
+        raise FixedRecordError("Эти записи удалить нельзя")
+
+    def bulk_create(self, *args, **kwargs):
+        raise FixedRecordError("Эти записи так не создаются")
+
+    def bulk_update(self, *args, **kwargs):
+        raise FixedRecordError("Эти записи изменить нельзя")
+
+
+class LegacyRefund(models.Model):
+    """Отметка «старый возврат»: проведён до появления распределения, исходная оплата не указана.
+
+    Создаёт только миграция — из программы отметить возврат старым нельзя. Действует, пока
+    снимок совпадает с платежом; закрытая отметка не открывается никогда."""
+
+    ALLOCATED = "allocated"
+    CHANGED = "changed"
+    REASON_CHOICES = [(ALLOCATED, "Распределён полностью"), (CHANGED, "Платёж изменён")]
+
+    payment = models.OneToOneField(Payment, on_delete=models.CASCADE, related_name="legacy_refund")
+    organization_ref = models.BigIntegerField()
+    counterparty_ref = models.BigIntegerField()
+    account_ref = models.BigIntegerField()
+    amount = models.DecimalField(max_digits=15, decimal_places=2)
+    date = models.DateField()
+    marked_at = models.DateTimeField(default=timezone.now)
+    closed_at = models.DateTimeField(null=True, blank=True)
+    closed_reason = models.CharField(max_length=16, choices=REASON_CHOICES, blank=True)
+
+    objects = FixedQuerySet.as_manager()
+
+    class Meta:
+        verbose_name = "Старый возврат покупателю"
+        verbose_name_plural = "Старые возвраты покупателям"
+
+    @property
+    def active(self):
+        return self.closed_at is None
+
+    def matches(self, values):
+        return (values["kind"] == Payment.KIND_OUT
+                and values["settlement_purpose"] == Payment.PURPOSE_CUSTOMER_REFUND
+                and (values["organization_id"], values["counterparty_id"], values["account_id"], values["amount"],
+                     values["date"])
+                == (self.organization_ref, self.counterparty_ref, self.account_ref, self.amount, self.date))
+
+    def close(self, reason):
+        self.closed_at, self.closed_reason = timezone.now(), reason
+        super().save(update_fields=["closed_at", "closed_reason"])
+
+    def save(self, *args, **kwargs):
+        raise FixedRecordError("Отметку старого возврата ставит только миграция")
+
+
+class RefundAllocationEvent(models.Model):
+    """История распределения возвратов. Только дополняется; на платёж ссылается номером и
+    подписью, поэтому удаление платежа её не уничтожает."""
+
+    CHANGED = "changed"
+    POSTED = "posted"
+    UNPOSTED = "unposted"
+    DELETED = "deleted"
+    LEGACY_CLOSED = "legacy_closed"
+    INVOICE_SET = "invoice_set"
+    ACTION_CHOICES = [
+        (CHANGED, "Изменено распределение"),
+        (POSTED, "Возврат проведён"),
+        (UNPOSTED, "Возврат снят с проведения"),
+        (DELETED, "Возврат удалён"),
+        (LEGACY_CLOSED, "Закрыта отметка старого возврата"),
+        (INVOICE_SET, "У исходной оплаты указан счёт"),
+    ]
+
+    refund_ref = models.BigIntegerField("Id платежа", db_index=True)
+    refund_label = models.CharField("Возврат", max_length=255)
+    refund_amount = models.DecimalField("Сумма возврата", max_digits=15, decimal_places=2)
+    refund_posted = models.BooleanField("Проведён", default=False)
+    organization_ref = models.BigIntegerField()
+    counterparty_ref = models.BigIntegerField()
+    action = models.CharField("Действие", max_length=16, choices=ACTION_CHOICES)
+    before = models.JSONField("Было", default=list)
+    after = models.JSONField("Стало", default=list)
+    text = models.TextField("Пояснение", blank=True)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                              related_name="+", verbose_name="Кто")
+    actor_name = models.CharField("Кто", max_length=255, blank=True)
+    created_at = models.DateTimeField("Когда", default=timezone.now, db_index=True)
+
+    objects = FixedQuerySet.as_manager()
+
+    class Meta:
+        verbose_name = "История распределения возврата"
+        verbose_name_plural = "История распределения возвратов"
+        ordering = ["created_at", "pk"]
+
+    def __str__(self):
+        return f"{self.get_action_display()}: {self.refund_label}"
+
+    def save(self, *args, **kwargs):
+        if self.pk and not self._state.adding:
+            raise FixedRecordError("Историю распределения изменить нельзя")
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise FixedRecordError("Историю распределения удалить нельзя")
 
 
 def recompute_invoice_paid(invoice):

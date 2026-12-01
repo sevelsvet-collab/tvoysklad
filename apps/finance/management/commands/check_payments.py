@@ -11,6 +11,10 @@
   счётом покупателю (и исходящие платежи, связанные со счётом);
 * платежи с отрицательной суммой (любой статус) и проведённые платежи
   с нулевой суммой. Нулевой черновик ошибкой не считается;
+* распределение возвратов покупателям: неверная сумма, превышение доступной
+  оплаты, несовпадение клиента или организации, неподходящие назначение и
+  состояние, смена счёта исходной оплаты. Отдельно — старые возвраты без
+  (полной) исходной оплаты. Команда их не распределяет и не исправляет никогда;
 * корректировки остатков, у которых касса или счёт принадлежит другой
   организации (проведённая такая корректировка меняет остаток чужой кассы).
   Их снимают с проведения, удаляют или исправляют связь вручную — это всегда
@@ -47,7 +51,7 @@
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
-from apps.finance import services
+from apps.finance import refunds, services
 
 
 class Command(BaseCommand):
@@ -144,9 +148,36 @@ class Command(BaseCommand):
                     f"расчётный {before:f}, разница {amount:f}{fact}"
                 )
 
+        broken = refunds.problems()
+        if broken:
+            self.stdout.write("")
+            self.stdout.write(f"Распределение возвратов покупателям неверно (не исправляется автоматически): {len(broken)}")
+        for payment, text in broken:
+            state = "проведён" if payment.is_posted else "черновик"
+            self.stdout.write(
+                f"  {payment.get_kind_display().lower()} № {payment.number} от {payment.date:%d.%m.%Y} "
+                f"(id {payment.pk}, {state}, {payment.amount:f}): {text}"
+            )
+
+        old = [(payment, allocated) for payment, allocated, legacy in refunds.unresolved() if legacy]
+        if old:
+            self.stdout.write("")
+            self.stdout.write(f"Старые возвраты покупателям без полной исходной оплаты: {len(old)} — это не ошибка, но "
+                              "чьи деньги вернули, неизвестно")
+        for payment, allocated in old:
+            self.stdout.write(
+                f"  № {payment.number} от {payment.date:%d.%m.%Y} (id {payment.pk}), {payment.organization}, "
+                f"{payment.counterparty}: {payment.amount:f}, исходная оплата указана на {allocated:f}"
+            )
+
         self.stdout.write("")
+        if broken:
+            self.stdout.write(self.style.WARNING(
+                "Принадлежность возвратов автоматически не меняется: откройте возврат и исправьте исходные оплаты."
+            ))
         if not differences and not incompatible and not invalid and not corrections and not history:
-            self.stdout.write(self.style.SUCCESS("Расхождений нет."))
+            if not broken:
+                self.stdout.write(self.style.SUCCESS("Расхождений нет."))
             return
         if fix_corrections and history:
             fixed = services.fix_correction_history([account.pk for account, _, _, _ in history])

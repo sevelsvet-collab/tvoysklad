@@ -1,0 +1,22 @@
+{# Строка «исходная оплата — сумма». Ожидает: row (форма), chosen (id оплаты), foreign, refund_sources #}
+{% load l10n %}
+{% localize off %}
+<div class="refund-row border rounded p-2 mb-2{% if row.DELETE.value %} d-none{% endif %}">
+  <div class="row g-2 align-items-center">
+    <div class="col-12 col-md-8">
+      <select name="{{ row.source.html_name }}" class="form-select form-select-sm refund-source{% if foreign %} is-invalid{% endif %}" aria-label="Исходная оплата">
+        <option value="">— выберите оплату —</option>
+        {% for source in refund_sources %}<option value="{{ source.id }}"{% if source.id == chosen %} selected{% endif %}>{{ source.text }}</option>{% endfor %}
+        {% if foreign %}<option value="{{ chosen }}" selected>Выбранная оплата не подходит этому клиенту и организации</option>{% endif %}
+      </select>
+    </div>
+    <div class="col-9 col-md-3"><input type="number" step="0.01" min="0" name="{{ row.amount.html_name }}" value="{{ row.amount.value|default_if_none:'' }}" placeholder="Сумма" class="form-control form-control-sm text-end refund-amount" aria-label="Возвращаемая сумма"></div>
+    <div class="col-3 col-md-1 text-end">
+      <span class="d-none">{{ row.DELETE }}</span>
+      <button type="button" class="btn btn-sm btn-link text-danger p-0 refund-del" title="Убрать оплату"><i class="bi bi-x-lg"></i></button>
+    </div>
+  </div>
+  <div class="refund-info small text-muted mt-1">{% for source in refund_sources %}{% if source.id == chosen %}{{ source.text }}{% endif %}{% endfor %}</div>
+  {% if not row.DELETE.value %}{% for field in row %}{% for text in field.errors %}<div class="text-danger small">{{ text }}</div>{% endfor %}{% endfor %}{% endif %}
+</div>
+{% endlocalize %}

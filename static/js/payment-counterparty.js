@@ -30,6 +30,7 @@
     ac.valueInput.value = '';
     ac.textInput.value = '';
     ac.lastLabel = '';
+    root.dispatchEvent(new CustomEvent('ac:clear', { bubbles: true }));   // клиент снят — payment-refund.js
     // Текст — только как текст; функции замены: «$&» в названии не раскрывается
     ac.showError(rule.message
       .replace('{name}', () => item.label || item.name || '')

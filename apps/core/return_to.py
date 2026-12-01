@@ -68,6 +68,13 @@ def _card_opens(user, url):
     return model is not None and model._default_manager.filter(pk=match.kwargs.get("pk")).exists()
 
 
+def card_opens(user, kind):
+    """Открыта ли пользователю карточка документа этого вида (роли её представления)."""
+    view = resolve(reverse(CARDS[kind], args=[1])).func.view_class
+    allowed = tuple(getattr(view, "allowed_roles", ()) or ())
+    return not allowed or user.has_role(*allowed)
+
+
 def card_or_list(user, kind, pk, list_url_name):
     """Карточка документа, если пользователь может её открыть, иначе список —
     куда вести после отказа операции, начатой из карточки."""

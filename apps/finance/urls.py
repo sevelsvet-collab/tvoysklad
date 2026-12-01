@@ -17,6 +17,8 @@ urlpatterns = [
     path("money/payments/<int:pk>/post/", views.payment_post, name="payment_post"),
     path("money/payments/<int:pk>/unpost/", views.payment_unpost, name="payment_unpost"),
     path("money/payments/<int:pk>/delete/", views.payment_delete, name="payment_delete"),
+    path("money/refunds/sources/", views.refund_sources, name="payment_refund_sources"),
+    path("money/refunds/history/", views.RefundHistoryView.as_view(), name="payment_refund_history"),
     path("money/invoices/<int:pk>/pay/", views.invoice_to_payment, name="invoice_to_payment"),
     path("money/invoices/<int:pk>/cash/", views.invoice_to_payment, {"account_kind": Account.KIND_CASH},
          name="invoice_to_cash_order"),

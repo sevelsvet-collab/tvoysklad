@@ -46,6 +46,8 @@ class PaymentForm(DocumentHeaderMixin, BootstrapFormMixin, forms.ModelForm):
         super().__init__(*args, **kwargs)
         self.kind = kind or (self.instance.kind if self.instance.pk else Payment.KIND_IN)
         self.posting = posting      # нажато «Сохранить и провести»
+        # исходные оплаты возврата записываются вместе с платежом — их проверит save()
+        self.instance.refund_checked_on_save = True
         self.fields["date"].input_formats = ["%Y-%m-%d"]
 
         if not self.instance.pk:
@@ -173,6 +175,30 @@ class PaymentForm(DocumentHeaderMixin, BootstrapFormMixin, forms.ModelForm):
             self.add_error("amount", ZERO_POSTED)
 
 
+class RefundRowForm(forms.Form):
+    """Строка «исходная оплата — сумма» в карточке возврата. Это только разбор ввода: подходит ли
+    оплата и хватает ли по ней денег, решает apps/finance/refunds.py под блокировками."""
+
+    source = forms.IntegerField(min_value=1, max_value=2 ** 63 - 1, error_messages={
+        "required": "Выберите исходную оплату", "invalid": "Выберите исходную оплату из списка",
+        "min_value": "Выберите исходную оплату из списка", "max_value": "Выберите исходную оплату из списка"})
+    amount = forms.DecimalField(max_digits=15, decimal_places=2, min_value=Decimal("0.01"), error_messages={
+        "required": "Укажите возвращаемую сумму", "min_value": "Сумма должна быть больше нуля"})
+
+    def has_changed(self):
+        """Полностью пустая строка — не строка распределения; заполненная наполовину — ошибка."""
+        return any((self.data.get(self.add_prefix(name)) or "").strip() for name in ("source", "amount"))
+
+
+RefundRowFormSet = forms.formset_factory(RefundRowForm, extra=0, can_delete=True, max_num=100, absolute_max=150)
+
+
+def refund_rows_of(formset):
+    """[(id оплаты, сумма)] из проверенного набора строк."""
+    return [(form.cleaned_data["source"], form.cleaned_data["amount"]) for form in formset.forms
+            if form.cleaned_data and not form.cleaned_data.get("DELETE")]
+
+
 class AccountCorrectionForm(DocumentHeaderMixin, BootstrapFormMixin, forms.ModelForm):
     """Корректировка остатка кассы/счёта: вводится фактический остаток или сумма корректировки.
 
@@ -270,6 +296,14 @@ class AccountCorrectionForm(DocumentHeaderMixin, BootstrapFormMixin, forms.Model
         super().save(commit=False)
         self.instance.save(update_fields=list(self._meta.fields))
         return self.instance
+
+
+class RefundSourcesForm(forms.Form):
+    """Запрос списка исходных оплат для карточки возврата (views.refund_sources)."""
+
+    organization = forms.IntegerField(min_value=1, max_value=2 ** 63 - 1)
+    counterparty = forms.IntegerField(min_value=1, max_value=2 ** 63 - 1)
+    refund = forms.IntegerField(min_value=1, max_value=2 ** 63 - 1, required=False)
 
 
 class AccountBalanceForm(forms.Form):

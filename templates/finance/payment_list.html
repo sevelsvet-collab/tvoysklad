@@ -4,6 +4,7 @@
 {% block title %}Платежи — Склад{% endblock %}
 {% block page_title %}Платежи{% endblock %}
 {% block page_actions %}
+{% if request.GET.refund %}<a href="{% url 'payment_refund_history' %}" class="btn btn-outline-secondary btn-sm">История распределения возвратов</a>{% endif %}
 <a href="{% url 'payment_create_in' %}" class="btn btn-success btn-sm"><i class="bi bi-box-arrow-in-down me-1"></i>Входящий</a>
 <a href="{% url 'payment_create_out' %}" class="btn btn-outline-danger btn-sm"><i class="bi bi-box-arrow-up me-1"></i>Исходящий</a>
 {% endblock %}
@@ -21,7 +22,7 @@
           {% for p in payments %}
           <tr data-url="{% url 'payment_edit' p.pk %}?back={{ back_from_list|urlencode }}">
             <td class="list-check-col"><input type="checkbox" name="ids" value="{{ p.pk|unlocalize }}" class="form-check-input list-check" aria-label="Выбрать"></td>
-            <td class="fw-semibold">{{ p.number }}</td><td>{{ p.date|date:"d.m.Y" }} <span class="text-muted small">{{ p.time|time:"H:i" }}</span></td><td>{% if p.kind == "incoming" %}<span class="text-success"><i class="bi bi-arrow-down-circle"></i> Приход</span>{% else %}<span class="text-danger"><i class="bi bi-arrow-up-circle"></i> Расход</span>{% endif %}</td><td>{{ p.counterparty.name }}</td><td>{{ p.account.name }}</td><td class="text-end {% if p.kind == "incoming" %}text-success{% else %}text-danger{% endif %}">{% if p.kind == "incoming" %}+{% else %}−{% endif %}{{ p.amount|floatformat:2|intcomma }}</td><td>{% if p.is_posted %}<span class="badge bg-success">Проведён</span>{% else %}<span class="badge bg-secondary">Черновик</span>{% endif %}</td>
+            <td class="fw-semibold">{{ p.number }}</td><td>{{ p.date|date:"d.m.Y" }} <span class="text-muted small">{{ p.time|time:"H:i" }}</span></td><td>{% if p.kind == "incoming" %}<span class="text-success"><i class="bi bi-arrow-down-circle"></i> Приход</span>{% else %}<span class="text-danger"><i class="bi bi-arrow-up-circle"></i> Расход</span>{% endif %}</td><td>{{ p.counterparty.name }}</td><td>{{ p.account.name }}</td><td class="text-end {% if p.kind == "incoming" %}text-success{% else %}text-danger{% endif %}">{% if p.kind == "incoming" %}+{% else %}−{% endif %}{{ p.amount|floatformat:2|intcomma }}</td><td>{% if p.is_posted %}<span class="badge bg-success">Проведён</span>{% else %}<span class="badge bg-secondary">Черновик</span>{% endif %}{% if p.pk in old_refunds %} <span class="badge text-bg-warning" title="Старый возврат: исходная оплата не указана полностью">без исходной оплаты</span>{% endif %}</td>
           </tr>
           {% empty %}
           <tr><td colspan="8" class="text-center text-muted py-4">{% if filters_active or request.GET.q %}Ничего не найдено — измените условия поиска{% else %}Платежей пока нет{% endif %}</td></tr>
