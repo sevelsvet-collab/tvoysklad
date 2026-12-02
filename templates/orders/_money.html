@@ -1,0 +1,18 @@
+{% comment %}
+Оплата заказа (apps/orders/payment.py). Ожидает: paid, money_roles (ссылка на разбор возвратов).
+Старый возврат не вычитается из заказа: о нём — отдельное предупреждение.
+{% endcomment %}
+{% load humanize %}
+<div>Поступило <b>{{ paid.received|floatformat:2|intcomma }} ₽</b>, возвращено <b>{{ paid.refunded|floatformat:2|intcomma }} ₽</b>, осталось оплаты <b class="{% if paid.left < 0 %}text-danger{% endif %}" id="order-left">{{ paid.left|floatformat:2|intcomma }} ₽</b>.</div>
+{% if paid.problems or paid.left < 0 %}
+<div class="alert alert-danger py-2 mt-2 mb-0" id="money-broken"><b>Данные оплаты повреждены — новые работы начать нельзя.</b>
+  {% for text in paid.problems %}<div>{{ text|capfirst }}.</div>{% endfor %}
+  <div class="mt-1">Проверьте платежи и возвраты в разделе «Деньги» и запустите проверку <code>check_payments</code>. Сумма не исправляется автоматически.</div></div>
+{% endif %}
+{% if paid.old_refunds %}
+<div class="alert alert-warning py-2 mt-2 mb-0" id="money-old-refunds"><b>Требуется разбор старого возврата.</b>
+  У этого клиента в этой организации есть возврат, проведённый до появления распределения, — {{ paid.old_refunds|floatformat:2|intcomma }} ₽ без указанной исходной оплаты. Чьи деньги вернули, неизвестно, поэтому ни из одного заказа сумма не вычитается, а новые оплачиваемые работы по этому клиенту не начинаются до разбора. Подготовительные задачи и уже начатые работы это не затрагивает.
+  <div class="mt-1">Разбор — в карточке возврата: укажите исходные оплаты{% if money_roles %} (<a href="{% url 'payment_list' %}?refund=old">старые возвраты без исходной оплаты</a>){% endif %}. Если исходной оплаты нет в программе, не вносите её задним числом: поступление увеличило бы остаток денег второй раз. Нужна сверка исторических данных с бухгалтерией.</div></div>
+{% elif not paid.ok and not paid.problems and paid.left >= 0 %}
+<div class="text-muted mt-1" id="money-no-prepayment">{% if paid.received > 0 %}Оплата по заказу возвращена клиенту{% else %}Предоплаты нет: нужна проведённая оплата по счёту заказа{% endif %}. Подготовку, согласование и назначение исполнителей можно продолжать.</div>
+{% endif %}

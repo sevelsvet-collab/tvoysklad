@@ -9,9 +9,13 @@
 постановщика, и исполнителя; администратор видит такие задачи как проблемные.
 
 Задача заказа покупателя (task.order) связанного документа не имеет и права на
-заказ не даёт: исполнитель видит её и без доступа к заказам. Постановщику и
-ответственному за заказ она видна, пока у них есть право на заказы; ответственный
-управляет ею как постановщик — после смены ответственного работу есть кому принять.
+заказ не даёт: исполнитель и постановщик видят её как обычную задачу CRM-1, о заказе —
+только номер, если заказы им не открыты. Ответственный за заказ (пока у него есть право
+на заказы) дополнительно видит её, пишет комментарии, меняет исполнителя и проверяет
+чужой результат. Содержание, проверку результата, чек-лист, отмену и возобновление
+меняет только постановщик (или администратор). Свой результат никто, кроме
+администратора, не принимает: это исключение CRM-1 (у администратора все права на
+задачу), оно не расширено.
 
 Разграничения по организациям в программе нет, и задачи его не добавляют:
 права на документы зависят только от ролей.
@@ -83,22 +87,32 @@ class Viewer:
     def can_view(self, task):
         if not self.is_staff_member or not self.link_allowed(task.link_type):
             return False
-        if self.is_admin or task.assignee_id == self.pk:
+        if self.is_admin or self.pk in (task.assignee_id, task.creator_id):
             return True
-        if task.order_id:
-            return self._leads_order_task(task)
-        return task.creator_id == self.pk
+        return self.leads_order(task)
 
-    def _leads_order_task(self, task):
-        return self.order_allowed and self.pk in (task.creator_id, task.order.responsible_id)
+    def leads_order(self, task):
+        """Ответственный за заказ задачи — пока у него есть право на заказы."""
+        return bool(task.order_id) and self.order_allowed and task.order.responsible_id == self.pk
 
     def can_manage(self, task):
-        """Содержание, срок, исполнитель, чек-лист, приёмка, возврат, отмена, возобновление."""
+        """Права постановщика: содержание, срок, проверка результата, чек-лист, отмена, возобновление."""
+        return self.can_view(task) and (self.is_admin or task.creator_id == self.pk)
+
+    def can_reassign(self, task):
+        """Смена исполнителя: постановщик, администратор, ответственный за заказ задачи."""
+        return self.can_manage(task) or self.leads_order(task)
+
+    def can_review(self, task):
+        """Принять или вернуть результат. Свой — нельзя ни как постановщику, ни как ответственному;
+        администратору можно (исключение CRM-1, не расширено)."""
         if not self.can_view(task):
             return False
         if self.is_admin:
             return True
-        return self._leads_order_task(task) if task.order_id else task.creator_id == self.pk
+        if task.assignee_id == self.pk:
+            return False
+        return task.creator_id == self.pk or self.leads_order(task)
 
     def is_executor(self, task):
         return self.can_view(task) and task.assignee_id == self.pk
@@ -115,11 +129,9 @@ class Viewer:
         condition = self.link_q(prefix)
         if self.is_admin:
             return condition
-        mine = (Q(**{f"{prefix}assignee_id": self.pk})
-                | Q(**{f"{prefix}order__isnull": True, f"{prefix}creator_id": self.pk}))
+        mine = Q(**{f"{prefix}assignee_id": self.pk}) | Q(**{f"{prefix}creator_id": self.pk})
         if self.order_allowed:
-            mine |= (Q(**{f"{prefix}order__isnull": False})
-                     & (Q(**{f"{prefix}creator_id": self.pk}) | Q(**{f"{prefix}order__responsible_id": self.pk})))
+            mine |= Q(**{f"{prefix}order__responsible_id": self.pk})
         return condition & mine
 
 

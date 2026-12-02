@@ -1,0 +1,10 @@
+{% comment %}
+Деньги счёта с учётом возвратов (apps/finance/refunds.invoice_money): считаются по платежам и распределениям,
+«Оплачено» и проведение не меняют. Старый возврат без исходной оплаты не вычитается — отдельное предупреждение.
+{% endcomment %}
+{% load humanize %}
+<div class="small mt-1" id="invoice-money">Поступило {{ money.received|floatformat:2|intcomma }} ₽ · возвращено {{ money.refunded|floatformat:2|intcomma }} ₽ · осталось оплаты <b class="{% if money.left < 0 %}text-danger{% endif %}">{{ money.left|floatformat:2|intcomma }} ₽</b>
+  <span class="text-muted d-block">«Оплачено» — сумма проведённых оплат по счёту, возвраты его не уменьшают; «осталось оплаты» — за вычетом возвратов, указавших эти оплаты.</span>
+  {% if money.left < 0 %}<span class="text-danger d-block">Возвращено больше, чем поступило: проверьте данные (check_payments).</span>{% endif %}
+  {% if money.uncertain %}<span class="text-warning-emphasis d-block" id="invoice-old-refunds">У клиента есть старый возврат без указанной исходной оплаты ({{ money.unresolved|floatformat:2|intcomma }} ₽): из этого счёта он не вычтен, но мог вернуть и его деньги.</span>{% endif %}
+</div>

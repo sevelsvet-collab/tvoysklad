@@ -24,7 +24,7 @@ from apps.tasks.access import Viewer
 from apps.tasks.models import Notification, Task
 
 from . import access, payment
-from .models import Order, OrderEvent, OrderInvoice, OrderLine, OrderRefund
+from .models import Order, OrderEvent, OrderInvoice, OrderLine
 
 TITLE_MAX = 200
 TEXT_MAX = 10000
@@ -273,9 +273,9 @@ def update_order(actor, order_id, version, data):
                                 "обновите страницу и внесите их заново")
         if parties_changed:
             _check_parties(data.organization, data.customer)
-            if order.work_started or order.invoice_links.exists() or order.refund_links.exists():
+            if order.work_started or order.invoice_links.exists():
                 raise OrderError("Организацию и клиента нельзя менять: работы по заказу уже начинались или с ним "
-                                 "связаны счета либо возвраты денег — они остались бы от другого клиента", "customer")
+                                 "связаны счета — их оплата осталась бы от другого клиента", "customer")
             old = f"{order.organization}, {order.customer}"
             order.organization, order.customer = data.organization, data.customer
             _event(order, actor, OrderEvent.PARTIES, old_value=old, new_value=f"{order.organization}, {order.customer}")
@@ -352,11 +352,14 @@ def active_tasks(order, work=None):
     return tasks if work is None else tasks.filter(is_work=work)
 
 
+EXECUTOR_REFUSAL = "оплата заказа не подтверждена"
+
+
 def _require_payment(order, viewer):
     paid = payment.locked_for_order(order)
     if not paid.ok:
         # исполнителю без права на заказы подробности денег клиента не раскрываются
-        problem = paid.problem if access.can_open(viewer) else "оплата заказа не подтверждена"
+        problem = paid.problem if access.can_open(viewer) else EXECUTOR_REFUSAL
         raise OrderPaymentError(f"Начать работу по заказу № {order.number} нельзя: {problem}. "
                                 "Подготовку, согласование и назначение исполнителей можно продолжать")
 
@@ -490,56 +493,6 @@ def unlink_invoice(actor, order_id, invoice_id):
         link.delete()
         _touch(order)
         _event(order, actor, OrderEvent.INVOICE_UNLINKED, old_value=str(link.invoice))
-    return order, True
-
-
-def refund_choices(order):
-    """Исходящие платежи этому клиенту от этой организации, о которых ещё ничего не решено."""
-    return (Payment.objects.filter(kind=Payment.KIND_OUT, settlement_purpose__in=payment.MAYBE_REFUND,
-                                   organization_id=order.organization_id, counterparty_id=order.customer_id,
-                                   order_link__isnull=True).order_by("-date", "-time", "-pk"))
-
-
-def link_refund(actor, order_id, payment_id, unrelated=False):
-    """Отнести возврат денег к заказу или отметить, что к заказам он не относится."""
-    viewer = _viewer(actor)
-    with transaction.atomic():
-        order = _locked(order_id)
-        _require_manager(viewer, order, "Отнести возврат к заказу")
-        refund = Payment.objects.select_for_update().filter(pk=payment_id).first()
-        if refund is None:
-            raise OrderError("Платёж не найден — возможно, его удалили", "payment")
-        link = OrderRefund.objects.select_related("order").filter(payment=refund).first()
-        if link is not None:
-            if link.order_id == order.pk:
-                return order, False
-            raise OrderError(f"Об этом платеже уже решено в карточке заказа № {link.order.number}", "payment")
-        if (refund.kind != Payment.KIND_OUT or refund.settlement_purpose not in payment.MAYBE_REFUND
-                or refund.organization_id != order.organization_id or refund.counterparty_id != order.customer_id):
-            raise OrderError("К заказу относится только исходящий платёж этому клиенту от этой организации: «Возврат "
-                             "покупателю» или «Не распределено»", "payment")
-        try:
-            with transaction.atomic():
-                OrderRefund.objects.create(order=order, payment=refund, unrelated=unrelated, added_by=actor)
-        except IntegrityError:
-            raise OrderError("Этот возврат только что отнесли к другому заказу", "payment")
-        _touch(order)
-        _event(order, actor, OrderEvent.REFUND_UNRELATED if unrelated else OrderEvent.REFUND_LINKED,
-               new_value=f"{refund}, {refund.amount:.2f} ₽")
-    return order, True
-
-
-def unlink_refund(actor, order_id, payment_id):
-    viewer = _viewer(actor)
-    with transaction.atomic():
-        order = _locked(order_id)
-        _require_manager(viewer, order, "Отвязать возврат")
-        link = order.refund_links.select_related("payment").filter(payment_id=payment_id).first()
-        if link is None:
-            return order, False
-        link.delete()
-        _touch(order)
-        _event(order, actor, OrderEvent.REFUND_UNLINKED, old_value=f"{link.payment}, {link.payment.amount:.2f} ₽")
     return order, True
 
 

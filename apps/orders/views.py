@@ -16,7 +16,8 @@ from apps.core import submit_once
 from apps.core.listing import ChoiceFilter, FilteredListMixin, PeriodFilter, TextFilter
 from apps.core.models import SubmitToken
 from apps.core.permissions import RoleRequiredMixin, role_required
-from apps.finance.models import Payment
+from apps.finance import refunds as finance_refunds
+from apps.finance.views import MONEY_ROLES
 from apps.tasks.access import ORDER_ROLES, viewer_for
 from apps.tasks.models import TaskEvent
 
@@ -25,7 +26,7 @@ from .forms import OrderForm, OrderLineFormSet, ResponsibleForm, forged_fields, 
 from .models import Order, OrderEvent, lines_total
 
 FEED_PAGE = 50
-CHOICES = 100           # сколько счетов и возвратов предложить для связи
+CHOICES = 100           # сколько счетов предложить для связи
 
 
 def _order(pk):
@@ -63,7 +64,8 @@ def _by_show(qs, value):
 
 
 def payment_lost_ids():
-    """Заказы, по которым работы начинались, а подтверждённой оплаты сейчас нет."""
+    """Заказы, по которым работы начинались, а начинать новые сейчас нельзя: оплаты нет, она
+    возвращена, есть старый возврат без исходной оплаты или данные повреждены."""
     orders = list(Order.objects.filter(status__in=Order.ACTIVE, work_started_at__isnull=False))
     paid = payment.for_orders(orders)
     return [order.pk for order in orders if not paid[order.pk].ok]
@@ -112,7 +114,7 @@ class OrderListView(FilteredListMixin, RoleRequiredMixin, ListView):
             ChoiceFilter("responsible", "Ответственный", "responsible_id", _people),
             TextFilter("customer", "Клиент", "customer__name", placeholder="Наименование"),
             ChoiceFilter("attention", "Внимание", choices=[
-                ("payment", "Работы начаты, оплаты нет"), ("next", "Действие сегодня или просрочено"),
+                ("payment", "Работы начаты, оплата не подтверждена"), ("next", "Действие сегодня или просрочено"),
                 ("condition", "Условие не выполнено"), ("condition_due", "Срок условия наступил"),
                 ("responsible", "Ответственный отключён или без прав")], apply=_by_attention),
             PeriodFilter("desired", "Желаемый срок", "desired_date"),
@@ -154,6 +156,9 @@ class OrderDetailView(RoleRequiredMixin, TemplateView):
         total, unknown = lines_total(lines)
         invoices = [link.invoice for link in order.invoice_links.select_related("invoice").prefetch_related(
             "invoice__lines")]
+        money = finance_refunds.invoice_money(invoices)     # чистый остаток, не прежнее «Оплачено»
+        for invoice in invoices:
+            invoice.money = money[invoice.pk]
         all_tasks = order.tasks.all()
         tasks = list(all_tasks.filter(viewer.visible_q()).select_related("assignee", "order").order_by("-pk"))
         started = {}
@@ -171,9 +176,8 @@ class OrderDetailView(RoleRequiredMixin, TemplateView):
             "can_add_task": order.is_active,
             "payment_lost": order.work_started and order.is_active and not paid.ok,
             "lines": lines, "lines_total": total, "lines_unknown": unknown,
-            "invoices": invoices, "refunds": _refunds(order),
+            "invoices": invoices, "money_roles": self.request.user.has_role(*MONEY_ROLES),
             "invoice_choices": services.invoice_choices(order)[:CHOICES] if can_manage and order.is_active else [],
-            "refund_choices": services.refund_choices(order)[:CHOICES] if can_manage else [],
             "tasks": tasks, "hidden_tasks": all_tasks.count() - len(tasks),
             "active_work": services.active_tasks(order, work=True).count(),
             "active_tasks": services.active_tasks(order).count(),
@@ -183,20 +187,6 @@ class OrderDetailView(RoleRequiredMixin, TemplateView):
             "unread": _unread(viewer, order), "today": timezone.localdate(),
         })
         return ctx
-
-
-def _refunds(order):
-    refunds = []
-    for link in order.refund_links.select_related("payment"):
-        refund = link.payment
-        refund.unrelated = link.unrelated
-        refunds.append(refund)
-        # платёж после отнесения могли изменить: отметка больше не действует
-        refund.counted = (refund.kind == Payment.KIND_OUT
-                          and refund.settlement_purpose in payment.MAYBE_REFUND
-                          and refund.organization_id == order.organization_id
-                          and refund.counterparty_id == order.customer_id)
-    return refunds
 
 
 def _unread(viewer, order):
@@ -382,23 +372,6 @@ def order_invoice_link(request, pk):
 def order_invoice_unlink(request, pk):
     return _action(request, pk, lambda: services.unlink_invoice(request.user, pk, _posted_id(request, "invoice")),
                    "Счёт отвязан", "Этот счёт уже не связан с заказом")
-
-
-@require_POST
-@role_required(*ORDER_ROLES)
-def order_refund_link(request, pk):
-    unrelated = request.POST.get("unrelated") == "1"
-    return _action(request, pk,
-                   lambda: services.link_refund(request.user, pk, _posted_id(request, "payment"), unrelated),
-                   "Отмечено: платёж к заказам не относится" if unrelated else "Возврат отнесён к заказу",
-                   "Об этом платеже уже решено")
-
-
-@require_POST
-@role_required(*ORDER_ROLES)
-def order_refund_unlink(request, pk):
-    return _action(request, pk, lambda: services.unlink_refund(request.user, pk, _posted_id(request, "payment")),
-                   "Возврат отвязан", "Этот возврат уже не отнесён к заказу")
 
 
 @require_POST

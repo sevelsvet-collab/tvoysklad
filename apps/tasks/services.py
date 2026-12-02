@@ -135,6 +135,14 @@ def _require_manager(viewer, task, what):
         raise TaskForbidden(f"{what} может постановщик задачи или администратор")
 
 
+def _require_reviewer(viewer, task, what):
+    if not viewer.can_review(task):
+        if task.assignee_id == viewer.pk:
+            raise TaskForbidden(f"{what} может постановщик или ответственный за заказ, но не исполнитель: "
+                                "свой результат не принимают")
+        raise TaskForbidden(f"{what} может постановщик задачи, ответственный за её заказ или администратор")
+
+
 def _require_executor(viewer, task, what):
     if not viewer.is_executor(task):
         raise TaskForbidden(f"{what} может только исполнитель задачи")
@@ -375,7 +383,9 @@ def reassign(actor, task_id, version, new_assignee, reason):
     viewer = Viewer(actor)
     with transaction.atomic():
         task = _locked(viewer, task_id)
-        _require_manager(viewer, task, "Менять исполнителя")
+        if not viewer.can_reassign(task):
+            raise TaskForbidden("Менять исполнителя может постановщик задачи, ответственный за её заказ или "
+                                "администратор")
         if task.status in Task.FINAL:
             raise TaskStateError("Задача завершена или отменена: чтобы сменить исполнителя, сначала возобновите её")
         if task.status == Task.REVIEW:
@@ -413,7 +423,7 @@ class Transition:
     action: str              # TaskEvent.*
     sources: tuple
     target: str
-    who: str                 # "executor" | "manager"
+    who: str                 # "executor" | "manager" (права постановщика) | "reviewer" (проверка результата)
     text: str = ""           # что спросить: "" — ничего
     notify: tuple = ()       # кому: "creator", "assignee"
     title: str = ""          # для сообщений
@@ -429,9 +439,9 @@ TRANSITIONS = {
                          notify=("creator",), title="Сдать результат"),
     "complete": Transition(TaskEvent.COMPLETED, (Task.IN_PROGRESS,), Task.DONE, "executor", text="результат",
                            notify=("creator",), title="Завершить"),
-    "accept": Transition(TaskEvent.ACCEPTED, (Task.REVIEW,), Task.DONE, "manager", notify=("assignee",),
+    "accept": Transition(TaskEvent.ACCEPTED, (Task.REVIEW,), Task.DONE, "reviewer", notify=("assignee",),
                          title="Принять результат"),
-    "return": Transition(TaskEvent.RETURNED, (Task.REVIEW,), Task.IN_PROGRESS, "manager",
+    "return": Transition(TaskEvent.RETURNED, (Task.REVIEW,), Task.IN_PROGRESS, "reviewer",
                          text="причину возврата", notify=("assignee",), title="Вернуть на доработку"),
     "cancel": Transition(TaskEvent.CANCELLED, Task.ACTIVE, Task.CANCELLED, "manager", text="причину отмены",
                          notify=("assignee", "creator"), title="Отменить"),
@@ -456,6 +466,8 @@ def allowed_transitions(viewer, task):
             continue
         if rule.who == "manager" and not viewer.can_manage(task):
             continue
+        if rule.who == "reviewer" and not viewer.can_review(task):
+            continue
         if name == "submit" and not task.requires_review:
             continue
         if name == "complete" and task.requires_review:
@@ -475,6 +487,8 @@ def transition(actor, task_id, name, text=""):
         task = _locked(viewer, task_id)
         if rule.who == "executor":
             _require_executor(viewer, task, f"Действие «{rule.title}» выполнить")
+        elif rule.who == "reviewer":
+            _require_reviewer(viewer, task, f"Действие «{rule.title}» выполнить")
         else:
             _require_manager(viewer, task, f"Действие «{rule.title}» выполнить")
         if task.status not in rule.sources:

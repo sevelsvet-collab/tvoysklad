@@ -8,7 +8,7 @@
 {% block content %}
 {% if lost_count %}
 <div class="alert alert-warning py-2 small" id="lost-payment">
-  <i class="bi bi-exclamation-triangle me-1"></i>Работы начаты, а подтверждённой оплаты сейчас нет: <b>{{ lost_count }}</b>.
+  <i class="bi bi-exclamation-triangle me-1"></i>Работы начаты, а начинать новые сейчас нельзя: <b>{{ lost_count }}</b>.
   <a href="?attention=payment">Показать</a>
 </div>
 {% endif %}
@@ -31,7 +31,9 @@
           <td data-label="Состояние">{% include "orders/_status.html" %}</td>
           <td data-label="Оплата">
             {% if order.paid.ok %}<span class="badge text-bg-success">подтверждена</span>
-            {% elif order.payment_lost %}<span class="badge text-bg-danger">работы начаты, оплаты нет</span>
+            {% elif order.payment_lost %}<span class="badge text-bg-danger">работы начаты, оплата не подтверждена</span>
+            {% elif order.paid.reason == "old_refunds" %}<span class="badge text-bg-warning">разбор старого возврата</span>
+            {% elif order.paid.reason == "broken" %}<span class="badge text-bg-danger">данные повреждены</span>
             {% else %}<span class="badge text-bg-light border">нет</span>{% endif %}
           </td>
           <td data-label="Ответственный">{{ order.responsible.display_name }}{% if not order.responsible.is_active %} <span class="badge text-bg-light border">отключён</span>{% endif %}</td>

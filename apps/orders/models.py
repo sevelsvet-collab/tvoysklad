@@ -187,25 +187,6 @@ class OrderInvoice(models.Model):
         ordering = ["pk"]
 
 
-class OrderRefund(models.Model):
-    """К какому заказу относится возврат денег покупателю. Сам возврат — обычный исходящий
-    платёж; в финансовой модели он со счётом не связывается.
-
-    unrelated — отметка «к заказам не относится», сделанная из карточки этого заказа: платёж
-    не возвращает ничью предоплату по заказам."""
-
-    order = models.ForeignKey(Order, on_delete=models.PROTECT, related_name="refund_links")
-    payment = models.OneToOneField("finance.Payment", on_delete=models.PROTECT, related_name="order_link")
-    unrelated = models.BooleanField("Не относится к заказам", default=False)
-    added_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+")
-    added_at = models.DateTimeField(default=timezone.now)
-
-    class Meta:
-        verbose_name = "Возврат денег по заказу"
-        verbose_name_plural = "Возвраты денег по заказам"
-        ordering = ["pk"]
-
-
 class OrderEvent(AppendOnly):
     """Запись истории заказа: кто, когда, что сделал. Не правится и не удаляется."""
 
@@ -221,9 +202,6 @@ class OrderEvent(AppendOnly):
     COMPLETED = "completed"
     INVOICE_LINKED = "invoice_linked"
     INVOICE_UNLINKED = "invoice_unlinked"
-    REFUND_LINKED = "refund_linked"
-    REFUND_UNRELATED = "refund_unrelated"
-    REFUND_UNLINKED = "refund_unlinked"
     CONDITION = "condition"
     CONDITION_DONE = "condition_done"
     CONDITION_UNDONE = "condition_undone"
@@ -241,9 +219,6 @@ class OrderEvent(AppendOnly):
         (COMPLETED, "Заказ завершён"),
         (INVOICE_LINKED, "Связан счёт"),
         (INVOICE_UNLINKED, "Отвязан счёт"),
-        (REFUND_LINKED, "Отнесён возврат денег"),
-        (REFUND_UNRELATED, "Возврат денег отмечен: к заказам не относится"),
-        (REFUND_UNLINKED, "Возврат денег отвязан"),
         (CONDITION, "Изменено дополнительное условие"),
         (CONDITION_DONE, "Дополнительное условие выполнено"),
         (CONDITION_UNDONE, "Снята отметка выполнения условия"),

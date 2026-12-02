@@ -13,7 +13,7 @@
   <h2 class="h5 mb-1 task-title">{{ order.title }}</h2>
   <div class="d-flex flex-wrap gap-1 align-items-center">
     {% include "orders/_status.html" %}
-    <span class="badge {% if paid.ok %}text-bg-success{% elif payment_lost %}text-bg-danger{% else %}text-bg-light border{% endif %}" id="order-paid">{% if paid.ok %}оплата подтверждена{% else %}оплата не подтверждена{% endif %}</span>
+    <span class="badge {% if paid.ok %}text-bg-success{% elif payment_lost or paid.reason == 'broken' %}text-bg-danger{% elif paid.reason == 'old_refunds' %}text-bg-warning{% else %}text-bg-light border{% endif %}" id="order-paid">{% if paid.ok %}оплата подтверждена{% elif paid.reason == 'old_refunds' %}требуется разбор старого возврата{% elif paid.reason == 'broken' %}данные оплаты повреждены{% elif paid.reason == 'refunded' %}оплата возвращена{% else %}предоплаты нет{% endif %}</span>
     {% if order.condition_open %}<span class="badge {% if order.condition_overdue %}text-bg-danger{% else %}text-bg-warning{% endif %}">условие не выполнено</span>{% endif %}
   </div>
 </div>
@@ -27,8 +27,8 @@
 {% endif %}
 {% if payment_lost %}
 <div class="alert alert-danger py-2" id="payment-lost">
-  <b>Работы начаты, а подтверждённой оплаты сейчас нет:</b> {{ paid.problem }}.
-  Выполненное и история не отменяются. Новые работы без оплаты начать нельзя.
+  <b>Работы начаты, а начинать новые сейчас нельзя:</b> {{ paid.problem }}.
+  Выполненное и история не отменяются.
 </div>
 {% endif %}
 {% if order.status == "cancelled" %}<div class="alert alert-secondary py-2"><b>Отменён:</b> <span class="task-text">{{ order.status_reason }}</span></div>{% endif %}
@@ -85,43 +85,22 @@
         {% for invoice in invoices %}
         <li class="list-group-item d-flex flex-wrap gap-2 align-items-center">
           <a href="{% url 'invoice_edit' invoice.pk %}">{{ invoice }}</a>
-          <span class="small text-muted">{{ invoice.total|floatformat:2|intcomma }} ₽ · оплачено {{ invoice.paid_amount|floatformat:2|intcomma }} ₽</span>
+          <span class="small text-muted">{{ invoice.total|floatformat:2|intcomma }} ₽ · поступило {{ invoice.money.received|floatformat:2|intcomma }} ₽{% if invoice.money.refunded %} · возвращено {{ invoice.money.refunded|floatformat:2|intcomma }} ₽{% endif %} · осталось {{ invoice.money.left|floatformat:2|intcomma }} ₽</span>
           {% if can_edit and not order.work_started %}
           <form method="post" action="{% url 'order_invoice_unlink' order.pk %}" class="m-0 ms-auto">{% csrf_token %}
             <input type="hidden" name="invoice" value="{{ invoice.pk|unlocalize }}"><button type="submit" class="btn btn-sm btn-link text-danger p-0">Отвязать</button></form>
           {% endif %}
         </li>
-        {% empty %}<li class="list-group-item text-muted">Счетов нет. Без проведённого платежа по счёту заказа работы не начинаются.</li>{% endfor %}
-        {% for refund in refunds %}
-        <li class="list-group-item d-flex flex-wrap gap-2 align-items-center">
-          <span>{% if refund.unrelated %}К заказам не относится{% else %}Возврат клиенту{% endif %}: <a href="{% url 'payment_edit' refund.pk %}">{{ refund }}</a></span>
-          <span class="small text-muted">−{{ refund.amount|floatformat:2|intcomma }} ₽{% if not refund.counted %} · <span class="text-danger">платёж изменён: отметка больше не действует</span>{% elif not refund.is_posted %} · черновик, не учитывается{% endif %}</span>
-          {% if can_manage %}
-          <form method="post" action="{% url 'order_refund_unlink' order.pk %}" class="m-0 ms-auto">{% csrf_token %}
-            <input type="hidden" name="payment" value="{{ refund.pk|unlocalize }}"><button type="submit" class="btn btn-sm btn-link text-danger p-0">Отвязать</button></form>
-          {% endif %}
-        </li>
-        {% endfor %}
+        {% empty %}<li class="list-group-item text-muted">Счетов нет. Без проведённой оплаты по счёту заказа оплачиваемые работы не начинаются.</li>{% endfor %}
       </ul>
       <div class="card-body small" id="order-money">
-        Поступило <b>{{ paid.received|floatformat:2|intcomma }} ₽</b>{% if paid.refunded %}, возвращено <b>{{ paid.refunded|floatformat:2|intcomma }} ₽</b>{% endif %}{% if paid.doubtful %}, под вопросом <b>{{ paid.doubtful|floatformat:2|intcomma }} ₽</b>{% endif %}.
-        Подтверждено: <b>{{ paid.confirmed|floatformat:2|intcomma }} ₽</b>.
-        {% if not paid.ok %}<div class="text-muted">Работы начать нельзя: {{ paid.problem }}.</div>
-        {% elif paid.doubtful %}<div class="text-muted">Есть исходящие платежи этому клиенту, не отнесённые к заказам: до уточнения они вычтены.</div>{% endif %}
+        {% include "orders/_money.html" with paid=paid %}
       </div>
       {% if invoice_choices %}
       <form method="post" action="{% url 'order_invoice_link' order.pk %}" class="card-body border-top pt-2 d-flex gap-2 flex-wrap align-items-center">
         {% csrf_token %}
         <select name="invoice" class="form-select form-select-sm w-auto" aria-label="Счёт">{% for invoice in invoice_choices %}<option value="{{ invoice.pk|unlocalize }}">{{ invoice }}</option>{% endfor %}</select>
         <button type="submit" class="btn btn-sm btn-outline-primary">Связать счёт</button>
-      </form>
-      {% endif %}
-      {% if refund_choices %}
-      <form method="post" action="{% url 'order_refund_link' order.pk %}" class="card-body border-top pt-2 d-flex gap-2 flex-wrap align-items-center">
-        {% csrf_token %}
-        <select name="payment" class="form-select form-select-sm w-auto" aria-label="Возврат">{% for refund in refund_choices %}<option value="{{ refund.pk|unlocalize }}">{{ refund }}, {{ refund.amount|floatformat:2 }} ₽{% if not refund.is_posted %} (черновик){% endif %}</option>{% endfor %}</select>
-        <button type="submit" class="btn btn-sm btn-outline-secondary">Отнести возврат к заказу</button>
-        <button type="submit" name="unrelated" value="1" class="btn btn-sm btn-outline-secondary">К заказам не относится</button>
       </form>
       {% endif %}
     </div>

@@ -1,112 +1,127 @@
-"""Подтверждённая оплата заказа — только по проведённым платежам finance.Payment.
+"""Оплата заказа — только по проведённым платежам и явным распределениям возвратов.
 
-Своего денежного учёта у заказа нет: каждая сумма считается заново. Черновики,
-корректировки взаиморасчётов и остатков, «Оплачено» из запроса и ручные отметки
-не участвуют.
+Своего денежного учёта у заказа нет: каждая сумма считается заново.
 
-    поступило     проведённые входящие платежи по счетам заказа;
-    возвращено    проведённые исходящие платежи клиенту, отнесённые к заказу;
-    под вопросом  проведённые исходящие платежи той же пары «организация + контрагент»
-                  («Возврат покупателю» или «Не распределено») не раньше первой оплаты
-                  заказа, которые никто не отнёс к заказу и не отметил «к заказам не
-                  относится»;
-    подтверждено  поступило − возвращено − под вопросом.
+    поступило          проведённые входящие «Оплата от покупателя» по счетам заказа — только
+                       той же организации и того же клиента, что заказ и счёт;
+    возвращено         строки распределения проведённых возвратов покупателю, исходная оплата
+                       которых — одна из этих оплат (возврат → оплата → счёт → заказ,
+                       apps/finance/refunds.py);
+    осталось оплаты    поступило − возвращено.
 
-Почему «под вопросом»: финансовая модель не связывает возврат покупателю со счётом
-(docs/crm-2.1-orders.md, раздел 2), поэтому такой платёж мог вернуть деньги именно
-этого заказа. Другие деньги клиента вопроса не снимают — его снимает ответственный.
-Платёж раньше первой оплаты вернуть её не мог. Если у отнесённого или отмеченного
-платежа сменили клиента или организацию, отметка больше не действует.
+Начать оплачиваемые работы можно, если осталось больше нуля, нет старых возвратов этой пары
+«организация + клиент» с нераспределённой суммой и данные не повреждены. Старый возврат без
+исходной оплаты ни к какому заказу не приписывается: он блокирует новое начало по всей паре до
+разбора (правило владельца от 02.12.2026). Черновики возвратов деньгами не считаются. «Оплачено»
+счёта (Invoice.paid_amount) здесь не используется.
 """
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 
-from django.db.models import Min, Sum
-
 from apps.core.constants import DOC_POSTED
+from apps.finance import refunds as finance_refunds
 from apps.finance import services as finance
-from apps.finance.models import Account, Payment
+from apps.finance.models import Account, Payment, RefundAllocation
 
-from .models import OrderInvoice, OrderRefund
+from .models import OrderInvoice
 
 ZERO = Decimal("0.00")
-CUSTOMER_MONEY = (Payment.PURPOSE_CUSTOMER_PAYMENT, Payment.PURPOSE_UNALLOCATED)
-MAYBE_REFUND = (Payment.PURPOSE_CUSTOMER_REFUND, Payment.PURPOSE_UNALLOCATED)
 
 
 @dataclass(frozen=True)
 class Paid:
     received: Decimal = ZERO
     refunded: Decimal = ZERO
-    doubtful: Decimal = ZERO
+    old_refunds: Decimal = ZERO         # нераспределённая сумма проведённых возвратов этой пары
+    problems: tuple = field(default=())  # повреждённые данные: что не так
 
     @property
-    def confirmed(self):
-        return self.received - self.refunded - self.doubtful
+    def left(self):
+        """Осталось оплаты. Отрицательное — не ноль и не «оплачено»: это повреждённые данные."""
+        return self.received - self.refunded
 
     @property
     def ok(self):
-        """Можно начинать работы: подтверждена положительная оплата."""
-        return self.confirmed > 0
+        """Можно начинать оплачиваемые работы."""
+        return self.left > 0 and not self.old_refunds and not self.problems
+
+    @property
+    def reason(self):
+        """Почему нельзя: broken | old_refunds | refunded | none ("" — можно)."""
+        if self.problems or self.left < 0:
+            return "broken"
+        if self.old_refunds:
+            return "old_refunds"
+        if self.ok:
+            return ""
+        return "refunded" if self.received > 0 else "none"
 
     @property
     def problem(self):
-        """Почему начинать нельзя — без сумм: текст видит и исполнитель без права на деньги."""
-        if self.ok:
-            return ""
-        if self.received <= 0:
-            return "нет подтверждённой оплаты — проведённого входящего платежа по счетам заказа"
-        if self.received - self.refunded <= 0:
-            return "оплата по заказу возвращена клиенту"
-        return ("есть исходящие платежи этому клиенту, не отнесённые к заказам: оплата под вопросом. "
-                "Отнесите платёж к заказу, по которому вернули деньги, или отметьте, что к заказам он не относится")
+        """Причина для тех, кому открыты заказы. Исполнителю — только services.EXECUTOR_REFUSAL."""
+        return {
+            "broken": "данные оплаты повреждены — " + "; ".join(self.problems or ("возвращено больше, чем поступило",)),
+            "old_refunds": "у клиента есть старый возврат без указанной исходной оплаты — требуется разбор",
+            "refunded": "оплата по заказу возвращена клиенту",
+            "none": "нет предоплаты — проведённого входящего платежа по счетам заказа",
+        }.get(self.reason, "")
 
 
 def for_orders(orders):
-    """{id заказа: Paid} — четырьмя запросами на весь список."""
-    orders = list(orders)
+    """{id заказа: Paid} — постоянным числом запросов на весь список."""
+    orders = {order.pk: order for order in orders}
     if not orders:
         return {}
-    pairs = dict(organization_id__in={order.organization_id for order in orders},
-                 counterparty_id__in={order.customer_id for order in orders})
-    posted = Payment.objects.filter(status=DOC_POSTED).order_by()
+    problems = defaultdict(list)
+    links = OrderInvoice.objects.filter(order_id__in=list(orders)).values_list(
+        "invoice_id", "order_id", "invoice__organization_id", "invoice__customer_id")
+    owner = {}
+    for invoice_id, order_id, organization, customer in links:
+        order = orders[order_id]
+        if (organization, customer) != (order.organization_id, order.customer_id):
+            problems[order_id].append("у связанного счёта другие организация или клиент")
+        owner[invoice_id] = order_id
 
-    invoice_order = dict(OrderInvoice.objects.filter(order__in=[order.pk for order in orders])
-                         .values_list("invoice_id", "order_id"))
-    received, first_paid = defaultdict(lambda: ZERO), {}
-    incoming = (posted.filter(kind=Payment.KIND_IN, settlement_purpose__in=CUSTOMER_MONEY,
-                              invoice_id__in=list(invoice_order))
-                .values_list("invoice_id").annotate(total=Sum("amount"), first=Min("date")))
-    for invoice_id, total, first in incoming:
-        order_id = invoice_order[invoice_id]
-        received[order_id] += total
-        first_paid[order_id] = min(first, first_paid.get(order_id, first))
+    received, counted = defaultdict(lambda: ZERO), {}
+    for pk, invoice_id, kind, purpose, organization, customer, amount in Payment.objects.filter(
+            invoice_id__in=list(owner), status=DOC_POSTED).values_list(
+            "pk", "invoice_id", "kind", "settlement_purpose", "organization_id", "counterparty_id", "amount"):
+        order = orders[owner[invoice_id]]
+        if kind != Payment.KIND_IN or purpose != Payment.PURPOSE_CUSTOMER_PAYMENT:
+            problems[order.pk].append("по счёту заказа проведён платёж с неподходящим видом или назначением")
+        elif (organization, customer) != (order.organization_id, order.customer_id):
+            problems[order.pk].append("по счёту заказа проведена оплата другого клиента или организации — не учтена")
+        else:
+            received[order.pk] += amount
+            counted[pk] = order.pk
 
-    assigned = {
-        payment_id: (order_id, unrelated, (organization, customer))
-        for payment_id, order_id, unrelated, organization, customer in OrderRefund.objects.filter(
-            payment__organization_id__in=pairs["organization_id__in"],
-            payment__counterparty_id__in=pairs["counterparty_id__in"],
-        ).values_list("payment_id", "order_id", "unrelated", "order__organization_id", "order__customer_id")}
-    refunded, unlinked = defaultdict(lambda: ZERO), defaultdict(list)
-    outgoing = (posted.filter(kind=Payment.KIND_OUT, settlement_purpose__in=MAYBE_REFUND, **pairs)
-                .values_list("pk", "organization_id", "counterparty_id", "amount", "date"))
-    for payment_id, organization, customer, amount, date in outgoing:
-        order_id, unrelated, pair = assigned.get(payment_id, (None, False, None))
-        if pair != (organization, customer):        # не отнесён либо отнесён к другой паре
-            unlinked[organization, customer].append((date, amount))
-        elif not unrelated:
-            refunded[order_id] += amount
+    refunded = defaultdict(lambda: ZERO)
+    for source_id, invoice_id, organization, customer, amount in RefundAllocation.objects.filter(
+            source_id__in=list(counted), refund__status=DOC_POSTED).values_list(
+            "source_id", "source_invoice_id", "refund__organization_id", "refund__counterparty_id", "amount"):
+        order = orders[counted[source_id]]
+        refunded[order.pk] += amount
+        if (organization, customer) != (order.organization_id, order.customer_id):
+            problems[order.pk].append("возврат по оплате заказа оформлен на других организацию или клиента")
+        if invoice_id is not None and owner.get(invoice_id) != order.pk:
+            problems[order.pk].append("у оплаты, по которой оформлен возврат, сменился счёт")
+
+    pairs = {(order.organization_id, order.customer_id) for order in orders.values()}
+    unknown = defaultdict(lambda: ZERO)
+    scope = Payment.objects.filter(organization_id__in={org for org, _ in pairs},
+                                   counterparty_id__in={party for _, party in pairs})
+    for refund, allocated, _ in finance_refunds.unresolved(scope):
+        if allocated < refund.amount:               # частичное распределение неопределённость не снимает
+            unknown[refund.organization_id, refund.counterparty_id] += refund.amount - allocated
 
     result = {}
-    for order in orders:
-        got, back, first = received[order.pk], refunded[order.pk], first_paid.get(order.pk)
-        doubtful = ZERO
-        if first is not None:
-            doubtful = sum((amount for date, amount in unlinked[order.organization_id, order.customer_id]
-                            if date >= first), ZERO)
-        result[order.pk] = Paid(got, back, min(doubtful, max(ZERO, got - back)))
+    for pk, order in orders.items():
+        found = list(dict.fromkeys(problems[pk]))
+        if received[pk] - refunded[pk] < 0:
+            found.append("возвращено больше, чем поступило")
+        result[pk] = Paid(received[pk], refunded[pk], unknown[order.organization_id, order.customer_id],
+                          tuple(found))
     return result
 
 
@@ -117,10 +132,15 @@ def for_order(order):
 def locked_for_order(order):
     """Оплата под блокировками — для начала работ. Строка заказа уже заблокирована.
 
-    Порядок финансовых сервисов: денежные счета и кассы (уровень 2) → счета покупателям
-    (уровень 4). Любое проведение, отмена, удаление и перенос платежа этой организации
-    берёт те же блокировки: оно либо завершилось и видно, либо ждёт конца начала работ.
-    Кассы нужны из-за возвратов: со счётом покупателю они не связаны."""
+    Порядок финансовых сервисов: платежи по счетам заказа (уровень 1) → денежные счета и кассы
+    организации (2) → счета покупателям заказа (4). Проведение, отмена, удаление, перенос оплаты и
+    проведение возврата по ней берут те же строки: они либо завершились и видны, либо ждут конца
+    начала работ. Финансовые операции строки заказов не блокируют — взаимной блокировки нет.
+
+    Разбор старого возврата неопределённость только уменьшает: новый старый возврат программа не
+    создаёт, а распределённый полностью обратно не становится частичным."""
+    invoice_ids = list(order.invoice_links.values_list("invoice_id", flat=True))
+    finance.lock_payments(Payment.objects.filter(invoice_id__in=invoice_ids).values_list("pk", flat=True))
     finance.lock_accounts(Account.objects.filter(organization_id=order.organization_id).values_list("pk", flat=True))
-    finance.lock_invoices(order.invoice_links.values_list("invoice_id", flat=True))
+    finance.lock_invoices(invoice_ids)
     return for_order(order)

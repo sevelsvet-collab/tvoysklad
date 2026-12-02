@@ -263,6 +263,10 @@ class InvoiceUpdateView(InvoiceEditBase, UpdateView):
                 "bank": payment_keys.issue(self.request.user, self.object, Account.KIND_BANK),
                 "cash": payment_keys.issue(self.request.user, self.object, Account.KIND_CASH),
             }
+            # поступило / возвращено / осталось — из платежей и распределений; «Оплачено» не меняется
+            from apps.finance import refunds
+
+            ctx["invoice_money"] = refunds.invoice_money([self.object])[self.object.pk]
         return ctx
 
 

@@ -140,8 +140,12 @@ class TaskListView(FilteredListMixin, RoleRequiredMixin, ListView):
         if self.mode == "delegated":
             return Q(creator_id=viewer.pk) & ~Q(assignee_id=viewer.pk)
         if self.mode == "review":
-            lead = Q(creator_id=viewer.pk) | Q(order__responsible_id=viewer.pk)
-            return Q(status=Task.REVIEW) if viewer.is_admin else Q(status=Task.REVIEW) & lead
+            if viewer.is_admin:
+                return Q(status=Task.REVIEW)
+            lead = Q(creator_id=viewer.pk)
+            if viewer.order_allowed:            # ответственный проверяет чужой результат, не свой
+                lead |= Q(order__responsible_id=viewer.pk) & ~Q(assignee_id=viewer.pk)
+            return Q(status=Task.REVIEW) & lead
         return Q()
 
     def filter_queryset(self, qs):
@@ -229,7 +233,7 @@ class TaskDetailView(RoleRequiredMixin, TemplateView):
             **_order_context(viewer, task),
             "can_manage": can_manage,
             "can_edit": can_manage and task.status not in Task.FINAL,
-            "can_reassign": can_manage and viewer.can_delegate and task.status in Task.BEFORE_REVIEW,
+            "can_reassign": viewer.can_reassign(task) and viewer.can_delegate and task.status in Task.BEFORE_REVIEW,
             "transitions": transitions,
             "feed": [(event, describe(event)) for event in feed],
             "feed_page": feed,

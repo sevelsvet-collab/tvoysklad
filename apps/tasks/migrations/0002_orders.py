@@ -4,6 +4,8 @@ import django.db.models.deletion
 from django.conf import settings
 from django.db import migrations, models
 
+from apps.orders.migrations_guard import nothing, refuse_if_orders
+
 
 class Migration(migrations.Migration):
 
@@ -59,4 +61,6 @@ class Migration(migrations.Migration):
             model_name='task',
             constraint=models.CheckConstraint(condition=models.Q(('is_work', False), ('order__isnull', False), _connector='OR'), name='tasks_task_work_has_order'),
         ),
+        # при откате выполняется первым: отказ до удаления данных (схему не меняет)
+        migrations.RunPython(nothing, refuse_if_orders),
     ]

@@ -5,6 +5,8 @@ import django.utils.timezone
 from django.conf import settings
 from django.db import migrations, models
 
+from apps.orders.migrations_guard import nothing, refuse_if_orders
+
 
 class Migration(migrations.Migration):
 
@@ -159,4 +161,6 @@ class Migration(migrations.Migration):
             model_name='orderline',
             constraint=models.CheckConstraint(condition=models.Q(('price__isnull', True), ('price__gte', 0), _connector='OR'), name='orders_line_price_valid'),
         ),
+        # при откате выполняется первым: отказ до удаления данных (схему не меняет)
+        migrations.RunPython(nothing, refuse_if_orders),
     ]
