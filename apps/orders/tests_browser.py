@@ -103,7 +103,7 @@ class OrderBrowserTests(Screens, BrowserWorld):
 
         # 2. Без оплаты работа не начинается; подготовить и поручить — можно
         self.press("start")
-        self.assertIn("нет подтверждённой оплаты", self.text(".alert-danger"))
+        self.assertIn("нет предоплаты", self.text(".alert-danger"))
         self.assertEqual(self.status_text(), "Новый")
         self.press("agree")
         page.locator("#order-tasks a.btn").click()
@@ -137,7 +137,8 @@ class OrderBrowserTests(Screens, BrowserWorld):
         page.locator("#order-invoices select[name=invoice]").select_option(str(invoice.pk))
         page.locator("#order-invoices button", has_text="Связать счёт").click()
         page.wait_for_load_state("load")
-        self.assertIn("Подтверждено: 0,00", self.text("#order-money"))
+        self.assertIn("осталось оплаты 0,00 ₽", self.text("#order-money"))
+        self.assertIn("Предоплаты нет", self.text("#order-money"))
         self.pay(invoice, "0.5")
         page = self.go("order_detail", order.pk)
         self.assertEqual(self.text("#order-paid"), "оплата подтверждена")
@@ -250,18 +251,43 @@ class OrderBrowserTests(Screens, BrowserWorld):
     def test_refund_after_start_warns_the_responsible(self):
         order = self.linked_order(paid=100)
         services.transition(self.manager, order.pk, "start")
-        self.refund(100)
+        self.refund(100, (order.paid_by, 100))                  # возврат указал оплату этого заказа
         self.as_user(self.manager)
         page = self.go("order_list")
         self.assertTrue(page.locator("#lost-payment").is_visible())
         page = self.go("order_detail", order.pk)
         self.assertTrue(page.locator("#payment-lost").is_visible())
-        page.locator("#order-invoices button", has_text="Отнести возврат").click()
-        page.wait_for_load_state("load")
         self.assertIn("возвращена клиенту", self.text("#payment-lost"))
+        self.assertIn("осталось оплаты 0,00 ₽", self.text("#order-money"))
+        self.assertEqual(page.get_by_text("Отнести возврат").count(), 0)
         self.shot("order-08-refund")
         self.assertEqual(self.status_text(), "В работе")
         self.assertFalse(payment.for_order(order).ok)
+        self.assertNoPageProblems()
+
+    def test_old_refund_blocks_with_its_own_explanation(self):
+        order = self.linked_order(paid=100, title="Касса постоянному клиенту")
+        work = self.order_task(order)
+        self.old_refund(40)
+        self.as_user(self.manager)
+        page = self.go("order_detail", order.pk)
+        self.assertIn("требуется разбор старого возврата", self.text("#order-paid"))
+        warning = self.text("#money-old-refunds")
+        for text in ("40,00 ₽ без указанной исходной оплаты", "не вносите её задним числом", "сверка исторических"):
+            self.assertIn(text, warning)
+        self.assertEqual(page.locator("#money-no-prepayment").count(), 0)
+        self.shot("order-10-old-refund")
+        self.press("start")
+        self.assertIn("требуется разбор", self.text(".alert-danger"))
+        self.as_user(self.keeper, viewport=PHONE)
+        page = self.go("task_detail", work.pk)
+        self.assertNoHorizontalScroll()
+        self.press("start")
+        body = self.text()
+        self.assertIn("оплата заказа не подтверждена", body)
+        for secret in ("возврат", "40,00", "Клиент А", "Касса постоянному"):
+            self.assertNotIn(secret, body)
+        self.shot("order-11-phone-old-refund")
         self.assertNoPageProblems()
 
     def test_stale_page_of_the_former_executor(self):

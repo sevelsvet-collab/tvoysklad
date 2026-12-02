@@ -29,7 +29,8 @@ class MigrationTests(RefundWorld, TransactionTestCase):
 
     def back_to_last(self):
         RefundAllocation.objects.all().delete()
-        migrate(LAST)
+        # все последние миграции: откат финансов откатывает и зависящие от них миграции заказов
+        migrate(MigrationExecutor(connection).loader.graph.leaf_nodes())
 
     def old_schema_refunds(self):
         """Данные прежней версии: схема 0006, возвраты записаны моделью того времени."""

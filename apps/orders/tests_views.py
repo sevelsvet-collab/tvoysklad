@@ -18,14 +18,14 @@ from apps.tasks import services as task_services
 from apps.tasks.models import Notification, Task, TaskEvent
 
 from . import services
-from .models import Order, OrderEvent, OrderInvoice, OrderRefund
+from .models import Order, OrderEvent, OrderInvoice
 from .testing import OrderWorld, money_state
 
 
 def order_state():
     return (list(Order.objects.order_by("pk").values()), OrderEvent.objects.count(),
             list(OrderInvoice.objects.values_list("order", "invoice")),
-            list(OrderRefund.objects.values_list("order", "payment")), Task.objects.count(), TaskEvent.objects.count())
+            Task.objects.count(), TaskEvent.objects.count())
 
 
 class ViewsBase(OrderWorld, TestCase):
@@ -220,8 +220,6 @@ class RoleTests(ViewsBase):
             ("post", one("order_responsible"), {"responsible": self.manager2.pk, "reason": "x"}),
             ("post", one("order_invoice_link"), {"invoice": self.new_invoice().pk}),
             ("post", one("order_invoice_unlink"), {"invoice": order.invoice.pk}),
-            ("post", one("order_refund_link"), {"payment": self.refund(1, post=False).pk}),
-            ("post", one("order_refund_unlink"), {"payment": 1}),
             ("post", one("order_condition"), {"done": "1"}), ("post", one("order_comment"), {"text": "x"}),
             ("post", one("order_read"), {}),
             ("get", reverse("task_create") + f"?order={order.pk}", {}),
@@ -300,8 +298,7 @@ class RoleTests(ViewsBase):
         order = self.new_order()
         before = order_state()
         for value in ("", "abc", "-1", "9" * 40, "1.5", "²", "１"):
-            for name, field in (("order_invoice_link", "invoice"), ("order_invoice_unlink", "invoice"),
-                                ("order_refund_link", "payment"), ("order_refund_unlink", "payment")):
+            for name, field in (("order_invoice_link", "invoice"), ("order_invoice_unlink", "invoice")):
                 response = self.as_user(self.manager).post(reverse(name, args=[order.pk]), {field: value})
                 self.assertEqual(response.status_code, 302, (name, value))
         self.assertEqual(order_state(), before)
@@ -323,10 +320,10 @@ class StartTests(ViewsBase):
     def test_order_card(self):
         order = self.linked_order()
         response = self.start(order)
-        self.assertIn("нет подтверждённой оплаты", self.texts(response))
+        self.assertIn("нет предоплаты", self.texts(response))
         self.assertEqual(self.status(order), Order.NEW)
         page = self.as_user(self.manager).get(reverse("order_detail", args=[order.pk]))
-        self.assertContains(page, "Работы начать нельзя")
+        self.assertContains(page, "Предоплаты нет: нужна проведённая оплата по счёту заказа")
         self.pay(order.invoice, "0.01")
         self.start(order)
         self.assertEqual(self.status(order), Order.IN_PROGRESS)
@@ -384,22 +381,57 @@ class StartTests(ViewsBase):
         self.assertContains(client.get(reverse("order_list") + "?attention=payment"), order.title)
         self.assertEqual(self.status(order), Order.IN_PROGRESS)
 
-    def test_refund_screen_paths(self):
+    def test_money_block_on_the_card(self):
         order = self.linked_order(paid=100)
-        refund = self.refund(100)
-        client = self.as_user(self.manager)
-        self.assertContains(client.get(reverse("order_detail", args=[order.pk])), "не отнесённые к заказам")
-        client.post(reverse("order_refund_link", args=[order.pk]), {"payment": refund.pk, "unrelated": "1"})
-        page = client.get(reverse("order_detail", args=[order.pk]))
-        self.assertContains(page, "К заказам не относится: <a")
+        self.refund(30, (order.paid_by, 30))
+        page = self.as_user(self.manager).get(reverse("order_detail", args=[order.pk]))
+        self.assertContains(page, "Поступило <b>100,00 ₽</b>, возвращено <b>30,00 ₽</b>")
+        self.assertContains(page, ">70,00 ₽</b>")
         self.assertContains(page, "оплата подтверждена")
-        client.post(reverse("order_refund_unlink", args=[order.pk]), {"payment": refund.pk})
-        client.post(reverse("order_refund_link", args=[order.pk]), {"payment": refund.pk})
-        page = client.get(reverse("order_detail", args=[order.pk]))
-        self.assertContains(page, "Возврат клиенту")
-        self.assertContains(page, "возвращена клиенту")
-        client.post(reverse("order_refund_unlink", args=[order.pk]), {"payment": refund.pk})
-        self.assertFalse(OrderRefund.objects.exists())
+        self.assertContains(page, "поступило 100,00 ₽ · возвращено 30,00 ₽ · осталось 70,00 ₽")
+        self.assertNotContains(page, "оплачено 100,00")       # прежнее «Оплачено» в заказе не показывается
+        for removed in ("К заказам не относится", "Отнести возврат", "под вопросом", "refunds/link"):
+            self.assertNotContains(page, removed)
+
+    def test_no_prepayment_and_old_refund_are_different_messages(self):
+        empty = self.linked_order()
+        page = self.as_user(self.manager).get(reverse("order_detail", args=[empty.pk]))
+        self.assertContains(page, 'id="money-no-prepayment"')
+        self.assertContains(page, "предоплаты нет")
+        self.assertNotContains(page, 'id="money-old-refunds"')
+        paid = self.linked_order(paid=100)
+        self.old_refund(25)
+        page = self.as_user(self.manager).get(reverse("order_detail", args=[paid.pk]))
+        self.assertContains(page, 'id="money-old-refunds"')
+        self.assertContains(page, "требуется разбор старого возврата")
+        self.assertContains(page, "25,00 ₽ без указанной исходной оплаты")
+        self.assertContains(page, "не вносите её задним числом")
+        self.assertContains(page, reverse("payment_list") + "?refund=old")
+        self.assertNotContains(page, 'id="money-no-prepayment"')
+        self.assertContains(self.as_user(self.manager).get(reverse("order_list")), "разбор старого возврата")
+
+    def test_damaged_data_are_shown(self):
+        order = self.linked_order(paid=100)
+        self.refund(100, (order.paid_by, 100))
+        from django.db import models as db_models
+        db_models.QuerySet.update(Payment.objects.filter(pk=order.paid_by.pk), amount=Decimal("60"))
+        page = self.as_user(self.manager).get(reverse("order_detail", args=[order.pk]))
+        self.assertContains(page, 'id="money-broken"')
+        self.assertContains(page, "−40,00") if False else self.assertContains(page, "-40,00")
+        self.assertIn("данные оплаты повреждены", self.texts(self.as_user(self.manager).post(
+            reverse("order_action", args=[order.pk, "start"]))))
+
+    def test_invoice_card_shows_received_refunded_left(self):
+        order = self.linked_order(paid=100)
+        self.refund(30, (order.paid_by, 30))
+        page = self.as_user(self.manager).get(reverse("invoice_edit", args=[order.invoice.pk]))
+        self.assertContains(page, 'id="invoice-money"')
+        self.assertContains(page, "Поступило 100,00 ₽ · возвращено 30,00 ₽ · осталось оплаты <b class=\"\">70,00 ₽</b>")
+        self.assertRegex(page.content.decode(), r"Оплачено: <b>100[.,]00 ₽</b>")      # прежний показатель не изменился
+        self.assertNotContains(page, 'id="invoice-old-refunds"')
+        self.old_refund(5)
+        self.assertContains(self.as_user(self.manager).get(reverse("invoice_edit", args=[order.invoice.pk])),
+                            'id="invoice-old-refunds"')
 
 
 class TransitionViewTests(ViewsBase):
@@ -662,6 +694,20 @@ class TaskFormTests(ViewsBase):
         work.refresh_from_db()
         self.assertEqual((work.order, work.is_work), (order, True))
 
+    def test_review_list_of_the_responsible_has_others_work_only(self):
+        order = self.linked_order(paid=10, actor=self.admin, responsible=self.manager2)
+        own = self.order_task(order, self.manager2, actor=self.manager, requires_review=True, title="Своя работа")
+        other = self.order_task(order, self.keeper, actor=self.manager, requires_review=True, title="Чужая работа")
+        for task, user in ((own, self.manager2), (other, self.keeper)):
+            task_services.transition(user, task.pk, "start")
+            task_services.transition(user, task.pk, "submit", "Готово")
+        page = self.as_user(self.manager2).get(reverse("task_review"))
+        self.assertContains(page, "Чужая работа")
+        self.assertNotContains(page, "Своя работа")
+        page = self.as_user(self.manager).get(reverse("task_review"))       # постановщик видит обе
+        self.assertContains(page, "Своя работа")
+        self.assertContains(page, "Чужая работа")
+
     def test_lists_show_order_tasks_and_review_for_the_responsible(self):
         order = self.linked_order(paid=10, responsible=self.manager2)
         work = self.order_task(order, requires_review=True)
@@ -719,9 +765,8 @@ class DeletionTests(ViewsBase):
 
     def setUp(self):
         super().setUp()
-        self.order = self.linked_order(lines=[(self.product, Decimal("1"), None)])
-        self.back = self.refund(5, post=False)
-        services.link_refund(self.manager, self.order.pk, self.back.pk)
+        self.order = self.linked_order(paid=10, lines=[(self.product, Decimal("1"), None)])
+        self.back = self.refund(5, (self.order.paid_by, 5))
         self.work = self.order_task(self.order)
 
     def assertKept(self, response, *objects):
@@ -729,7 +774,7 @@ class DeletionTests(ViewsBase):
         self.assertIn("заказ", (self.texts(response) + response.content.decode()).lower())
         for obj in objects:
             self.assertTrue(type(obj).objects.filter(pk=obj.pk).exists(), obj)
-        self.assertEqual((self.order.invoice_links.count(), self.order.refund_links.count()), (1, 1))
+        self.assertEqual(self.order.invoice_links.count(), 1)
 
     def test_invoice_by_card_bulk_and_admin(self):
         client, invoice = self.as_user(self.manager), self.order.invoice
@@ -739,12 +784,15 @@ class DeletionTests(ViewsBase):
         self.as_user(self.boss).post(reverse("admin:sales_invoice_delete", args=[invoice.pk]), {"post": "yes"})
         self.assertTrue(Invoice.objects.filter(pk=invoice.pk).exists())
 
-    def test_refund_by_card_and_bulk(self):
-        client = self.as_user(self.accountant)
-        self.assertKept(client.post(reverse("payment_delete", args=[self.back.pk])), self.back)
-        self.assertKept(client.post(reverse("payment_bulk_delete"), {"ids": [self.back.pk]}), self.back)
-        self.back.post()
-        self.back.unpost()                                  # проведение и отмена — как прежде
+    def test_refunded_payment_by_card_and_bulk(self):
+        """Оплату заказа, по которой оформлен возврат, не удаляют ни карточкой, ни списком — правило финансов."""
+        client, paid = self.as_user(self.accountant), self.order.paid_by
+        for response in (client.post(reverse("payment_delete", args=[paid.pk])),
+                         client.post(reverse("payment_bulk_delete"), {"ids": [paid.pk]})):
+            self.assertIn("оформлен возврат", self.texts(response))
+        self.assertTrue(Payment.objects.filter(pk=paid.pk, status="posted").exists())
+        client.post(reverse("payment_delete", args=[self.back.pk]))            # сам возврат — как прежде
+        self.assertFalse(Payment.objects.filter(pk=self.back.pk).exists())
 
     def test_incoming_payment_is_deleted_as_before(self):
         paid = self.pay(self.order.invoice, 10)
@@ -768,6 +816,8 @@ class DeletionTests(ViewsBase):
         self.manager2.refresh_from_db()
 
     def test_detached_invoice_can_be_deleted(self):
+        Payment.objects.get(pk=self.back.pk).delete()           # возврат и оплата держат счёт сами по себе
+        Payment.objects.get(pk=self.order.paid_by.pk).delete()
         services.unlink_invoice(self.manager, self.order.pk, self.order.invoice.pk)
         self.as_user(self.manager).post(reverse("invoice_delete", args=[self.order.invoice.pk]))
         self.assertFalse(Invoice.objects.filter(pk=self.order.invoice.pk).exists())

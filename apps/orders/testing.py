@@ -50,14 +50,31 @@ class OrderWorld(TaskWorld):
             payment.post()
         return payment
 
-    def refund(self, amount=10, post=True, customer=None, **values):
-        payment = Payment.objects.create(
+    def refund(self, amount, *sources, post=True, customer=None, **values):
+        """Возврат покупателю; sources — (исходная оплата, сумма). Без них проводится только старый возврат."""
+        payment = Payment(
             kind=Payment.KIND_OUT, counterparty=customer or self.client_a, amount=Decimal(amount),
             **{"settlement_purpose": Payment.PURPOSE_CUSTOMER_REFUND, "organization": self.org,
                "account": self.account, **values})
+        payment.plan_refund(list(sources))
+        payment.save()
         if post:
             payment.post()
-        return payment
+        return Payment.objects.get(pk=payment.pk)
+
+    def old_refund(self, amount, customer=None, **values):
+        """Возврат, проведённый прежней версией программы без исходной оплаты, — так его отмечает миграция."""
+        from unittest import mock
+
+        from django.apps import apps
+        from django.db import connection, models
+
+        from apps.finance.tests_refund_allocation import mark_old_refunds
+
+        payment = self.refund(amount, post=False, customer=customer, **values)
+        models.QuerySet.update(Payment.objects.filter(pk=payment.pk), status="posted")
+        mark_old_refunds(apps, mock.Mock(connection=connection))
+        return Payment.objects.get(pk=payment.pk)
 
     def linked_order(self, paid=None, **values):
         """Заказ со связанным счётом; paid — проведённый платёж по нему."""

@@ -29,6 +29,7 @@ ACCOUNTING_MODELS = (
     "sales.CustomerReturn", "sales.CustomerReturnLine",
     "purchases.Receipt", "purchases.ReceiptLine", "purchases.SupplierReturn", "purchases.SupplierReturnLine",
     "finance.Account", "finance.Payment", "finance.AccountCorrection", "finance.SettlementCorrection",
+    "finance.RefundAllocation", "finance.LegacyRefund",
     "partners.Counterparty", "core.DocumentNumber",
 )
 

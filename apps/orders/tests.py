@@ -5,13 +5,15 @@
 from datetime import timedelta
 from decimal import Decimal
 
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, models, transaction
 from django.db.models import ProtectedError
 from django.test import TestCase
 from django.utils import timezone
 
 from apps.core.models import Organization
-from apps.finance.models import Account, AccountCorrection, SettlementCorrection
+from apps.finance import refunds
+from apps.finance.models import Account, AccountCorrection, Payment, SettlementCorrection
+from apps.finance.refunds import RefundError
 from apps.partners.models import Counterparty
 from apps.sales.models import Invoice
 from apps.tasks import services as task_services
@@ -20,7 +22,7 @@ from apps.tasks.models import Notification, Task, TaskEvent, TaskIntegrityError
 from apps.tasks.services import TaskError, TaskForbidden, TaskNotFound, TaskStateError
 
 from . import access, payment, services
-from .models import Order, OrderEvent, OrderIntegrityError, OrderInvoice, OrderLine, OrderRefund, lines_total
+from .models import Order, OrderEvent, OrderIntegrityError, OrderInvoice, OrderLine, lines_total
 from .services import OrderConflict, OrderError, OrderForbidden, OrderPaymentError, OrderStateError
 from .testing import OrderWorld, money_state
 
@@ -221,7 +223,6 @@ class RightsTests(OrderTestCase):
             lambda user: services.transition(user, order.pk, "start"),
             lambda user: services.link_invoice(user, order.pk, order.invoice.pk),
             lambda user: services.unlink_invoice(user, order.pk, order.invoice.pk),
-            lambda user: services.link_refund(user, order.pk, self.payment.pk),
             lambda user: services.mark_condition(user, order.pk, True),
             lambda user: services.add_comment(user, order.pk, "x"),
         )
@@ -319,12 +320,6 @@ class EditTests(OrderTestCase):
         with self.assertRaises(OrderError):
             services.update_order(self.manager, order.pk, 2, self.data(customer=self.client_b))
         services.unlink_invoice(self.manager, order.pk, order.invoice.pk)
-        refund = self.refund(5, post=False)
-        services.link_refund(self.manager, order.pk, refund.pk)
-        order.refresh_from_db()
-        with self.assertRaises(OrderError):
-            services.update_order(self.manager, order.pk, order.version, self.data(customer=self.client_b))
-        services.unlink_refund(self.manager, order.pk, refund.pk)
         order.refresh_from_db()
         services.update_order(self.manager, order.pk, order.version, self.data(customer=self.client_b))
         started = self.linked_order(paid=10)
@@ -398,11 +393,11 @@ class ConditionTests(OrderTestCase):
 
 
 class PaymentTests(OrderTestCase):
-    """Что считается подтверждённой оплатой."""
+    """Оплата заказа: поступило − явно распределённые возвраты = осталось; старые возвраты пары блокируют."""
 
     def test_any_positive_posted_payment_is_enough(self):
         order = self.linked_order()
-        self.assertCannotStart(order, "нет подтверждённой оплаты")
+        self.assertCannotStart(order, "нет предоплаты")
         self.pay(order.invoice, "0.01")
         self.start(order)
         order.refresh_from_db()
@@ -412,7 +407,7 @@ class PaymentTests(OrderTestCase):
     def test_draft_is_not_payment(self):
         order = self.linked_order()
         draft = self.pay(order.invoice, 100, post=False)
-        self.assertCannotStart(order, "нет подтверждённой оплаты")
+        self.assertCannotStart(order, "нет предоплаты")
         draft.post()
         self.start(order)
 
@@ -424,8 +419,7 @@ class PaymentTests(OrderTestCase):
         AccountCorrection.objects.create(organization=self.org, account=self.account,
                                          actual_balance=Decimal("9999")).post()
         self.assertCannotStart(order)
-        # кэш «Оплачено» у счёта источником не является
-        Invoice.objects.filter(pk=order.invoice.pk).update(paid_amount=100)
+        Invoice.objects.filter(pk=order.invoice.pk).update(paid_amount=100)     # «Оплачено» — не источник
         self.assertCannotStart(order)
 
     def test_order_without_invoice_and_foreign_payment(self):
@@ -439,10 +433,10 @@ class PaymentTests(OrderTestCase):
     def test_unposted_and_deleted_payment(self):
         order = self.linked_order(paid=10)
         order.paid_by.unpost()
-        self.assertCannotStart(order, "нет подтверждённой оплаты")
+        self.assertCannotStart(order, "нет предоплаты")
         order.paid_by.post()
         order.paid_by.delete()
-        self.assertCannotStart(order, "нет подтверждённой оплаты")
+        self.assertCannotStart(order, "нет предоплаты")
 
     def test_payment_moved_to_another_invoice_of_the_client(self):
         order = self.linked_order(paid=10)
@@ -461,8 +455,8 @@ class PaymentTests(OrderTestCase):
         services.link_invoice(self.manager, order.pk, second.pk)
         self.pay(second, 7)
         paid = payment.for_order(order)
-        self.assertEqual((paid.received, paid.refunded, paid.doubtful, paid.confirmed),
-                         (Decimal("32.00"), Decimal("0.00"), Decimal("0.00"), Decimal("32.00")))
+        self.assertEqual((paid.received, paid.refunded, paid.left, paid.old_refunds, paid.problems),
+                         (Decimal("32.00"), 0, Decimal("32.00"), 0, ()))
 
     def test_one_payment_opens_only_one_order(self):
         order, other = self.linked_order(paid=10), self.new_order()
@@ -491,159 +485,136 @@ class PaymentTests(OrderTestCase):
         self.start(other)
         self.assertCannotStart(fresh)
 
-    # ----- возвраты
+    # ----- возвраты: только явные распределения
 
-    def test_linked_refund_reduces_confirmed(self):
-        order = self.linked_order(paid=100)
-        refund = self.refund(40)
-        services.link_refund(self.manager, order.pk, refund.pk)
-        paid = payment.for_order(order)
-        self.assertEqual((paid.received, paid.refunded, paid.doubtful, paid.confirmed, paid.ok), (100, 40, 0, 60, True))
-        services.link_refund(self.manager, order.pk, self.refund(60).pk)
-        self.assertCannotStart(order, "возвращена клиенту")
-
-    def test_draft_refund_is_not_counted(self):
-        order = self.linked_order(paid=100)
-        refund = self.refund(100, post=False)
-        services.link_refund(self.manager, order.pk, refund.pk)
-        self.assertTrue(payment.for_order(order).ok)
-        refund.post()
-        self.assertCannotStart(order, "возвращена клиенту")
-        refund.unpost()
-        self.start(order)
-
-    def test_unlinked_refund_puts_payment_in_doubt(self):
-        order = self.linked_order(paid=100)
-        self.refund(100)
-        message = self.assertCannotStart(order, "под вопросом")
-        self.assertNotIn("100", message)                        # без сумм
-        self.assertEqual(payment.for_order(order).doubtful, 100)
-        services.link_refund(self.manager, order.pk, services.refund_choices(order).get().pk)
-        self.assertCannotStart(order, "возвращена клиенту")
-
-    def test_unlinked_partial_refund_leaves_the_rest(self):
-        order = self.linked_order(paid=100)
-        self.refund(99)
-        self.assertEqual(payment.for_order(order).confirmed, 1)
-        self.start(order)
-
-    def test_other_money_of_the_client_does_not_remove_the_doubt(self):
-        """У постоянного клиента вернули предоплату: другие его оплаты начинать работы не разрешают."""
-        order = self.linked_order(paid=100)
-        self.pay(None, 100000, customer=self.client_a)
-        self.pay(self.new_invoice(), 5000)
-        cancelled = self.linked_order(paid=800)
-        services.transition(self.manager, cancelled.pk, "cancel", "Отказ")
-        refund = self.refund(100)
-        self.assertCannotStart(order, "под вопросом")
-        services.link_refund(self.manager, cancelled.pk, refund.pk)     # вернули деньги отменённого заказа
-        self.start(order)
-
-    def test_refund_marked_unrelated_clears_the_doubt_and_is_in_history(self):
-        order, other = self.linked_order(paid=100), self.linked_order(paid=100)
-        refund = self.refund(100)
-        services.link_refund(self.manager, order.pk, refund.pk, unrelated=True)
-        for each in (order, other):
-            self.assertEqual(payment.for_order(each).confirmed, 100)
-        event, = self.events(order, OrderEvent.REFUND_UNRELATED)
-        self.assertEqual(event.author, self.manager)
-        self.assertIn("100.00", event.new_value)
-        with self.assertRaises(OrderError):
-            services.link_refund(self.manager, other.pk, refund.pk)
-        services.unlink_refund(self.manager, order.pk, refund.pk)
-        self.assertCannotStart(order, "под вопросом")
-
-    def test_refund_before_the_first_payment_is_not_about_it(self):
-        today = timezone.localdate()
-        self.refund(100, date=today - timedelta(days=1))
-        order = self.linked_order(paid=100)
-        self.assertEqual(payment.for_order(order).doubtful, 0)
-        self.refund(30, date=today)                             # день оплаты — уже мог вернуть её
-        self.assertEqual(payment.for_order(order).doubtful, 30)
-        self.pay(order.invoice, 1, date=today - timedelta(days=5))
-        self.assertEqual(payment.for_order(order).doubtful, 101)    # первая оплата оказалась раньше возврата
-
-    def test_unallocated_outgoing_payment_is_also_in_doubt(self):
-        order = self.linked_order(paid=100)
-        outgoing = self.refund(100, settlement_purpose="unallocated")
-        self.assertCannotStart(order, "под вопросом")
-        services.link_refund(self.manager, order.pk, outgoing.pk)
-        self.assertCannotStart(order, "возвращена клиенту")
-
-    def test_refund_linked_to_another_order_clears_the_doubt(self):
-        first, second = self.linked_order(paid=50), self.linked_order(paid=50)
-        refund = self.refund(50)
-        self.assertCannotStart(first, "под вопросом")
-        self.assertCannotStart(second, "под вопросом")
-        services.link_refund(self.manager, first.pk, refund.pk)
+    def test_two_orders_of_one_client_refund_reduces_only_its_order(self):
+        first, second = self.linked_order(paid=100), self.linked_order(paid=100)
+        self.refund(40, (first.paid_by, 40))
+        both = payment.for_orders([first, second])
+        self.assertEqual((both[first.pk].received, both[first.pk].refunded, both[first.pk].left), (100, 40, 60))
+        self.assertEqual((both[second.pk].refunded, both[second.pk].left), (0, 100))
+        self.start(first)
         self.start(second)
-        self.assertCannotStart(first, "возвращена клиенту")
-        with self.assertRaises(OrderError):
-            services.link_refund(self.manager, second.pk, refund.pk)
+        self.refund(60, (first.paid_by, 60))
+        self.assertEqual(payment.for_order(first).left, 0)
+        self.assertEqual(payment.for_order(second).left, 100)
 
-    def test_money_of_other_client_organization_or_supplier_is_ignored(self):
-        order = self.linked_order(paid=10)
-        self.refund(1000, customer=self.client_b)
+    def test_fully_refunded_order_cannot_start(self):
+        order = self.linked_order(paid=100)
+        self.refund(100, (order.paid_by, 100))
+        self.assertCannotStart(order, "оплата по заказу возвращена клиенту")
+
+    def test_one_refund_of_payments_of_two_orders(self):
+        first, second = self.linked_order(paid=100), self.linked_order(paid=100)
+        self.refund(150, (first.paid_by, 100), (second.paid_by, 50))
+        both = payment.for_orders([first, second])
+        self.assertEqual((both[first.pk].left, both[second.pk].left), (0, 50))
+        self.assertCannotStart(first, "возвращена")
+        self.start(second)
+
+    def test_draft_refund_is_not_money(self):
+        order = self.linked_order(paid=100)
+        refund = self.refund(100, (order.paid_by, 100), post=False)
+        self.assertEqual(payment.for_order(order).left, 100)
+        refund.post()
+        self.assertCannotStart(order, "возвращена")
+        Payment.objects.get(pk=refund.pk).unpost()
+        self.start(order)
+
+    def test_refund_of_another_purchase_does_not_touch_the_order(self):
+        order = self.linked_order(paid=100)
+        plain = self.pay(None, 500)                            # продажа без заказа
+        self.refund(500, (plain, 500))
+        self.assertEqual(payment.for_order(order).left, 100)
+        self.start(order)
+
+    def test_old_refund_blocks_the_pair_until_it_is_allocated(self):
+        order, other = self.linked_order(paid=100), self.linked_order(paid=100, customer=self.client_b)
+        plain = self.pay(None, 500)
+        old = self.old_refund(80)
+        self.assertCannotStart(order, "старый возврат без указанной исходной оплаты")
+        found = payment.for_order(order)
+        self.assertEqual((found.received, found.refunded, found.left, found.old_refunds, found.reason),
+                         (100, 0, 100, 80, "old_refunds"))
+        self.start(other)                                       # другой клиент не блокируется
+        refunds.allocate(old.pk, [(plain.pk, 30)])
+        self.assertEqual(payment.for_order(order).old_refunds, 50)        # частично — неопределённость остаётся
+        self.assertCannotStart(order, "старый возврат")
+        refunds.allocate(old.pk, [(plain.pk, 30), (order.paid_by.pk, 50)])
+        found = payment.for_order(order)
+        self.assertEqual((found.old_refunds, found.refunded, found.left, found.ok), (0, 50, 50, True))
+        self.start(order)
+
+    def test_old_refund_allocated_to_the_whole_order_payment(self):
+        order = self.linked_order(paid=100)
+        old = self.old_refund(100)
+        refunds.allocate(old.pk, [(order.paid_by.pk, 100)])
+        self.assertCannotStart(order, "возвращена")
+
+    def test_old_refund_of_another_organization_does_not_block(self):
+        order = self.linked_order(paid=100)
         org2 = Organization.objects.create(name="Вторая")
         account2 = Account.objects.create(organization=org2, name="Касса 2")
-        self.refund(1000, organization=org2, account=account2)
-        Counterparty.objects.filter(pk=self.client_a.pk).update(partner_type=Counterparty.TYPE_BOTH)
-        self.client_a.refresh_from_db()
-        self.refund(1000, settlement_purpose="supplier_payment")
+        self.old_refund(100, organization=org2, account=account2)
         self.start(order)
 
-    def test_only_outgoing_payment_of_this_pair_can_be_linked(self):
-        order = self.linked_order(paid=10)
-        Counterparty.objects.filter(pk=self.client_a.pk).update(partner_type=Counterparty.TYPE_BOTH)
-        self.client_a.refresh_from_db()
-        for bad in (self.refund(1, customer=self.client_b), self.refund(1, settlement_purpose="supplier_payment"),
-                    order.paid_by):
-            for unrelated in (False, True):
-                with self.assertRaises(OrderError):
-                    services.link_refund(self.manager, order.pk, bad.pk, unrelated)
-        with self.assertRaises(OrderError):
-            services.link_refund(self.manager, order.pk, 10 ** 9)
-        self.assertFalse(OrderRefund.objects.exists())
+    def test_old_draft_refund_is_not_a_blocker(self):
+        order = self.linked_order(paid=100)
+        self.refund(100, post=False)
+        self.start(order)
 
-    def test_linked_refund_changed_to_another_client_is_not_counted_here(self):
-        order, other = self.linked_order(paid=100), self.linked_order(paid=100, customer=self.client_b)
-        refund = self.refund(100)
-        services.link_refund(self.manager, order.pk, refund.pk)
-        refund.refresh_from_db()
-        refund.counterparty = self.client_b
-        refund.save()
-        both = payment.for_orders([order, other])
-        self.assertEqual((both[order.pk].refunded, both[order.pk].ok), (0, True))
-        self.assertEqual((both[other.pk].doubtful, both[other.pk].ok), (100, False))
-        self.assertEqual(payment.for_order(order), both[order.pk])      # список и карточка считают одинаково
-        self.assertEqual(payment.for_order(other), both[other.pk])
+    def test_date_of_the_old_refund_does_not_matter(self):
+        order = self.linked_order(paid=100)
+        self.old_refund(10, date=timezone.localdate() - timedelta(days=400))
+        self.assertCannotStart(order, "старый возврат")
 
-    def test_unrelated_mark_does_not_follow_the_payment_to_another_client(self):
-        order, other = self.linked_order(paid=100), self.linked_order(paid=100, customer=self.client_b)
-        refund = self.refund(100)
-        services.link_refund(self.manager, order.pk, refund.pk, unrelated=True)
-        refund.refresh_from_db()
-        refund.counterparty = self.client_b
-        refund.save()
-        self.assertTrue(payment.for_order(order).ok)
-        self.assertFalse(payment.for_order(other).ok)
+    def test_unposted_old_refund_does_not_block_and_cannot_be_reposted_changed(self):
+        order = self.linked_order(paid=100)
+        old = self.old_refund(10)
+        Payment.objects.get(pk=old.pk).unpost()
+        self.start(order)
+        changed = Payment.objects.get(pk=old.pk)
+        changed.amount = Decimal("5")
+        changed.save()
+        with self.assertRaises(RefundError):                   # отметка закрыта: только с распределением
+            Payment.objects.get(pk=old.pk).post()
+
+    def test_posted_refund_without_rows_written_past_the_program_blocks(self):
+        order = self.linked_order(paid=100)
+        draft = self.refund(40, post=False)
+        models.QuerySet.update(Payment.objects.filter(pk=draft.pk), status="posted")       # прежний код
+        self.assertCannotStart(order, "старый возврат")
 
     def test_refund_after_start_warns_but_rolls_nothing_back(self):
         order = self.linked_order(paid=100)
         work, later = self.order_task(order), self.order_task(order, self.manager2, title="Обучение")
         self.task_do(self.keeper, work, "start")
         history = list(OrderEvent.objects.values()), list(TaskEvent.objects.values())
-        order.paid_by.unpost()
+        self.refund(100, (order.paid_by, 100))
         self.assertEqual((list(OrderEvent.objects.values()), list(TaskEvent.objects.values())), history)
         self.assertEqual((self.status(order), self.task_status(work)), (Order.IN_PROGRESS, Task.IN_PROGRESS))
         with self.assertRaises(TaskStateError):
             self.task_do(self.manager2, later, "start")
         self.task_do(self.keeper, work, "complete", "Доделал начатое")
-        order.paid_by.post()
-        self.task_do(self.manager2, later, "start")
+
+    def test_damaged_data_are_shown_not_hidden(self):
+        order = self.linked_order(paid=100)
+        self.refund(100, (order.paid_by, 100))
+        models.QuerySet.update(Payment.objects.filter(pk=order.paid_by.pk), amount=Decimal("60"))
+        found = payment.for_order(order)
+        self.assertEqual((found.left, found.reason, found.ok), (-40, "broken", False))
+        self.assertIn("возвращено больше, чем поступило", found.problem)
+        self.assertCannotStart(order, "данные оплаты повреждены")
+
+    def test_invoice_of_another_client_written_past_the_program(self):
+        order = self.linked_order(paid=100)
+        Invoice.objects.filter(pk=order.invoice.pk).update(customer=self.client_b)
+        found = payment.for_order(order)
+        self.assertEqual(found.reason, "broken")
+        self.assertIn("другие организация или клиент", found.problem)
 
     def test_financial_rules_do_not_depend_on_orders(self):
-        """Снятие с проведения и удаление платежа работающего заказа — по прежним правилам."""
+        """Снятие с проведения и удаление оплаты работающего заказа — по правилам финансов."""
         order = self.linked_order(paid=10)
         self.start(order)
         order.paid_by.unpost()
@@ -655,12 +626,12 @@ class PaymentTests(OrderTestCase):
         first = self.linked_order(paid=10)
         second = self.linked_order(paid=20, customer=self.client_b)
         third = self.new_order()
-        self.refund(5)
-        self.refund(3, customer=self.client_b)
+        self.refund(5, (first.paid_by, 5))
+        self.old_refund(3, customer=self.client_b)
         together = payment.for_orders([first, second, third])
         for order in (first, second, third):
             self.assertEqual(together[order.pk], payment.for_order(order))
-        with self.assertNumQueries(4):
+        with self.assertNumQueries(5):
             payment.for_orders([first, second, third])
         self.assertEqual(payment.for_orders([]), {})
 
@@ -709,16 +680,16 @@ class InvoiceLinkTests(OrderTestCase):
                 call()
 
     def test_protected_from_deletion(self):
-        order = self.linked_order(lines=[(self.product, Decimal("1"), None)])
-        refund = self.refund(5, post=False)
-        services.link_refund(self.manager, order.pk, refund.pk)
+        order = self.linked_order(paid=10, lines=[(self.product, Decimal("1"), None)])
+        refund = self.refund(5, (order.paid_by, 5))
         with self.assertRaises(ProtectedError):
             order.invoice.delete()
-        for obj in (self.client_a, refund, self.product, self.manager):
+        for obj in (self.client_a, order.paid_by, self.product, self.manager):
             with self.assertRaises(ProtectedError):
                 type(obj).objects.get(pk=obj.pk).delete()
+        Payment.objects.get(pk=refund.pk).delete()              # сам возврат удаляется, как прежде
         order.refresh_from_db()
-        self.assertEqual(order.invoice_links.count() + order.refund_links.count(), 2)
+        self.assertEqual(order.invoice_links.count(), 1)
 
 
 class StateTests(OrderTestCase):
@@ -963,25 +934,90 @@ class OrderTaskTests(OrderTestCase):
         self.assertEqual(seen, {
             "admin1": (True, True, True), "boss1": (True, True, True),
             "manager1": (True, True, True),                     # постановщик
-            "manager2": (True, True, True),                     # ответственный за заказ
+            "manager2": (True, False, True),                    # ответственный: видит, но содержание не меняет
             "keeper1": (True, False, True),                     # исполнитель
             "accountant1": (False, False, False), "nobody1": (False, False, False),
         })
+        responsible = Viewer(self.manager2)
+        self.assertEqual((responsible.can_reassign(task), responsible.can_review(task)), (True, True))
+        executor = Viewer(self.keeper)
+        self.assertEqual((executor.can_reassign(task), executor.can_review(task)), (False, False))
 
-    def test_creator_and_responsible_moved_to_another_role_lose_order_tasks(self):
-        """Роль сменили на кладовщика: задачи без заказа остаются, задачи заказа закрыты."""
+    def test_responsible_rights_one_by_one(self):
+        """Ответственный: просмотр, комментарий, смена исполнителя, проверка чужого результата.
+        Не может: менять содержание, проверку, чек-лист, отменять и возобновлять."""
+        order = self.linked_order(paid=10, actor=self.admin, responsible=self.manager2)
+        task = self.order_task(order, self.keeper, actor=self.manager, requires_review=True, checklist=["Пункт"])
+        task_services.add_comment(self.manager2, task.pk, "Уточнение")
+        changes = task_services.TaskChanges(title="Иначе", description="", due_at=None, priority="normal",
+                                            requires_review=True)
+        for call in (lambda: task_services.update_task(self.manager2, task.pk, task.version, changes),
+                     lambda: self.task_do(self.manager2, task, "cancel", "x")):
+            with self.assertRaises(TaskForbidden):
+                call()
+        task_services.reassign(self.manager2, task.pk, task.version, self.manager, "Отпуск")
+        event = TaskEvent.objects.get(task=task, action=TaskEvent.REASSIGNED)
+        self.assertEqual((event.author, event.text, event.old_user, event.new_user),
+                         (self.manager2, "Отпуск", self.keeper, self.manager))
+        task.refresh_from_db()
+        self.assertFalse(task.requires_review)                  # исполнитель стал постановщиком — правило CRM-1
+        task_services.reassign(self.manager2, task.pk, task.version, self.keeper, "Вернулся")
+        task.refresh_from_db()
+        changes.requires_review = True
+        task_services.update_task(self.manager, task.pk, task.version, task_services.TaskChanges(
+            title=task.title, description="", due_at=None, priority="normal", requires_review=True))
+        self.task_do(self.keeper, task, "start")
+        task_services.set_item_done(self.keeper, task.pk, task.checklist.get().pk, True)
+        self.task_do(self.keeper, task, "submit", "Готово")
+        self.task_do(self.manager2, task, "return", "Доделать")
+        self.task_do(self.keeper, task, "submit", "Доделал")
+        self.task_do(self.manager2, task, "accept")
+        with self.assertRaises(TaskForbidden):
+            self.task_do(self.manager2, task, "reopen", "x")
+        self.assertEqual(self.task_status(task), Task.DONE)
+
+    def test_one_person_is_creator_responsible_and_assignee(self):
+        """Своя задача в своём заказе: проверки нет (правило CRM-1), принимать нечего."""
+        order = self.linked_order(paid=10, responsible=self.manager)
+        task = self.order_task(order, self.manager, actor=self.manager, requires_review=True)
+        self.assertFalse(task.requires_review)
+        self.task_do(self.manager, task, "start")
+        self.task_do(self.manager, task, "complete", "Сделал")
+        self.assertEqual(self.task_status(task), Task.DONE)
+
+    def test_responsible_and_assignee_cannot_accept_through_any_route(self):
+        order = self.linked_order(paid=10, actor=self.admin, responsible=self.manager2)
+        task = self.order_task(order, self.manager2, actor=self.manager, requires_review=True)
+        self.task_do(self.manager2, task, "start")
+        self.task_do(self.manager2, task, "submit", "Готово")
+        self.assertNotIn("accept", task_services.allowed_transitions(Viewer(self.manager2), Task.objects.get(pk=task.pk)))
+        for name in ("accept", "return"):
+            with self.assertRaises(TaskForbidden):
+                self.task_do(self.manager2, task, name, "x")
+        self.assertEqual(self.task_status(task), Task.REVIEW)
+
+    def test_admin_executor_exception_of_crm1_is_kept(self):
+        """Администратор-исполнитель принимает свой результат — так было в CRM-1, не расширено."""
+        order = self.linked_order(paid=10, responsible=self.manager2)
+        task = self.order_task(order, self.admin, actor=self.manager, requires_review=True)
+        self.task_do(self.admin, task, "start")
+        self.task_do(self.admin, task, "submit", "Готово")
+        self.task_do(self.admin, task, "accept")
+        self.assertEqual(self.task_status(task), Task.DONE)
+
+    def test_creator_keeps_the_task_after_role_change_responsible_does_not(self):
+        """Постановщик остаётся постановщиком, как в CRM-1; права ответственного — пока открыты заказы."""
         order = self.new_order(self.admin, responsible=self.manager2)
         task = self.order_task(order, self.keeper, actor=self.manager)
         for user in (self.manager, self.manager2):
             user.groups.set([self.groups["Кладовщик"]])
-            viewer = Viewer(type(user).objects.get(pk=user.pk))
-            plain = self.new_task(viewer.user, viewer.user, "Своя")
-            visible = set(Task.objects.filter(viewer.visible_q()).values_list("pk", flat=True))
-            self.assertEqual(visible, {plain.pk}, user.username)
-            self.assertFalse(viewer.can_view(task) or viewer.can_manage(task), user.username)
-            for name in ("cancel", "accept"):
-                with self.assertRaises(TaskNotFound):
-                    self.task_do(viewer.user, task, name, "x")
+        creator = Viewer(type(self.manager).objects.get(pk=self.manager.pk))
+        self.assertTrue(creator.can_view(task) and creator.can_manage(task))
+        self.assertTrue(Task.objects.filter(creator.visible_q(), pk=task.pk).exists())
+        former = Viewer(type(self.manager2).objects.get(pk=self.manager2.pk))
+        self.assertFalse(former.can_view(task) or former.can_reassign(task) or former.can_review(task))
+        with self.assertRaises(TaskNotFound):
+            self.task_do(former.user, task, "cancel", "x")
 
     def test_responsible_accepts_result_after_handover_of_the_order(self):
         order = self.linked_order(paid=10)
@@ -989,9 +1025,8 @@ class OrderTaskTests(OrderTestCase):
         self.task_do(self.keeper, work, "start")
         self.task_do(self.keeper, work, "submit", "Готово")
         services.set_responsible(self.admin, order.pk, self.manager2, "Увольнение")
-        self.manager.groups.clear()
-        creator = type(self.manager).objects.get(pk=self.manager.pk)
-        self.assertFalse(Viewer(creator).can_view(Task.objects.get(pk=work.pk)))
+        self.manager.is_active = False                  # постановщик уволен — работу принимает ответственный
+        self.manager.save()
         self.task_do(self.manager2, work, "accept")
         self.assertEqual(self.task_status(work), Task.DONE)
 
@@ -1005,7 +1040,7 @@ class OrderTaskTests(OrderTestCase):
 
     def test_refusal_tells_executor_nothing_about_money(self):
         order = self.linked_order(paid=70)
-        self.refund(70)
+        self.old_refund(70)
         work = self.order_task(order)
         with self.assertRaises(TaskStateError) as caught:
             self.task_do(self.keeper, work, "start")
@@ -1015,7 +1050,7 @@ class OrderTaskTests(OrderTestCase):
         mine = self.order_task(order, self.manager2)
         with self.assertRaises(TaskStateError) as caught:       # исполнителю с доступом к заказам — причина
             self.task_do(self.manager2, mine, "start")
-        self.assertIn("исходящие платежи", str(caught.exception))
+        self.assertIn("старый возврат", str(caught.exception))
 
     def test_created_task_tells_lead(self):
         order = self.new_order(self.admin, responsible=self.manager2)

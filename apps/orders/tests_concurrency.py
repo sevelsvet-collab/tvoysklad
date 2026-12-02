@@ -15,7 +15,10 @@ from django.urls import reverse
 
 from apps.core.concurrency_testing import ConcurrencyMixin
 from apps.core.models import Organization
+from apps.finance import refunds
+from apps.finance import refunds as finance_refunds
 from apps.finance import services as finance
+from apps.finance.services import PaymentError
 from apps.finance.models import Account, Payment
 from apps.sales.models import Invoice
 from apps.tasks import services as task_services
@@ -23,7 +26,7 @@ from apps.tasks.models import Task, TaskEvent
 from apps.tasks.services import TaskError, TaskForbidden, TaskNotFound, TaskStateError
 
 from . import payment, services
-from .models import Order, OrderEvent, OrderInvoice, OrderRefund
+from .models import Order, OrderEvent, OrderInvoice
 from .services import OrderConflict, OrderError, OrderForbidden, OrderPaymentError, OrderStateError
 from .testing import OrderWorld
 
@@ -103,7 +106,7 @@ class StartAgainstMoneyTests(ConcurrentBase):
 
     def test_refund_first_start_waits_and_is_refused(self):
         order = self.linked_order(paid=10)
-        refund = self.refund(10, post=False)
+        refund = self.refund(10, (order.paid_by, 10), post=False)
         results = self.run_overlapping(lambda: Payment.objects.get(pk=refund.pk).post(), self.start(order),
                                        pause_on=MONEY_LOCKED)
         self.assertIsNone(results[0])
@@ -111,9 +114,9 @@ class StartAgainstMoneyTests(ConcurrentBase):
         self.assertEqual(self.started(order), 0)
 
     def test_start_first_refund_waits(self):
-        """Возврат со счётом не связан — его задерживает касса."""
+        """Возврат держит исходную оплату — её держит и начало работ."""
         order = self.linked_order(paid=10)
-        refund = self.refund(10, post=False)
+        refund = self.refund(10, (order.paid_by, 10), post=False)
         results = self.run_overlapping(self.start(order), lambda: Payment.objects.get(pk=refund.pk).post(),
                                        pause_on=READ_PAYMENT)
         self.assertEqual(results, [None, None])
@@ -156,6 +159,7 @@ class StartAgainstMoneyTests(ConcurrentBase):
             order = self.linked_order(paid=10)
             first, second = self.order_task(order), self.order_task(order, self.manager2)
             refund = self.refund(1, post=False)
+            old = self.old_refund(1) if round_number % 2 else None
 
             def repost():
                 row = Payment.objects.get(pk=order.paid_by.pk)
@@ -165,11 +169,14 @@ class StartAgainstMoneyTests(ConcurrentBase):
             results = self.run_together(
                 self.take(first), self.take(second, self.manager2), self.start(order), repost,
                 lambda: Payment.objects.get(pk=refund.pk).post(),
-                lambda: services.link_refund(self.admin, order.pk, refund.pk),
+                lambda: refunds.allocate(refund.pk, [(order.paid_by.pk, 1)]) and None,
+                lambda: old and refunds.allocate(old.pk, [(order.paid_by.pk, 1)]) and None,
                 lambda: services.add_comment(self.manager, order.pk, "Параллельно"),
             )
             for result in results:
-                self.assertTrue(result is None or isinstance(result, (TaskStateError, OrderPaymentError)), repr(result))
+                self.assertTrue(result is None or isinstance(result, (TaskStateError, OrderPaymentError, PaymentError)),
+                                repr(result))
+            self.assertEqual(finance_refunds.problems(), [])
             taken = Task.objects.filter(order=order, status=Task.IN_PROGRESS).count()
             self.assertEqual(self.status(order) == Order.IN_PROGRESS, self.started(order) == 1)
             if taken:
@@ -246,6 +253,47 @@ class StartTests(ConcurrentBase):
         self.assertEqual(self.status(order), Order.NEW)
 
 
+class ReviewTests(ConcurrentBase):
+    """Постановщик и ответственный за заказ проверяют и передают одну задачу одновременно."""
+
+    def setUp(self):
+        super().setUp()
+        self.order = self.linked_order(paid=10, actor=self.admin, responsible=self.manager2)
+        self.task = self.order_task(self.order, self.keeper, actor=self.manager, requires_review=True)
+
+    def submitted(self):
+        task_services.transition(self.keeper, self.task.pk, "start")
+        task_services.transition(self.keeper, self.task.pk, "submit", "Готово")
+
+    def test_two_reviewers_accept_at_once(self):
+        self.submitted()
+        results = self.run_overlapping(lambda: task_services.transition(self.manager, self.task.pk, "accept"),
+                                       lambda: task_services.transition(self.manager2, self.task.pk, "accept"),
+                                       pause_on=(task_services, "_touch"))
+        self.assertEqual(results, [None, None])
+        self.assertEqual(TaskEvent.objects.filter(task=self.task, action=TaskEvent.ACCEPTED).count(), 1)
+
+    def test_accept_against_return(self):
+        self.submitted()
+        results = self.run_overlapping(lambda: task_services.transition(self.manager2, self.task.pk, "return", "Ещё"),
+                                       lambda: task_services.transition(self.manager, self.task.pk, "accept"),
+                                       pause_on=(task_services, "_touch"))
+        self.assertIsNone(results[0])
+        self.assertIsInstance(results[1], TaskStateError)
+        self.assertEqual(Task.objects.get(pk=self.task.pk).status, Task.IN_PROGRESS)
+
+    def test_two_handovers_from_one_page(self):
+        version = Task.objects.get(pk=self.task.pk).version
+        results = self.run_overlapping(
+            lambda: task_services.reassign(self.manager, self.task.pk, version, self.manager2, "Сам"),
+            lambda: task_services.reassign(self.manager2, self.task.pk, version, self.admin, "Админу"),
+            pause_on=(task_services, "_touch"))
+        self.assertIsNone(results[0])
+        self.assertIsInstance(results[1], task_services.TaskConflict)
+        self.assertEqual(Task.objects.get(pk=self.task.pk).assignee, self.manager2)
+        self.assertEqual(TaskEvent.objects.filter(task=self.task, action=TaskEvent.REASSIGNED).count(), 1)
+
+
 class CompletionTests(ConcurrentBase):
     def setUp(self):
         super().setUp()
@@ -295,13 +343,35 @@ class LinkTests(ConcurrentBase):
         self.assertIsInstance(results[1], OrderError)
         self.assertEqual(OrderInvoice.objects.get(invoice=invoice).order, first)
 
-    def test_one_refund_two_orders(self):
-        first, second, refund = self.new_order(), self.new_order(), self.refund(5, post=False)
-        results = self.run_overlapping(lambda: services.link_refund(self.admin, first.pk, refund.pk),
-                                       lambda: services.link_refund(self.admin, second.pk, refund.pk), pause_on=TOUCH)
-        self.assertIsNone(results[0])
-        self.assertIsInstance(results[1], OrderError)
-        self.assertEqual(OrderRefund.objects.get(payment=refund).order, first)
+    def test_old_refund_allocated_first_then_start(self):
+        """Разбор старого возврата одновременно с началом: начало ждёт и видит итог разбора."""
+        order = self.linked_order(paid=100)
+        old = self.old_refund(30)
+        results = self.run_overlapping(lambda: refunds.allocate(old.pk, [(order.paid_by.pk, 30)]) and None,
+                                       self.start(order), pause_on=MONEY_LOCKED)
+        self.assertEqual(results, [None, None])
+        self.assertEqual((self.status(order), payment.for_order(order).left), (Order.IN_PROGRESS, 70))
+
+    def test_start_first_then_old_refund_allocation(self):
+        order = self.linked_order(paid=100)
+        old = self.old_refund(30)
+        results = self.run_overlapping(self.start(order),
+                                       lambda: refunds.allocate(old.pk, [(order.paid_by.pk, 30)]) and None,
+                                       pause_on=READ_PAYMENT)
+        self.assertIsInstance(results[0], OrderPaymentError)        # прочитал неразобранный возврат
+        self.assertIsNone(results[1])
+        self.assertEqual(self.status(order), Order.NEW)
+        self.start(order)()
+
+    def test_refund_of_the_second_order_does_not_wait_for_the_first(self):
+        """Возвраты по оплате другого заказа того же клиента: начало первого ждёт только свои оплаты и кассы."""
+        first, second = self.linked_order(paid=100), self.linked_order(paid=100)
+        refund = self.refund(100, (second.paid_by, 100), post=False)
+        results = self.run_overlapping(self.start(first), lambda: Payment.objects.get(pk=refund.pk).post(),
+                                       pause_on=READ_PAYMENT)
+        self.assertEqual(results, [None, None])
+        both = payment.for_orders([first, second])
+        self.assertEqual((both[first.pk].left, both[second.pk].left), (100, 0))
 
     def change_client(self, invoice):
         def change():
@@ -362,14 +432,6 @@ class LinkTests(ConcurrentBase):
                 self.assertIn("не удал", " ".join(str(m) for m in get_messages(responses[0].wsgi_request)).lower())
                 self.assertEqual(OrderInvoice.objects.get(invoice=invoice).order, order)
                 self.assertTrue(invoice.lines.exists())
-
-    def test_refund_delete_waits_for_link_and_is_refused(self):
-        order, refund = self.new_order(), self.refund(5, post=False)
-        results = self.run_overlapping(lambda: services.link_refund(self.admin, order.pk, refund.pk),
-                                       lambda: Payment.objects.get(pk=refund.pk).delete(), pause_on=TOUCH)
-        self.assertIsNone(results[0])
-        self.assertIsInstance(results[1], (ProtectedError, IntegrityError))
-        self.assertTrue(OrderRefund.objects.filter(payment=refund).exists())
 
     def test_unlink_waits_for_start_and_is_refused(self):
         order = self.linked_order(paid=10)
