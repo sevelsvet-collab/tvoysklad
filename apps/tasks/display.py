@@ -19,6 +19,7 @@ TEXT_LABELS = {
     TaskEvent.CHECK_DONE: "Пункт",
     TaskEvent.CHECK_UNDONE: "Пункт",
     TaskEvent.REVIEW: "Пояснение",
+    TaskEvent.CREATED: "Заказ",
 }
 
 STATUS_EVENTS = {TaskEvent.STARTED, TaskEvent.WAITING, TaskEvent.UNWAITED, TaskEvent.SUBMITTED,
@@ -69,7 +70,24 @@ NOTICE_TEXT = {
 }
 
 
+ORDER_NOTICE = {
+    "created": "Вы — ответственный за новый заказ",
+    "responsible": "Сменён ответственный за заказ",
+    "started": "По заказу начата работа",
+    "cancelled": "Заказ отменён",
+    "reopened": "Заказ возобновлён",
+    "completed": "Заказ завершён",
+    "condition": "Вам поручено дополнительное условие заказа",
+    "condition_done": "Дополнительное условие заказа выполнено",
+    "condition_undone": "Снята отметка выполнения условия заказа",
+    "commented": "Новый комментарий к заказу",
+}
+
+
 def notice_text(notification):
+    if notification.order_event_id:
+        event = notification.order_event
+        return ORDER_NOTICE.get(event.action, event.get_action_display())
     event = notification.event
     if event.action == TaskEvent.REASSIGNED:
         if event.new_user_id == notification.recipient_id:
@@ -81,6 +99,9 @@ def notice_text(notification):
 
 
 def notice_change(notification):
+    if notification.order_event_id:
+        event = notification.order_event
+        return f"{event.old_value} → {event.new_value}" if event.action == "responsible" else ""
     event = notification.event
     if event.action == TaskEvent.DUE:
         return f"{event.old_value} → {event.new_value}"

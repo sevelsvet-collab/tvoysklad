@@ -20,7 +20,7 @@ class TaskIntegrityError(Exception):
     """Запись мимо правил задач (удаление, смена постановщика или связи, правка журнала)."""
 
 
-IMMUTABLE_FIELDS = ("creator", *LINK_CODES, "link_type")
+IMMUTABLE_FIELDS = ("creator", *LINK_CODES, "link_type", "order", "is_work")
 
 
 def _one_link_condition():
@@ -39,7 +39,7 @@ class TaskQuerySet(models.QuerySet):
     def update(self, **kwargs):
         fixed = [name for name in IMMUTABLE_FIELDS if name in kwargs or f"{name}_id" in kwargs]
         if fixed:
-            raise TaskIntegrityError(f"Постановщика и связь задачи менять нельзя ({', '.join(fixed)})")
+            raise TaskIntegrityError(f"Постановщика, связь и заказ задачи менять нельзя ({', '.join(fixed)})")
         return super().update(**kwargs)
 
     def delete(self):
@@ -99,6 +99,13 @@ class Task(models.Model):
     payment = models.ForeignKey("finance.Payment", on_delete=models.PROTECT, null=True, blank=True,
                                 related_name="tasks", verbose_name="Платёж")
 
+    # Заказ покупателя (apps/orders) — не связанный документ: доступ к задаче он не открывает и не
+    # закрывает. is_work — «выполнение работ»: начать можно только при подтверждённой оплате заказа.
+    # db_default: прежняя версия программы при откате кода создаёт обычные задачи.
+    order = models.ForeignKey("orders.Order", on_delete=models.PROTECT, null=True, blank=True,
+                              related_name="tasks", verbose_name="Заказ покупателя")
+    is_work = models.BooleanField("Выполнение работ", default=False, db_default=False)
+
     created_at = models.DateTimeField("Создана", default=timezone.now)
     updated_at = models.DateTimeField("Изменена", default=timezone.now)
     submitted_at = models.DateTimeField("Результат сдан", null=True, blank=True)
@@ -120,6 +127,9 @@ class Task(models.Model):
         constraints = [
             models.CheckConstraint(condition=_one_link_condition(), name="tasks_task_one_link"),
             models.CheckConstraint(condition=Q(status__in=STATUS_CODES), name="tasks_task_status_known"),
+            models.CheckConstraint(condition=Q(order__isnull=True) | Q(link_type=""), name="tasks_task_order_no_link"),
+            models.CheckConstraint(condition=Q(is_work=False) | Q(order__isnull=False),
+                                   name="tasks_task_work_has_order"),
         ]
 
     def __str__(self):
@@ -157,11 +167,11 @@ class Task(models.Model):
     def save(self, *args, **kwargs):
         if self.pk and not self._state.adding:
             stored = type(self)._base_manager.filter(pk=self.pk).values(
-                "creator_id", "link_type", *[f"{code}_id" for code in LINK_CODES]).first()
+                "creator_id", "link_type", "order_id", "is_work", *[f"{code}_id" for code in LINK_CODES]).first()
             if stored:
                 changed = [name for name, value in stored.items() if getattr(self, name) != value]
                 if changed:
-                    raise TaskIntegrityError("Постановщика и связь задачи менять нельзя")
+                    raise TaskIntegrityError("Постановщика, связь и заказ задачи менять нельзя")
         super().save(*args, **kwargs)
 
     def delete(self, *args, **kwargs):
@@ -303,15 +313,17 @@ class TaskEvent(AppendOnly):
 
 
 class Notification(models.Model):
-    """Внутреннее уведомление: ссылка на задачу и событие журнала.
+    """Внутреннее уведомление: ссылка на задачу и событие её журнала — или на событие заказа.
 
-    Текст задачи здесь не хранится: подробности показываются по текущему
-    праву на задачу, после его потери уведомление не раскрывает заголовок."""
+    Текст задачи или заказа здесь не хранится: подробности показываются по текущему
+    праву, после его потери уведомление не раскрывает заголовок."""
 
     recipient = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
                                   related_name="task_notifications")
-    task = models.ForeignKey(Task, on_delete=models.PROTECT, related_name="+")
-    event = models.ForeignKey(TaskEvent, on_delete=models.PROTECT, related_name="notifications")
+    task = models.ForeignKey(Task, on_delete=models.PROTECT, related_name="+", null=True, blank=True)
+    event = models.ForeignKey(TaskEvent, on_delete=models.PROTECT, related_name="notifications", null=True, blank=True)
+    order_event = models.ForeignKey("orders.OrderEvent", on_delete=models.PROTECT, related_name="notifications",
+                                    null=True, blank=True)
     created_at = models.DateTimeField(default=timezone.now)
     read_at = models.DateTimeField(null=True, blank=True)
 
@@ -319,7 +331,15 @@ class Notification(models.Model):
         verbose_name = "Уведомление"
         verbose_name_plural = "Уведомления"
         ordering = ["-pk"]
-        constraints = [models.UniqueConstraint(fields=["recipient", "event"], name="tasks_one_notice_per_event")]
+        constraints = [
+            models.UniqueConstraint(fields=["recipient", "event"], name="tasks_one_notice_per_event"),
+            models.UniqueConstraint(fields=["recipient", "order_event"], name="tasks_one_notice_per_order_event"),
+            models.CheckConstraint(
+                condition=(Q(task__isnull=False) & Q(event__isnull=False) & Q(order_event__isnull=True))
+                | (Q(task__isnull=True) & Q(event__isnull=True) & Q(order_event__isnull=False)),
+                name="tasks_notice_one_subject",
+            ),
+        ]
         indexes = [models.Index(fields=["recipient", "read_at"], name="tasks_notice_unread")]
 
 

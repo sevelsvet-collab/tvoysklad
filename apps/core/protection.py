@@ -17,13 +17,17 @@ def protected_details(exc):
     objects = list(getattr(exc, "protected_objects", ()) or ())
     tasks = sum(1 for obj in objects if obj._meta.label == "tasks.Task")
     refunds = {obj.refund_id: str(obj.refund) for obj in objects if obj._meta.label == "finance.RefundAllocation"}
+    orders = sum(1 for obj in objects if obj._meta.app_label == "orders")
     reasons = []
     if tasks:
         reasons.append(f"есть связанные задачи ({tasks})")
     if refunds:
         names = ", ".join(sorted(refunds.values())[:3])
         reasons.append(f"по оплате оформлен возврат покупателю ({names}): сначала уберите её из его распределения")
-    if any(obj._meta.label not in ("tasks.Task", "finance.RefundAllocation") for obj in objects) or not objects:
+    if orders:
+        reasons.append("есть связь с заказом покупателя")
+    known = ("tasks.Task", "finance.RefundAllocation")
+    if any(obj._meta.label not in known and obj._meta.app_label != "orders" for obj in objects) or not objects:
         reasons.append("есть ссылки из других документов")
     text = f"{', '.join(reasons)}."
     if tasks:

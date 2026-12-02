@@ -8,6 +8,11 @@
 комментарии, журнал, списки, поиск, счётчики и уведомления. Это касается и
 постановщика, и исполнителя; администратор видит такие задачи как проблемные.
 
+Задача заказа покупателя (task.order) связанного документа не имеет и права на
+заказ не даёт: исполнитель видит её и без доступа к заказам. Постановщику и
+ответственному за заказ она видна, пока у них есть право на заказы; ответственный
+управляет ею как постановщик — после смены ответственного работу есть кому принять.
+
 Разграничения по организациям в программе нет, и задачи его не добавляют:
 права на документы зависят только от ролей.
 
@@ -23,6 +28,7 @@ from apps.core import roles
 from .links import BY_CODE, LINK_TYPES
 
 DELEGATE_ROLES = (roles.ROLE_ADMIN, roles.ROLE_MANAGER)    # ставят задачи другим сотрудникам
+ORDER_ROLES = (roles.ROLE_ADMIN, roles.ROLE_MANAGER)       # видят заказы покупателей (apps/orders)
 
 
 class Viewer:
@@ -55,6 +61,10 @@ class Viewer:
     def can_delegate(self):
         return self.active and self.has_role(*DELEGATE_ROLES)
 
+    @property
+    def order_allowed(self):
+        return self.active and self.has_role(*ORDER_ROLES)
+
     # ----- связанный объект
 
     def link_allowed(self, code):
@@ -73,11 +83,22 @@ class Viewer:
     def can_view(self, task):
         if not self.is_staff_member or not self.link_allowed(task.link_type):
             return False
-        return self.is_admin or self.pk in (task.creator_id, task.assignee_id)
+        if self.is_admin or task.assignee_id == self.pk:
+            return True
+        if task.order_id:
+            return self._leads_order_task(task)
+        return task.creator_id == self.pk
+
+    def _leads_order_task(self, task):
+        return self.order_allowed and self.pk in (task.creator_id, task.order.responsible_id)
 
     def can_manage(self, task):
         """Содержание, срок, исполнитель, чек-лист, приёмка, возврат, отмена, возобновление."""
-        return self.can_view(task) and (self.is_admin or task.creator_id == self.pk)
+        if not self.can_view(task):
+            return False
+        if self.is_admin:
+            return True
+        return self._leads_order_task(task) if task.order_id else task.creator_id == self.pk
 
     def is_executor(self, task):
         return self.can_view(task) and task.assignee_id == self.pk
@@ -94,7 +115,12 @@ class Viewer:
         condition = self.link_q(prefix)
         if self.is_admin:
             return condition
-        return condition & (Q(**{f"{prefix}creator_id": self.pk}) | Q(**{f"{prefix}assignee_id": self.pk}))
+        mine = (Q(**{f"{prefix}assignee_id": self.pk})
+                | Q(**{f"{prefix}order__isnull": True, f"{prefix}creator_id": self.pk}))
+        if self.order_allowed:
+            mine |= (Q(**{f"{prefix}order__isnull": False})
+                     & (Q(**{f"{prefix}creator_id": self.pk}) | Q(**{f"{prefix}order__responsible_id": self.pk})))
+        return condition & mine
 
 
 def viewer_for(request):

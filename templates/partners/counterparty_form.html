@@ -2,6 +2,7 @@
 {% load humanize %}
 {% load l10n %}
 {% load tasks %}
+{% load orders %}
 {% block title %}Контрагент — Склад{% endblock %}
 {% block page_title %}{% if object %}{{ object.name }}{% else %}Новый контрагент{% endif %}{% endblock %}
 {% block content %}
@@ -91,9 +92,14 @@
         {% endif %}
         {% include "finance/_settlement_pairs.html" with pairs=settlement_pairs show_counterparty=False %}
       </div>
+      {% customer_orders object as client_orders %}{% if client_orders.active %}
+      <div class="mb-2 small" id="client-orders"><span class="text-muted">Заказы в работе:</span>
+        {% for order in client_orders.active %}<a href="{% url 'order_detail' order.pk %}" class="me-2">№ {{ order.number }} — {{ order.title }}</a>{% endfor %}</div>
+      {% endif %}
       <div class="mb-3 d-flex gap-2 flex-wrap align-items-center">
         <span class="text-muted small me-1">Создать:</span>
         {% if object.partner_type == 'customer' or object.partner_type == 'both' %}
+          {% if client_orders.enabled %}<a href="{{ client_orders.create_url }}" class="btn btn-sm btn-outline-primary"><i class="bi bi-clipboard-check me-1"></i>Заказ</a>{% endif %}
           <a href="{% url 'invoice_create' %}?partner={{ object.pk|unlocalize }}" class="btn btn-sm btn-outline-primary"><i class="bi bi-file-earmark-text me-1"></i>Счёт</a>
           <a href="{% url 'shipment_create' %}?partner={{ object.pk|unlocalize }}" class="btn btn-sm btn-outline-primary"><i class="bi bi-truck me-1"></i>Отгрузку</a>
           <a href="{% url 'customer_return_create' %}?partner={{ object.pk|unlocalize }}" class="btn btn-sm btn-outline-secondary"><i class="bi bi-arrow-return-left me-1"></i>Возврат покупателя</a>

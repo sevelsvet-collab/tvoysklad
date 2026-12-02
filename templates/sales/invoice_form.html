@@ -2,6 +2,7 @@
 {% load static %}
 {% load humanize %}
 {% load tasks %}
+{% load orders %}
 {% block title %}Счёт покупателю — Склад{% endblock %}
 {% block page_title %}{% include "documents/_doc_heading.html" with title="Счёт покупателю" %}{% endblock %}
 {% block content %}
@@ -41,6 +42,9 @@
   </div>
   {% if form.non_field_errors %}<div class="alert alert-danger">{{ form.non_field_errors }}</div>{% endif %}
   {% if formset.total_error_count %}<div class="alert alert-danger py-2" id="lines-error">Счёт не сохранён: исправьте строки — причина указана под каждой из них.</div>{% endif %}
+  {% invoice_order object as linked_order %}{% if linked_order %}
+  <div class="small mb-2" id="invoice-order"><i class="bi bi-clipboard-check me-1 text-muted"></i>Заказ: <a href="{% url 'order_detail' linked_order.pk %}">{{ linked_order }} — {{ linked_order.title }}</a></div>
+  {% endif %}
   {% if copy_source %}
   <div class="alert alert-info py-2" id="copy-note">
     Копия: {{ copy_source }}. Взяты сохранённые данные. Новый счёт появится после «Сохранить» — черновиком, со своим номером; исходный не изменится.

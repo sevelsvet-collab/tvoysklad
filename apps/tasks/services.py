@@ -14,6 +14,10 @@
 нажатие («Принять» дважды) не создаёт второго события и уведомления.
 
 Склад, деньги, взаиморасчёты и проведение документов здесь не затрагиваются.
+
+Задача выполнения работ по заказу покупателя (task.is_work) начинается только при
+подтверждённой оплате заказа: проверка — в той же транзакции, под блокировками
+заказа, касс и счетов (apps/orders/services.start_work). Порядок: задача → заказ.
 """
 from dataclasses import dataclass, field
 
@@ -111,6 +115,13 @@ def _items(texts):
 
 # ---------- общие шаги
 
+def _orders():
+    """Операции заказов — при вызове: заказы зависят от задач, а не наоборот."""
+    from apps.orders import services as orders
+
+    return orders
+
+
 def _locked(viewer, task_id):
     """Строка задачи под блокировкой. Недоступная задача — как несуществующая."""
     task = Task.objects.select_for_update().filter(pk=task_id).first()
@@ -188,6 +199,8 @@ class NewTask:
     checklist: list = field(default_factory=list)
     link_code: str = ""
     link_id: object = None
+    order_id: object = None             # заказ покупателя
+    is_work: bool = False               # выполнение работ (только для задачи заказа)
 
 
 def create_task(actor, data):
@@ -205,8 +218,20 @@ def create_task(actor, data):
     if data.assignee is not None and data.assignee.pk != actor.pk and not viewer.can_delegate:
         raise TaskForbidden("Поручать задачи другим сотрудникам могут администратор и менеджер. "
                             "Себе задачу поставить можно", "assignee")
+    if data.order_id and data.link_code:
+        raise TaskError("Задача заказа с отдельным документом не связывается", "link")
+    if data.is_work and not data.order_id:
+        raise TaskError("«Выполнение работ» бывает только у задачи заказа", "is_work")
     with transaction.atomic():
-        link_object = None
+        link_object = order = None
+        if data.order_id:
+            orders = _orders()
+            try:
+                order = orders.lock_for_new_task(viewer, data.order_id)
+            except orders.OrderForbidden as exc:
+                raise TaskForbidden(exc.message)
+            except orders.OrderError as exc:
+                raise TaskError(exc.message)
         if data.link_code:
             link = BY_CODE.get(data.link_code)
             if link is None:
@@ -227,7 +252,7 @@ def create_task(actor, data):
         now = timezone.now()
         task = Task(title=title, description=description, creator=actor, assignee=assignee,
                     due_at=data.due_at, priority=data.priority, requires_review=requires_review,
-                    created_at=now, updated_at=now)
+                    order=order, is_work=bool(data.is_work), created_at=now, updated_at=now)
         if link_object is not None:
             task.link_type = data.link_code
             setattr(task, data.link_code, link_object)
@@ -235,9 +260,20 @@ def create_task(actor, data):
         ChecklistItem.objects.bulk_create(
             [ChecklistItem(task=task, text=text, position=index) for index, text in enumerate(items, 1)])
         event = _event(task, actor, TaskEvent.CREATED, new_status=Task.NEW, new_user=assignee,
-                       new_value=user_label(assignee))
-        _notify(event, [assignee])
+                       new_value=user_label(assignee), text=order_label(task))
+        _notify(event, [assignee, *_order_lead(task)])
     return task
+
+
+def order_label(task):
+    """«№ 00012, выполнение работ» — единственное, что задача сообщает о заказе исполнителю."""
+    if not task.order_id:
+        return ""
+    return f"№ {task.order.number}, {'выполнение работ' if task.is_work else 'подготовка'}"
+
+
+def _order_lead(task):
+    return [task.order.responsible] if task.order_id else []
 
 
 # ---------- правка содержания
@@ -404,6 +440,12 @@ TRANSITIONS = {
 }
 
 
+# Начало или возобновление работ: у задачи выполнения работ — только при подтверждённой оплате
+# заказа. «Вернуть в работу» — тоже: из «Новой» можно уйти в ожидание, минуя «Взять в работу».
+# «Вернуть на доработку» — исход проверки уже сданной работы, а не новое начало.
+WORK_STARTS = ("start", "unwait", "reopen")
+
+
 def allowed_transitions(viewer, task):
     """Действия, которые показать на карточке (сервер всё равно проверит заново)."""
     names = []
@@ -449,6 +491,13 @@ def transition(actor, task_id, name, text=""):
         if name in ("submit", "complete") and _open_items(task).filter(is_done=False).exists():
             raise TaskStateError("Сначала отметьте все пункты чек-листа")
 
+        if task.is_work and name in WORK_STARTS:
+            orders = _orders()
+            try:
+                orders.start_work(actor, task)
+            except orders.OrderError as exc:
+                raise TaskStateError(exc.message)
+
         now = timezone.now()
         old_status = task.status
         old_result = task.result
@@ -475,7 +524,9 @@ def transition(actor, task_id, name, text=""):
                        old_value=old_result if name == "reopen" else "")
         if rule.notify:
             people = {"creator": task.creator, "assignee": task.assignee}
-            _notify(event, [people[who] for who in rule.notify])
+            # ответственный за заказ узнаёт то же, что и постановщик
+            _notify(event, [people[who] for who in rule.notify]
+                    + (_order_lead(task) if "creator" in rule.notify else []))
     return task, True
 
 
@@ -489,6 +540,8 @@ def set_item_done(actor, task_id, item_id, done):
         _require_executor(viewer, task, "Отмечать пункты чек-листа")
         if task.status not in Task.BEFORE_REVIEW:
             raise TaskStateError("Пункты отмечаются, пока результат не сдан")
+        if task.is_work and task.status != Task.IN_PROGRESS:
+            raise TaskStateError("Пункты задачи выполнения работ отмечаются после «Взять в работу»")
         item = _open_items(task).filter(pk=item_id).first()
         if item is None:
             raise TaskStateError("Этого пункта уже нет в чек-листе. Обновите страницу")
@@ -511,7 +564,7 @@ def add_comment(actor, task_id, text):
         text = _text(text, COMMENT_MAX, "текст комментария", "text", required=True)
         comment = TaskComment.objects.create(task=task, author=actor, text=text)
         event = _event(task, actor, TaskEvent.COMMENTED, comment=comment)
-        _notify(event, [task.creator, task.assignee])
+        _notify(event, [task.creator, task.assignee, *_order_lead(task)])
     return comment
 
 
@@ -530,8 +583,10 @@ def visible_notifications(viewer):
         return Notification.objects.none()
     removed_notice = (Q(event__action=TaskEvent.REASSIGNED, event__old_user_id=viewer.pk)
                       & viewer.link_q("task__"))
-    return (Notification.objects.filter(recipient_id=viewer.pk)
-            .filter(viewer.visible_q("task__") | removed_notice))
+    visible = viewer.visible_q("task__") | removed_notice
+    if viewer.order_allowed:                # события заказа — пока заказы пользователю открыты
+        visible |= Q(order_event__isnull=False)
+    return Notification.objects.filter(recipient_id=viewer.pk).filter(visible)
 
 
 def unread_count(viewer):

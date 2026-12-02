@@ -13,7 +13,8 @@ DATETIME_FORMAT = "%Y-%m-%dT%H:%M"
 # целиком, без частичного сохранения.
 NEVER_POSTED = ("creator", "creator_id", "status", "version_override", "result", "id", "pk",
                 "created_at", "submitted_at", "completed_at", "cancelled_at")
-FIXED_AFTER_CREATE = ("assignee", "assignee_id", "link_type", "link_id", "link_pk",
+FIXED_AFTER_CREATE = ("assignee", "assignee_id", "link_type", "link_id", "link_pk", "order", "order_id", "order_pk",
+                      "is_work",
                       *LINK_CODES, *[f"{code}_id" for code in LINK_CODES])
 
 
@@ -57,6 +58,11 @@ class TaskCreateForm(forms.Form):
     link_type = forms.ChoiceField(choices=[("", "")] + [(code, code) for code in LINK_CODES], required=False,
                                   widget=forms.HiddenInput)
     link_pk = forms.IntegerField(required=False, widget=forms.HiddenInput)
+    order_pk = forms.IntegerField(required=False, min_value=1, max_value=2 ** 63 - 1, widget=forms.HiddenInput)
+    is_work = forms.ChoiceField(label="Вид задачи", required=False,
+                                choices=[("0", "Подготовка — звонок, согласование, документы"),
+                                         ("1", "Выполнение работ — начинается после оплаты заказа")],
+                                widget=forms.Select(attrs={"class": "form-select"}))
 
     def __init__(self, *args, user=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -71,6 +77,7 @@ class TaskCreateForm(forms.Form):
             title=data["title"], description=data["description"], assignee=data["assignee"],
             due_at=data["due_at"], priority=data["priority"], requires_review=data["requires_review"],
             checklist=_lines(data["checklist"]), link_code=data["link_type"] or "", link_id=data["link_pk"],
+            order_id=data["order_pk"], is_work=data["is_work"] == "1",
         )
 
 

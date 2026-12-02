@@ -92,6 +92,7 @@ def navigation(request):
             ("Возвраты поставщикам", "supplier_return_list", ["supplier_return_"]),
         ]),
         section("sales", "Продажи", "bi-cart-check", [
+            ("Заказы", "order_list", ["order_"]),
             ("Счета покупателям", "invoice_list", ["invoice_"]),
             ("Отгрузки", "shipment_list", ["shipment_"]),
             ("Возвраты покупателей", "customer_return_list", ["customer_return_"]),

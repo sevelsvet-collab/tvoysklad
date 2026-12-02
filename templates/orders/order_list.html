@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% load humanize %}
+{% block title %}Заказы покупателей — Склад{% endblock %}
+{% block page_title %}Заказы покупателей{% endblock %}
+{% block page_actions %}
+<a href="{% url 'order_create' %}" class="btn btn-primary btn-sm"><i class="bi bi-plus-lg me-1"></i>Заказ</a>
+{% endblock %}
+{% block content %}
+{% if lost_count %}
+<div class="alert alert-warning py-2 small" id="lost-payment">
+  <i class="bi bi-exclamation-triangle me-1"></i>Работы начаты, а подтверждённой оплаты сейчас нет: <b>{{ lost_count }}</b>.
+  <a href="?attention=payment">Показать</a>
+</div>
+{% endif %}
+{% include "partials/_list_toolbar.html" %}
+<div class="card">
+  <div class="table-responsive">
+    <table class="table table-hover align-middle mb-0 list-table task-table">
+      <thead class="table-light">
+        <tr><th>№</th><th>Заказ</th><th>Состояние</th><th>Оплата</th><th>Ответственный</th><th>Следующее действие</th><th>Желаемый срок</th></tr>
+      </thead>
+      <tbody>
+        {% for order in orders %}
+        <tr data-url="{% url 'order_detail' order.pk %}">
+          <td data-label="№" class="text-muted text-nowrap">{{ order.number }}<div class="small">{{ order.date|date:"d.m.Y" }}</div></td>
+          <td data-label="Заказ" class="task-title-cell">
+            <a href="{% url 'order_detail' order.pk %}" class="fw-semibold text-decoration-none">{{ order.title }}</a>
+            <div class="text-muted small">{{ order.customer.name }}</div>
+            {% if order.condition_open %}<div class="small {% if order.condition_overdue %}text-danger{% else %}text-muted{% endif %}"><i class="bi bi-bell me-1"></i>{{ order.condition }}{% if order.condition_due %} — до {{ order.condition_due|date:"d.m.Y" }}{% endif %}</div>{% endif %}
+          </td>
+          <td data-label="Состояние">{% include "orders/_status.html" %}</td>
+          <td data-label="Оплата">
+            {% if order.paid.ok %}<span class="badge text-bg-success">подтверждена</span>
+            {% elif order.payment_lost %}<span class="badge text-bg-danger">работы начаты, оплаты нет</span>
+            {% else %}<span class="badge text-bg-light border">нет</span>{% endif %}
+          </td>
+          <td data-label="Ответственный">{{ order.responsible.display_name }}{% if not order.responsible.is_active %} <span class="badge text-bg-light border">отключён</span>{% endif %}</td>
+          <td data-label="Следующее действие">{% if order.next_action %}{{ order.next_action }}{% if order.next_action_date %}<div class="small {% if order.next_overdue %}text-danger{% else %}text-muted{% endif %}">{{ order.next_action_date|date:"d.m.Y" }}</div>{% endif %}{% else %}<span class="text-muted">—</span>{% endif %}</td>
+          <td data-label="Желаемый срок" class="text-nowrap">{% if order.desired_date %}{{ order.desired_date|date:"d.m.Y" }}{% else %}<span class="text-muted">—</span>{% endif %}</td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="7" class="text-center text-muted py-4">{% if filters_active or request.GET.q %}Ничего не найдено — измените условия поиска{% else %}Заказов нет{% endif %}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% include "partials/_pagination.html" %}
+{% endblock %}
