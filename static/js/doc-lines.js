@@ -284,6 +284,96 @@
     showPriceHint(tr, !known);
   }
 
+  // ---------- Ожидание выбора товара (счёт, отгрузка) ----------
+
+  // Подтверждённый выбор — товар, созданный в окне, или Enter в поиске до ответа —
+  // приходит в строку с ответом сервера (autocomplete.js: ac:waiting / ac:settled).
+  // До ответа в строке прежний товар: сохранение записало бы его с ценой, введённой
+  // для нового. Пока выбор ждёт ответа, форма документа не отправляется; после ответа
+  // пользователь сохраняет сам. При сбое или отмене цена строки возвращается к той,
+  // что была до выбора.
+  var WAIT_TEXT = 'Дождитесь завершения выбора товара';
+  var WAIT_DONE_TEXT = 'Выбор товара закончен. Документ ещё не сохранён — проверьте строки и сохраните его.';
+
+  function rowWaiting(tr) {
+    var ac = tr.querySelector('.ac');
+    return isActiveRow(tr) && !!(ac && ac._ac && ac._ac.waiting);
+  }
+
+  function anyRowWaiting(root) {
+    return Array.prototype.some.call(root.querySelectorAll('.line-row'), rowWaiting);
+  }
+
+  // Сообщение — под панелью действий формы, рядом с кнопками сохранения
+  function waitMessage(form, create) {
+    var el = form.querySelector('.doc-lines-wait');
+    if (el || !create) return el;
+    el = document.createElement('div');
+    el.setAttribute('role', 'alert');
+    var bar = form.querySelector('[type=submit][name=action]');
+    while (bar && bar.parentElement !== form) bar = bar.parentElement;
+    if (bar) bar.insertAdjacentElement('afterend', el);
+    else form.insertAdjacentElement('afterbegin', el);
+    return el;
+  }
+
+  function setWaitMessage(el, waiting) {
+    el.className = 'doc-lines-wait alert py-2 px-3 small ' + (waiting ? 'alert-warning' : 'alert-info');
+    el.textContent = waiting ? WAIT_TEXT : WAIT_DONE_TEXT;
+  }
+
+  // Сообщение показано после попытки сохранить. Ожидание закончилось — оно остаётся:
+  // документ ещё не сохранён; началось новое — снова просит подождать
+  function refreshWaitMessage(root) {
+    var form = root.closest('form');
+    var el = form && waitMessage(form, false);
+    if (el) setWaitMessage(el, anyRowWaiting(root));
+  }
+
+  function guardSubmit(root) {
+    var form = root.closest('form');
+    if (!form) return;
+    function saveButton(target) {
+      var button = target && target.closest && target.closest('button[type=submit], input[type=submit]');
+      return !!button && button.form === form;
+    }
+    function stop(e) {
+      e.preventDefault();
+      // Дальше событие не идёт: подсказки (autocomplete.js) не закроются по клику мимо —
+      // это отменило бы выбор по Enter; dirty-form.js не снимет защиту от ухода со
+      // страницы; submit-once.js не заблокирует кнопки
+      e.stopPropagation();
+      setWaitMessage(waitMessage(form, true), true);
+    }
+    // Кнопки сохранения (и Enter в поле формы — браузер нажимает кнопку сам) проверяются
+    // в фазе захвата, раньше обработчиков клика на странице. Фокус при нажатии остаётся
+    // где был: уход из поиска товара тоже закрыл бы подсказки.
+    form.addEventListener('mousedown', function (e) {
+      if (saveButton(e.target) && anyRowWaiting(root)) e.preventDefault();
+    }, true);
+    form.addEventListener('click', function (e) {
+      if (saveButton(e.target) && anyRowWaiting(root)) stop(e);
+    }, true);
+    // Остальные пути отправки (requestSubmit из окна несохранённых изменений) — на submit
+    form.addEventListener('submit', function (e) {
+      if (anyRowWaiting(root)) stop(e);
+    });
+  }
+
+  function showRestoredNote(tr, show) {
+    var price = tr.querySelector('.line-price');
+    var note = tr.querySelector('.line-price-restored');
+    if (!show) {
+      if (note) note.remove();
+      return;
+    }
+    if (!price || note) return;
+    note = document.createElement('div');
+    note.className = 'line-price-restored text-muted small mt-1';
+    note.textContent = 'Цена возвращена: новый товар в строку не подставлен';
+    price.parentElement.appendChild(note);
+  }
+
   function bindRow(tr, root) {
     var price = tr.querySelector('.line-price');
     var qty = tr.querySelector('.line-qty');
@@ -312,9 +402,50 @@
     }
 
     var ac = tr.querySelector('.ac');
+
+    // Цена строки до подтверждённого выбора. Ожидание, вытесненное новым выбором, её
+    // не меняет: возвращается цена до первого из них.
+    var beforeWait = null;
+    function priceState() {
+      return {
+        value: price.value, manual: price.dataset.priceManual, auto: price.dataset.priceAuto,
+        hint: !!tr.querySelector('.line-price-hint'), typedAt: priceTypedAt,
+      };
+    }
+    function setFlag(name, value) {
+      if (value === undefined) delete price.dataset[name];
+      else price.dataset[name] = value;
+    }
+    function restorePrice(state) {
+      var changed = price.value !== state.value;
+      price.value = state.value;
+      setFlag('priceManual', state.manual);
+      setFlag('priceAuto', state.auto);
+      priceTypedAt = state.typedAt;
+      showPriceHint(tr, state.hint);
+      showRestoredNote(tr, changed);
+      // Пользователь ещё в поле цены: следующий ввод заменит значение, а не допишет
+      if (changed && document.activeElement === price) price.select();
+      if (onBaseChange) onBaseChange(); else recalc(root);
+    }
+    if (replacePrice && ac && price) {
+      ac.addEventListener('ac:waiting', function () {
+        if (!beforeWait) beforeWait = priceState();
+        refreshWaitMessage(root);
+      });
+      ac.addEventListener('ac:settled', function (e) {
+        var state = beforeWait;
+        beforeWait = null;
+        // Сбой или отмена: в строке прежний товар — и цена прежняя, а не введённая для нового
+        if (state && (e.detail || {}).outcome !== 'selected') restorePrice(state);
+        refreshWaitMessage(root);
+      });
+    }
+
     if (ac) {
       ac.addEventListener('ac:label', function () { syncProductView(tr); });
       ac.addEventListener('ac:select', function (e) {
+        showRestoredNote(tr, false);
         syncProductView(tr);
         var item = e.detail || {};
         var chosen = item.id === undefined || item.id === null ? '' : String(item.id);
@@ -339,6 +470,7 @@
       delete price.dataset.priceAuto;
       priceTypedAt = ++step;
       showPriceHint(tr, false);
+      showRestoredNote(tr, false);
     });
     [qty, price].forEach(function (el) {
       if (el) el.addEventListener('input', function () {
@@ -354,6 +486,8 @@
       }
       tr.classList.add('d-none');
       recalc(root);
+      // Строка удалена — её выбор больше не ждут: опоздавший ответ строку не изменит
+      if (replacePrice && ac && ac._ac) ac._ac.cancelWaiting();
     });
   }
 
@@ -401,6 +535,7 @@
     root.querySelectorAll('.line-row').forEach(function (tr) { bindRow(tr, root); });
     var addBtn = root.querySelector('.add-line');
     if (addBtn) addBtn.addEventListener('click', function () { addRow(root, true); });
+    if (root.dataset.replacePrice === 'product') guardSubmit(root);
     ensureTrailingRow(root, false);
     recalc(root);
     refreshStocks(root);

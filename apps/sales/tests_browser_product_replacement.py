@@ -312,16 +312,12 @@ class MissingPriceTests(ReplacementWorld):
         self.assertEqual(self.lines(doc), [(created.pk, Decimal("2"), Decimal("10"))])
 
 
-class LateAnswerTests(ReplacementWorld):
-    """Запоздавшие ответы. Созданный в окне товар подставляется по ответу сервера (поиск
-    по id), выбор по Enter до ответа поиска — по этому ответу. Ответ держит сам тест:
-    маршрут Playwright не пропускает запрос, пока его не отпустят, поэтому порядок
-    событий не зависит от скорости машины. Отметка «ответ обработан» ставится
-    отдельной задачей после json() — когда код страницы уже отработал.
-
-    Правило: ручная цена, введённая после того, как пользователь ушёл из поиска товара
-    (открыл окно создания или перешёл в другое поле, пока товар ещё не подставлен),
-    подстановкой не затирается. Опоздавший ответ после более нового выбора строку не меняет."""
+class HeldAnswerWorld(ReplacementWorld):
+    """Созданный в окне товар подставляется по ответу сервера (поиск по id), выбор по Enter
+    до ответа поиска — по этому ответу. Ответ держит сам тест: маршрут Playwright не
+    пропускает запрос, пока его не отпустят, поэтому порядок событий не зависит от скорости
+    машины. Отметка «ответ обработан» (или «запрос сорвался») ставится отдельной задачей
+    после json() или сбоя запроса — когда код страницы уже отработал."""
 
     def setUp(self):
         super().setUp()
@@ -330,9 +326,15 @@ class LateAnswerTests(ReplacementWorld):
         self.context.add_init_script("""(() => {
           const original = window.fetch;
           const later = (fn) => { const ch = new MessageChannel(); ch.port1.onmessage = fn; ch.port2.postMessage(0); };
-          window.__processed = { lookup: 0, search: 0 };
+          window.__processed = { lookup: 0, search: 0, failed: 0 };
           window.fetch = async (url, options) => {
-            const response = await original(url, options);
+            let response;
+            try {
+              response = await original(url, options);
+            } catch (e) {
+              if (/api\\/products\\/search/.test(url)) later(() => { window.__processed.failed += 1; });
+              throw e;
+            }
             const kind = /api\\/products\\/search/.test(url) ? (/[?&]id=/.test(url) ? 'lookup' : 'search') : null;
             if (kind) {
               const json = response.json.bind(response);
@@ -357,7 +359,7 @@ class LateAnswerTests(ReplacementWorld):
     def hold(self, pattern, count=1):
         """Задержать следующие count запросов поиска товаров, адрес которых подходит под pattern."""
         self.held, self.hold_rule = [], {"pattern": re.compile(pattern), "left": count}
-        self.page.evaluate("window.__processed = { lookup: 0, search: 0 }")
+        self.page.evaluate("window.__processed = { lookup: 0, search: 0, failed: 0 }")
 
     def hold_lookups(self, count=1):
         self.hold(r"[?&]id=", count)
@@ -376,12 +378,19 @@ class LateAnswerTests(ReplacementWorld):
         self.wait_until(lambda: self.page.evaluate(f"window.__processed.{kind}") >= count,
                         f"обработанных ответов {kind} {count}")
 
-    def create_pending(self, name, price):
+    def create_pending(self, name, price, index=0, current="Старый товар"):
         """«⇄» → окно → «Сохранить»: товар создан, ответ сервера с ним ещё не пришёл."""
-        frame = self.ask_create(self.start_replace(0), name)
+        frame = self.ask_create(self.start_replace(index), name)
         self.fill_and_save(frame, sale_price=price)
         self.wait_closed()
-        self.wait_label(0, "Старый товар")      # в строке пока прежний товар
+        self.wait_label(index, current)         # в строке пока прежний товар
+
+
+class LateAnswerTests(HeldAnswerWorld):
+    """Запоздавшие ответы. Правило: ручная цена, введённая после того, как пользователь ушёл
+    из поиска товара (открыл окно создания или перешёл в другое поле, пока товар ещё не
+    подставлен), подстановкой не затирается. Опоздавший ответ после более нового выбора
+    строку не меняет."""
 
     def test_price_typed_while_created_product_is_on_its_way_is_kept(self):
         """Воспроизведение: до исправления ответ затирал введённую цену ценой нового товара."""
@@ -529,6 +538,333 @@ class LateAnswerTests(ReplacementWorld):
                 self.context.clock.resume()
                 self.save_ok()
                 self.assertEqual(self.lines(doc), [(self.new.pk, Decimal("3"), Decimal("77"))])
+
+
+WAIT_TEXT = "Дождитесь завершения выбора товара"
+DONE_TEXT = "Документ ещё не сохранён"
+
+
+class PendingSaveTests(HeldAnswerWorld):
+    """Сохранение, пока подтверждённый выбор товара ждёт подстановки в строку.
+
+    Подтверждённый выбор — «Сохранить» в окне создания товара (товар создан, строка ждёт
+    ответа сервера) или Enter в поиске до ответа на запрос. До ответа в строке прежний товар:
+    сохранение в этот момент записало бы прежний товар с ценой, введённой для нового.
+    Сохранение останавливается — «Сохранить», «Сохранить и провести», Enter в поле формы,
+    «Сохранить» в окне несохранённых изменений; после ответа пользователь сохраняет сам.
+    При сбое или отмене строка возвращается к товару и цене, которые были до выбора."""
+
+    def setUp(self):
+        super().setUp()
+        # Каждое нажатие кнопки сохранения и каждая отправка формы документа — и отменены
+        # ли они. Отметка ставится отдельной задачей, когда все обработчики отработали
+        # (неотменённая форма к этому времени уже уходит). Enter в поле формы — тоже клик:
+        # браузер нажимает кнопку сохранения сам.
+        self.context.add_init_script("""(() => {
+          window.__attempts = [];
+          const record = (e) => {
+            const ch = new MessageChannel();
+            ch.port1.onmessage = () => window.__attempts.push([e.type, e.defaultPrevented]);
+            ch.port2.postMessage(0);
+          };
+          window.addEventListener('click', (e) => {
+            const button = e.target.closest && e.target.closest('button[type=submit], input[type=submit]');
+            if (button && button.form && button.form.id === 'doc-form') record(e);
+          }, true);
+          window.addEventListener('submit', (e) => {
+            if (e.target && e.target.id === 'doc-form') record(e);
+          }, true);
+        })();""")
+
+    def pause_clock(self):
+        """Таймеры страницы стоят: поиск не закроется сам, отложенный запрос ждёт run_for."""
+        page_now = self.page.evaluate("Date.now()")             # время часов страницы, мс
+        self.context.clock.pause_at(datetime.fromtimestamp(page_now / 1000) + timedelta(seconds=1))
+
+    def wait_message(self):
+        return self.page.locator(".alert", has_text=WAIT_TEXT)
+
+    def button(self, action="save"):
+        return self.page.locator(f"#doc-form button[name=action][value={action}]")
+
+    def open_unsaved_window(self):
+        """«Закрыть» при несохранённых изменениях — окно с выбором (static/js/dirty-form.js)."""
+        self.page.locator("#doc-form a.btn", has_text="Закрыть").click()
+        self.page.wait_for_function("""() => {
+          const el = document.getElementById('unsavedModal');
+          const modal = el && bootstrap.Modal.getInstance(el);
+          return modal && modal._isShown && !modal._isTransitioning;
+        }""")
+
+    def assert_save_stopped(self, doc, action):
+        """Сохранение остановлено: нажатие или отправка отменены, на сервер ничего не ушло,
+        документ в базе прежний."""
+        from playwright.sync_api import Error as PlaywrightError
+        before = self.lines(doc)
+        sent, result = [], []
+
+        def on_request(request):
+            if request.method == "POST" and request.resource_type == "document":
+                sent.append(request)
+
+        start = self.page.evaluate("window.__attempts.length")
+
+        def outcome():
+            if sent:
+                return "отправлено"
+            try:
+                marks = self.page.evaluate("window.__attempts")[start:]
+            except PlaywrightError:     # страница уже уходит — форма отправлена
+                return "отправлено"
+            if any(prevented for _, prevented in marks):
+                return "остановлено"
+            if any(kind == "submit" for kind, _ in marks):
+                return "отправлено"
+            return None                 # нажатие прошло, отправка ещё впереди
+
+        self.page.on("request", on_request)
+        try:
+            action()
+            self.wait_until(lambda: result.append(outcome()) or result[-1], "нажатия или отправки формы")
+            if result[-1] == "отправлено":
+                self.wait_until(lambda: bool(sent), "запроса формы")
+        finally:
+            self.page.remove_listener("request", on_request)
+        if sent:
+            sent[0].response()          # запись закончена: база покажет, что ушло
+        doc.refresh_from_db()
+        self.assertEqual(self.lines(doc), before, "документ записан, пока товар ждал подстановки")
+        self.assertFalse(doc.is_posted)
+        self.assertEqual((result[-1], len(sent)), ("остановлено", 0))
+        self.assertTrue(self.wait_message().is_visible())
+
+    def test_save_is_stopped_while_created_product_is_on_its_way(self):
+        """Воспроизведение: до исправления уходили прежний товар и цена, введённая для нового."""
+        for kind in KINDS:
+            with self.subTest(kind):
+                doc = self.make(kind, (self.old, "3", "95.50"))
+                self.open_doc(kind, doc)
+                self.hold_lookups()
+                name = f"Ждёт подстановки {kind}"
+                self.create_pending(name, "500")
+                self.wait_held(1)
+                row = self.row()
+                row.locator(".line-price").fill("77")
+
+                self.assert_save_stopped(doc, lambda: self.button("save").click())
+                self.assert_save_stopped(doc, lambda: self.button("save_post").click())
+                self.assert_save_stopped(doc, lambda: row.locator(".line-price").press("Enter"))
+                self.open_unsaved_window()
+                self.assert_save_stopped(doc, lambda: self.page.locator("#um-save").click())
+                self.page.locator("#unsavedModal").wait_for(state="hidden")
+                # защита от ухода со страницы осталась, кнопки не заблокированы
+                self.open_unsaved_window()
+                self.page.locator("#unsavedModal .modal-footer [data-bs-dismiss=modal]").click()
+                self.page.locator("#unsavedModal").wait_for(state="hidden")
+                self.assertTrue(self.button("save").is_enabled())
+                self.assertTrue(self.button("save_post").is_enabled())
+                self.assertEqual((self.state(row)["id"], self.state(row)["price"]), (str(self.old.pk), "77"))
+
+                self.held[0].continue_()
+                self.wait_label(0, name)
+                created = Product.objects.get(name=name)
+                state = self.state(row)
+                self.assertEqual((state["id"], state["price"], self.total()), (str(created.pk), "77", "231,00"))
+                self.assertEqual(self.wait_message().count(), 0)
+                self.assertTrue(self.page.locator(".alert", has_text=DONE_TEXT).is_visible())
+                self.assertEqual(self.lines(doc), [(self.old.pk, Decimal("3"), Decimal("95.50"))])  # сам не сохранился
+
+                self.save_ok()
+                self.reopen()
+                state = self.state(self.row())
+                self.assertEqual((state["id"], state["price"]), (str(created.pk), "77.00"))
+                self.assertEqual(self.lines(doc), [(created.pk, Decimal("3"), Decimal("77"))])
+                self.assertNoPageProblems()
+
+    def test_failed_answer_restores_row_and_unblocks_saving(self):
+        for kind in KINDS:
+            with self.subTest(kind):
+                doc = self.make(kind, (self.old, "3", "95.50"))
+                self.open_doc(kind, doc)
+                self.hold_lookups()
+                name = f"Сорвался {kind}"
+                self.create_pending(name, "500")
+                self.wait_held(1)
+                row = self.row()
+                row.locator(".line-price").fill("77")
+                self.assert_save_stopped(doc, lambda: self.button().click())
+
+                self.held[0].abort()
+                row.locator(".ac-error", has_text=name).wait_for()
+                state = self.state(row)
+                self.assertEqual((state["id"], state["label"], state["price"]),
+                                 (str(self.old.pk), "Старый товар", "95.50"))
+                self.assertEqual((state["sum"], self.total()), ("286,50", "286,50"))
+                self.assertIn("Цена возвращена", row.inner_text())
+                self.assertEqual(self.wait_message().count(), 0)
+                self.assertTrue(row.locator(".line-price").is_editable())
+
+                self.save_ok()
+                self.reopen()
+                self.assertEqual(self.state(self.row())["price"], "95.50")
+                self.assertEqual(self.lines(doc), [(self.old.pk, Decimal("3"), Decimal("95.50"))])
+                self.assertTrue(Product.objects.filter(name=name).exists())     # создан и остался в каталоге
+                self.assertNoPageProblems()
+
+    def test_cancelled_enter_choice_restores_row_and_unblocks_saving(self):
+        """Enter до ответа поиска, потом уход из поиска. Таймеры страницы стоят (часы
+        Playwright): поиск закрывается — и выбор по Enter отменяется, — когда тест пустит часы."""
+        self.context.clock.install()
+        for kind in KINDS:
+            with self.subTest(kind):
+                doc = self.make(kind, (self.old, "3", "95.50"))
+                self.open_doc(kind, doc)
+                self.pause_clock()
+                self.hold(r"[?&]q=Замена")
+                row = self.start_replace(0)
+                row.locator(".line-product-text").fill("Замена")
+                self.context.clock.run_for(300)             # отложенный поиск ушёл и задержан
+                self.wait_held(1)
+                row.locator(".line-product-text").press("Enter")
+                row.locator(".line-price").fill("77")
+                self.assert_save_stopped(doc, lambda: self.button().click())
+
+                self.context.clock.run_for(300)             # закрытие поиска после ухода из поля
+                self.wait_until(lambda: self.wait_message().count() == 0, "конца ожидания")
+                self.held[0].continue_()
+                self.wait_processed("search", 1)            # ответ на закрытый поиск ничего не меняет
+                state = self.state(row)
+                self.assertEqual((state["id"], state["label"], state["price"]),
+                                 (str(self.old.pk), "Старый товар", "95.50"))
+                self.assertEqual(self.total(), "286,50")
+                self.assertIn("Цена возвращена", row.inner_text())
+                self.context.clock.resume()
+                self.save_ok()
+                self.assertEqual(self.lines(doc), [(self.old.pk, Decimal("3"), Decimal("95.50"))])
+
+    def test_enter_before_search_answer_stops_saving_until_choice(self):
+        self.context.clock.install()
+        for kind in KINDS:
+            with self.subTest(kind):
+                doc = self.make(kind, (self.old, "3", "95.50"))
+                self.open_doc(kind, doc)
+                self.pause_clock()
+                self.hold(r"[?&]q=Замена")
+                row = self.start_replace(0)
+                row.locator(".line-product-text").fill("Замена")
+                self.context.clock.run_for(300)
+                self.wait_held(1)
+                row.locator(".line-product-text").press("Enter")
+                self.assert_save_stopped(doc, lambda: row.locator(".line-qty").press("Enter"))
+                self.assert_save_stopped(doc, lambda: self.button().click())
+
+                self.held[0].continue_()
+                self.wait_processed("search", 1)
+                state = self.state(row)
+                self.assertEqual((state["id"], state["label"], state["price"]),
+                                 (str(self.new.pk), "Замена дороже", "250.00"))
+                self.assertEqual(self.wait_message().count(), 0)
+                self.context.clock.resume()
+                self.save_ok()
+                self.assertEqual(self.lines(doc), [(self.new.pk, Decimal("3"), Decimal("250"))])
+
+    def test_answer_to_earlier_choice_does_not_release_later_one(self):
+        """Два созданных товара подряд: ответ (или сбой) по первому не снимает ожидание
+        второго и не меняет строку."""
+        for kind in KINDS:
+            for earlier in ("answer", "failure"):
+                with self.subTest(kind=kind, earlier=earlier):
+                    doc = self.make(kind, (self.old, "3", "95.50"))
+                    self.open_doc(kind, doc)
+                    self.hold_lookups(2)
+                    self.create_pending(f"Первый {kind} {earlier}", "500")
+                    self.wait_held(1)
+                    row = self.row()
+                    row.locator(".line-price").fill("77")
+                    second = f"Второй {kind} {earlier}"
+                    self.create_pending(second, "300")
+                    self.wait_held(2)
+                    if earlier == "answer":
+                        self.held[0].continue_()
+                        self.wait_processed("lookup", 1)
+                    else:
+                        self.held[0].abort()
+                        self.wait_processed("failed", 1)
+                    state = self.state(row)
+                    self.assertEqual((state["id"], state["label"], state["price"]),
+                                     (str(self.old.pk), "Старый товар", "77"))
+                    self.assertEqual(row.locator(".ac-error").count(), 0)
+                    self.assert_save_stopped(doc, lambda: self.button().click())
+
+                    self.held[1].continue_()
+                    self.wait_label(0, second)
+                    created = Product.objects.get(name=second)
+                    self.assertEqual(self.state(row)["price"], "300.00")
+                    self.assertEqual(self.wait_message().count(), 0)
+                    self.save_ok()
+                    self.assertEqual(self.lines(doc), [(created.pk, Decimal("3"), Decimal("300"))])
+
+    def test_every_row_must_settle_and_deleted_row_does_not_block(self):
+        for kind in KINDS:
+            with self.subTest(kind):
+                doc = self.make(kind, (self.old, "3", "95.50"), (self.other, "1", "40"))
+                self.open_doc(kind, doc)
+                self.hold_lookups(2)
+                self.create_pending(f"Верхний {kind}", "500", index=0)
+                self.wait_held(1)
+                lower = f"Нижний {kind}"
+                self.create_pending(lower, "300", index=1, current="Соседняя позиция")
+                self.wait_held(2)
+                self.held[1].continue_()
+                self.wait_label(1, lower)
+                self.assert_save_stopped(doc, lambda: self.button().click())    # верхняя строка ещё ждёт
+
+                self.row(0).locator(".line-del").click()
+                self.assertEqual(self.wait_message().count(), 0)
+                self.held[0].continue_()                    # ответ по удалённой строке
+                self.wait_processed("lookup", 2)
+                deleted = self.page.locator(".lines-body tr.line-row.d-none")
+                self.assertEqual(deleted.count(), 1)
+                self.assertEqual(deleted.locator(".line-product").input_value(), str(self.old.pk))
+                self.wait_label(0, lower)
+                self.assertEqual(self.total(), "300,00")
+
+                self.save_ok()
+                created = Product.objects.get(name=lower)
+                self.assertEqual(self.lines(doc), [(created.pk, Decimal("1"), Decimal("300"))])
+                self.reopen()
+                state = self.state(self.row())
+                self.assertEqual((state["id"], state["price"]), (str(created.pk), "300.00"))
+
+    def test_search_or_window_without_choice_does_not_block_saving(self):
+        for kind in KINDS:
+            with self.subTest(kind):
+                doc = self.make(kind, (self.old, "3", "95.50"))
+                self.open_doc(kind, doc)
+                # поиск открыт и закрыт без выбора
+                row = self.start_replace(0)
+                row.locator(".line-product-text").fill("Замена")
+                self.page.locator(".ac-menu:not(.d-none) .ac-item", has_text="Замена дороже").wait_for()
+                row.locator(".line-product-text").press("Escape")
+                self.page.locator("[name=comment]").click()
+                self.wait_label(0, "Старый товар")
+                # окно создания открыто и закрыто без сохранения
+                frame = self.ask_create(self.start_replace(0), "Передумал")
+                frame.locator("[name=name]").wait_for()
+                self.page.locator("#entityModal .btn-close").click()
+                self.wait_closed()
+                self.wait_label(0, "Старый товар")
+                # поиск ещё ждёт ответа, но выбора не было
+                self.page.locator("[name=comment]").fill(f"Сохранено {kind}")
+                self.hold(r"[?&]q=Замена")
+                row = self.start_replace(0)
+                row.locator(".line-product-text").fill("Замена")
+                self.wait_held(1)
+                self.save_ok()
+                doc.refresh_from_db()
+                self.assertEqual(doc.comment, f"Сохранено {kind}")
+                self.assertEqual(self.lines(doc), [(self.old.pk, Decimal("3"), Decimal("95.50"))])
+                self.assertEqual(self.wait_message().count(), 0)
 
 
 class PurchaseUnchangedTests(ReplacementWorld):

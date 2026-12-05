@@ -8,7 +8,8 @@
 //     <input type="text" class="form-control ac-input">
 //   </div>
 //
-// События на корневом .ac: 'ac:select' (detail = выбранный элемент), 'ac:clear'.
+// События на корневом .ac: 'ac:select' (detail = выбранный элемент), 'ac:clear';
+// 'ac:waiting' и 'ac:settled' — подтверждённый выбор ждёт ответа сервера (см. startWaiting).
 (function () {
   const DEBOUNCE_MS = 250;
   const instances = [];
@@ -53,9 +54,10 @@
       this.timer = null;
       this.searchRequest = 0;  // номер последнего запроса: опоздавшие ответы не учитываются
       this.selections = 0;     // номер последнего выбора: опоздавший выбор по id его не отменяет
-      this.lookups = 0;        // номер последнего выбора по id: более ранний ответ его не опередит
+      this.waits = 0;          // номер последнего подтверждённого выбора, ждавшего ответа
+      this.waiting = 0;        // выбор, который сейчас ждёт ответа (0 — никакой)
       this.searchPending = false;  // поиск ещё идёт: список не соответствует введённому
-      this.enterWaiting = false;   // Enter нажат раньше ответа — выбор после него
+      this.enterWaiting = 0;       // Enter нажат раньше ответа — выбор после него (номер ожидания)
       this.navigatedId = null;     // товар, выбранный стрелками: ответ поиска его не сбрасывает
 
       // Меню живёт в <body>: иначе его обрезает прокрутка таблицы документа
@@ -95,23 +97,58 @@
       this.root.dispatchEvent(new CustomEvent('ac:label', { detail: item, bubbles: true }));
     }
 
+    // Подтверждённый выбор ждёт ответа сервера: товар, созданный в окне (selectById),
+    // или Enter до ответа поиска. Новый такой выбор вытесняет прежний — ответ на прежний
+    // уже ничего не меняет и ожидание не снимает. 'ac:waiting' — ожидание началось,
+    // 'ac:settled' — закончилось (detail.outcome: 'selected', 'failed' или 'cancelled').
+    // Табличная часть счёта и отгрузки на это время останавливает сохранение (doc-lines.js).
+    startWaiting() {
+      this.waits += 1;
+      this.waiting = this.waits;
+      this.root.dispatchEvent(new CustomEvent('ac:waiting', { detail: { op: this.waiting }, bubbles: true }));
+      return this.waiting;
+    }
+
+    stopWaiting(op, outcome) {
+      if (!op || this.waiting !== op) return;
+      this.waiting = 0;
+      this.root.dispatchEvent(new CustomEvent('ac:settled', { detail: { op, outcome }, bubbles: true }));
+    }
+
+    // Enter до ответа поиска больше не ждёт ответа: поиск закрыт или сменились условия
+    dropEnterWait(outcome) {
+      const op = this.enterWaiting;
+      this.enterWaiting = 0;
+      this.stopWaiting(op, outcome);
+    }
+
+    // Отменить ждущий выбор (строку документа удалили): опоздавший ответ ничего не изменит
+    cancelWaiting() {
+      this.close();
+      this.stopWaiting(this.waiting, 'cancelled');
+    }
+
     // Выбрать значение по id — например, товар, только что созданный в карточке.
     // Возвращает, удалось ли; сбой запроса — исключение. Если, пока шёл запрос,
-    // в поле уже выбрали другое значение или начали выбирать другое по id, ответ
+    // в поле уже выбрали другое значение или подтвердили другой выбор, ответ
     // опоздал: ничего не меняется, 'stale'.
     async selectById(id) {
       const selection = this.selections;
-      const lookup = ++this.lookups;
-      const stale = () => this.selections !== selection || this.lookups !== lookup;
+      const op = this.startWaiting();
+      const stale = () => this.selections !== selection || this.waiting !== op;
       let item;
       try {
         item = await this.fetchById(id);
       } catch (e) {
         if (stale()) return 'stale';
+        this.stopWaiting(op, 'failed');
         throw e;
       }
       if (stale()) return 'stale';
-      if (!item) return false;
+      if (!item) {
+        this.stopWaiting(op, 'failed');
+        return false;
+      }
       this.choose(item);
       return true;
     }
@@ -124,7 +161,7 @@
       clearTimeout(this.timer);
       this.searchRequest += 1;
       this.searchPending = false;
-      this.enterWaiting = false;
+      this.dropEnterWait('cancelled');
       this.navigatedId = null;
       const open = !this.menu.classList.contains('d-none');
       if (open || document.activeElement === this.textInput) this.schedule(0);
@@ -217,7 +254,7 @@
         if (request !== this.searchRequest) return;
         this.searchPending = false;
         const enterWaiting = this.enterWaiting;
-        this.enterWaiting = false;
+        this.enterWaiting = 0;
         this.items = data.results || [];
         this.canCreate = Boolean(data.can_create && this.createUrl);
         // Сканер штрихкодов: точный код → сразу выбираем товар
@@ -228,11 +265,15 @@
         const kept = this.items.findIndex((it) => it.id === this.navigatedId);
         this.activeIndex = kept >= 0 ? kept : (this.items.length ? 0 : -1);
         this.render();
-        if (enterWaiting) this.acceptActive();
+        // Выбор по Enter — только если после него не подтвердили другой
+        if (enterWaiting && this.waiting === enterWaiting) {
+          this.acceptActive();
+          this.stopWaiting(enterWaiting, 'cancelled');  // выбора не было: открыто окно создания или пусто
+        }
       } catch (e) {
         if (request !== this.searchRequest) return;
         this.searchPending = false;
-        this.enterWaiting = false;
+        this.dropEnterWait('failed');
         this.showMenuMessage('Ошибка поиска');
         this.menu.classList.remove('d-none');
       }
@@ -308,7 +349,7 @@
         // а не из списка, оставшегося от прежнего запроса
         if (this.searchPending) {
           e.preventDefault();
-          this.enterWaiting = true;
+          if (!this.enterWaiting) this.enterWaiting = this.startWaiting();
         } else if (isOpen) {
           e.preventDefault();
           this.acceptActive();
@@ -329,12 +370,17 @@
     choose(item) {
       if (!item) return;
       this.selections += 1;
+      const waited = this.waiting;  // любой выбор завершает ожидание
+      this.waiting = 0;
       this.clearError();
       this.valueInput.value = item.id;
       this.textInput.value = item.label || item.name;
       this.lastLabel = this.textInput.value;
       this.close();
       this.root.dispatchEvent(new CustomEvent('ac:select', { detail: item, bubbles: true }));
+      if (waited) {
+        this.root.dispatchEvent(new CustomEvent('ac:settled', { detail: { op: waited, outcome: 'selected' }, bubbles: true }));
+      }
     }
 
     async createNew() {
@@ -380,7 +426,7 @@
       clearTimeout(this.timer);
       this.searchRequest += 1;
       this.searchPending = false;
-      this.enterWaiting = false;
+      this.dropEnterWait('cancelled');
       this.navigatedId = null;
       this.menu.classList.add('d-none');
       if (restore) {
