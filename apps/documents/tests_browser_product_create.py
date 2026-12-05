@@ -389,14 +389,25 @@ class ManualPriceTests(BrowserWorld):
         state = self.state(row)
         self.assertEqual((state["label"], state["price"]), ("Второй", "250.00"))
 
-    def test_manual_price_survives_product_replacement(self):
+    def test_manual_price_survives_product_replacement_in_purchase(self):
+        """Закупка: ручная цена переживает замену товара — правило продажи сюда не перенесено."""
+        self.open("receipt_create")
+        self.create_from(self.row(), "Первый", purchase_price="100")
+        row = self.row()
+        row.locator(".line-price").fill("123.45")
+        row.locator(".line-product-change").click()
+        self.create_from(row, "Второй", purchase_price="250")
+        self.assertEqual(self.state(row)["price"], "123.45")
+
+    def test_manual_price_gives_way_to_new_product_in_sale(self):
+        """Счёт и отгрузка: при замене товара цена — нового товара (apps/sales/tests_browser_product_replacement)."""
         self.open("invoice_create")
         self.create_from(self.row(), "Первый", sale_price="100")
         row = self.row()
         row.locator(".line-price").fill("123.45")
         row.locator(".line-product-change").click()
         self.create_from(row, "Второй", sale_price="250")
-        self.assertEqual(self.state(row)["price"], "123.45")
+        self.assertEqual(self.state(row)["price"], "250.00")
 
 
 class RowDataTests(BrowserWorld):

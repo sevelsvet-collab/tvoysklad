@@ -64,7 +64,7 @@
   </ul>
   <div class="tab-content border border-top-0 rounded-bottom mb-3">
     <div class="tab-pane fade show active" id="tab-lines" role="tabpanel">
-      {% include "documents/_line_table.html" with serial_mode="pick" show_stock=True show_price=True show_vat=True show_discount=True price_source="sale" no_outer_card=True %}
+      {% include "documents/_line_table.html" with serial_mode="pick" show_stock=True show_price=True show_vat=True show_discount=True price_source="sale" replace_price=True no_outer_card=True %}
       {% if object.is_posted %}
       <div class="d-flex gap-4 px-3 py-2 border-top text-muted small">
         <div>Выручка: <b>{{ object.total|floatformat:2|intcomma }} ₽</b></div>
@@ -94,7 +94,7 @@
     {% if doc_tasks.enabled %}<div class="tab-pane fade" id="tab-tasks" role="tabpanel">{% include "tasks/_document_tasks.html" with doc_tasks=doc_tasks %}</div>{% endif %}
   </div>
   {% endwith %}{% else %}
-  {% include "documents/_line_table.html" with serial_mode="pick" show_stock=True show_price=True show_vat=True show_discount=True price_source="sale" %}
+  {% include "documents/_line_table.html" with serial_mode="pick" show_stock=True show_price=True show_vat=True show_discount=True price_source="sale" replace_price=True %}
   <p class="text-muted small mt-2 mb-0">Задачу по документу можно поставить после его сохранения.</p>
   {% endif %}
 </form>

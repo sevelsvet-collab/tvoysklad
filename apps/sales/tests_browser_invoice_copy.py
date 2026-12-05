@@ -315,8 +315,8 @@ class CopyBrowserTests(BrowserWorld):
         self.page.locator(".ac-menu:not(.d-none) .ac-item", has_text="Розетка").click()
         self.save()
         copy, = self.copies()
-        # цена и скидка строки остались из исходного счёта: ценой каталога не заменены
-        self.assertEqual(self.rows_of(copy), [self.ROWS[0], ("Розетка", "3.000", "100.00", "33.333")])
+        # замена товара: цена — новой позиции из каталога, количество и скидка строки — из исходного счёта
+        self.assertEqual(self.rows_of(copy), [self.ROWS[0], ("Розетка", "3.000", "5.00", "33.333")])
         self.assertTrue(other.is_active)
         self.lamp.refresh_from_db()
         self.assertFalse(self.lamp.is_active)

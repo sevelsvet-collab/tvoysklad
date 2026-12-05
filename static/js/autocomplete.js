@@ -52,6 +52,7 @@
       this.lastLabel = this.textInput.value;
       this.timer = null;
       this.searchRequest = 0;  // номер последнего запроса: опоздавшие ответы не учитываются
+      this.selections = 0;     // номер последнего выбора: опоздавший выбор по id его не отменяет
       this.searchPending = false;  // поиск ещё идёт: список не соответствует введённому
       this.enterWaiting = false;   // Enter нажат раньше ответа — выбор после него
       this.navigatedId = null;     // товар, выбранный стрелками: ответ поиска его не сбрасывает
@@ -94,9 +95,18 @@
     }
 
     // Выбрать значение по id — например, товар, только что созданный в карточке.
-    // Возвращает, удалось ли; сбой запроса — исключение.
+    // Возвращает, удалось ли; сбой запроса — исключение. Если, пока шёл запрос,
+    // в поле уже выбрали другое значение, ответ опоздал: ничего не меняется, 'stale'.
     async selectById(id) {
-      const item = await this.fetchById(id);
+      const selection = this.selections;
+      let item;
+      try {
+        item = await this.fetchById(id);
+      } catch (e) {
+        if (this.selections !== selection) return 'stale';
+        throw e;
+      }
+      if (this.selections !== selection) return 'stale';
       if (!item) return false;
       this.choose(item);
       return true;
@@ -314,6 +324,7 @@
 
     choose(item) {
       if (!item) return;
+      this.selections += 1;
       this.clearError();
       this.valueInput.value = item.id;
       this.textInput.value = item.label || item.name;

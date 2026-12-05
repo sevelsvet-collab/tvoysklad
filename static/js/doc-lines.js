@@ -252,11 +252,49 @@
     delete price.dataset.priceManual;
   }
 
+  // Замена товара в строке продажи (data-replace-price="product" у таблицы): цена
+  // прежнего товара — и сохранённая, и введённая вручную — к новому не относится.
+  // Берётся цена нового товара из того же источника, что и при выборе; 0 в карточке
+  // не отличается от «цена не указана» — тогда поле пустое и подсказка: цену вводит
+  // пользователь, в том числе 0. Пустую цену не принимает сервер.
+  function priceIsKnown(value) {
+    return value !== undefined && value !== null && String(value).trim() !== '' && !!parseFloat(value);
+  }
+
+  function showPriceHint(tr, show) {
+    var price = tr.querySelector('.line-price');
+    var hint = tr.querySelector('.line-price-hint');
+    if (!show) {
+      if (hint) hint.remove();
+      return;
+    }
+    if (!price || hint) return;
+    hint = document.createElement('div');
+    hint.className = 'line-price-hint text-danger small mt-1';
+    hint.textContent = 'У товара не указана цена — введите цену (0 тоже можно)';
+    price.insertAdjacentElement('afterend', hint);
+  }
+
+  function applyReplacementPrice(tr, price, item) {
+    if (!price) return;
+    var known = priceIsKnown(item.price);
+    price.value = known ? item.price : '';
+    price.dataset.priceAuto = '1';
+    delete price.dataset.priceManual;
+    showPriceHint(tr, !known);
+  }
+
   function bindRow(tr, root) {
     var price = tr.querySelector('.line-price');
     var qty = tr.querySelector('.line-qty');
     var onBaseChange = bindDiscount(tr, root);
     bindProductView(tr);
+    var replacePrice = root.dataset.replacePrice === 'product';
+    var productField = tr.querySelector('.line-product');
+    // Товар, который сейчас в строке: выбор другого — замена, того же — нет
+    var lineProduct = productField ? productField.value : '';
+    // Строка вернулась с ошибкой без цены (после замены) — подсказка остаётся
+    if (replacePrice && lineProduct && price && price.value.trim() === '') showPriceHint(tr, true);
 
     var ac = tr.querySelector('.ac');
     if (ac) {
@@ -264,7 +302,11 @@
       ac.addEventListener('ac:select', function (e) {
         syncProductView(tr);
         var item = e.detail || {};
-        applyProductPrice(price, item);
+        var chosen = item.id === undefined || item.id === null ? '' : String(item.id);
+        var replaced = replacePrice && lineProduct !== '' && chosen !== lineProduct;
+        lineProduct = chosen;
+        if (replaced) applyReplacementPrice(tr, price, item);
+        else applyProductPrice(price, item);
         if (qty && !parseFloat(qty.value)) qty.value = 1;
         // НДС: у неплательщика — «Без НДС», у плательщика — ставка товара
         ac.dataset.productVat = item.vat_rate || '';
@@ -278,6 +320,7 @@
     if (price) price.addEventListener('input', function () {
       price.dataset.priceManual = '1';
       delete price.dataset.priceAuto;
+      showPriceHint(tr, false);
     });
     [qty, price].forEach(function (el) {
       if (el) el.addEventListener('input', function () {

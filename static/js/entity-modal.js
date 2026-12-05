@@ -107,7 +107,7 @@
         'Найдите его поиском по названию — создавать заново не нужно.');
     };
     ac._ac.selectById(data.id).then(function (selected) {
-      if (!selected) failed();
+      if (selected === false) failed();   // 'stale': в строке уже выбрали другое — оставить как есть
     }).catch(failed);
   }
 
@@ -140,8 +140,12 @@
     if (priceSource) params.set('price_source', priceSource);
     const row = ac.closest('tr');
     const price = row && row.querySelector('.line-price');
-    // В окно предлагаем только цену пользователя, не подставленную от прежнего товара
-    if (price && parseFloat(price.value) && !price.dataset.priceAuto) params.set('price', price.value);
+    // В окно предлагаем только цену пользователя, не подставленную от прежнего товара.
+    // При замене товара в продаже цена строки относится к прежнему товару — не предлагаем.
+    const lines = row && row.closest('.doc-lines');
+    const current = row && row.querySelector('.line-product');
+    const replacing = !!(lines && lines.dataset.replacePrice === 'product' && current && current.value);
+    if (price && !replacing && parseFloat(price.value) && !price.dataset.priceAuto) params.set('price', price.value);
     openEntityModal(base + '?' + params.toString(), {
       title: 'Новый товар',
       onSaved: function (data) { selectCreated(ac, data); },
