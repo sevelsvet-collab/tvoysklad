@@ -53,6 +53,7 @@
       this.timer = null;
       this.searchRequest = 0;  // номер последнего запроса: опоздавшие ответы не учитываются
       this.selections = 0;     // номер последнего выбора: опоздавший выбор по id его не отменяет
+      this.lookups = 0;        // номер последнего выбора по id: более ранний ответ его не опередит
       this.searchPending = false;  // поиск ещё идёт: список не соответствует введённому
       this.enterWaiting = false;   // Enter нажат раньше ответа — выбор после него
       this.navigatedId = null;     // товар, выбранный стрелками: ответ поиска его не сбрасывает
@@ -96,17 +97,20 @@
 
     // Выбрать значение по id — например, товар, только что созданный в карточке.
     // Возвращает, удалось ли; сбой запроса — исключение. Если, пока шёл запрос,
-    // в поле уже выбрали другое значение, ответ опоздал: ничего не меняется, 'stale'.
+    // в поле уже выбрали другое значение или начали выбирать другое по id, ответ
+    // опоздал: ничего не меняется, 'stale'.
     async selectById(id) {
       const selection = this.selections;
+      const lookup = ++this.lookups;
+      const stale = () => this.selections !== selection || this.lookups !== lookup;
       let item;
       try {
         item = await this.fetchById(id);
       } catch (e) {
-        if (this.selections !== selection) return 'stale';
+        if (stale()) return 'stale';
         throw e;
       }
-      if (this.selections !== selection) return 'stale';
+      if (stale()) return 'stale';
       if (!item) return false;
       this.choose(item);
       return true;

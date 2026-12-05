@@ -296,6 +296,21 @@
     // Строка вернулась с ошибкой без цены (после замены) — подсказка остаётся
     if (replacePrice && lineProduct && price && price.value.trim() === '') showPriceHint(tr, true);
 
+    // Товар может прийти позже, чем пользователь ушёл из поиска: созданный в окне —
+    // по ответу сервера, выбор по Enter — по ответу поиска. Цену, введённую вручную
+    // после ухода из поиска, такая подстановка не затирает. Порядок событий строки —
+    // по счётчику: уход из поиска и ввод цены получают возрастающие номера.
+    var step = 0, searchLeftAt = null, priceTypedAt = 0;
+    var search = tr.querySelector('.line-product-text');
+    if (search) {
+      search.addEventListener('focus', function () { searchLeftAt = null; });
+      search.addEventListener('blur', function () { searchLeftAt = ++step; });
+    }
+    function typedAfterLeavingSearch() {
+      return searchLeftAt !== null && priceTypedAt > searchLeftAt &&
+        !!price.dataset.priceManual && price.value.trim() !== '';
+    }
+
     var ac = tr.querySelector('.ac');
     if (ac) {
       ac.addEventListener('ac:label', function () { syncProductView(tr); });
@@ -305,8 +320,10 @@
         var chosen = item.id === undefined || item.id === null ? '' : String(item.id);
         var replaced = replacePrice && lineProduct !== '' && chosen !== lineProduct;
         lineProduct = chosen;
-        if (replaced) applyReplacementPrice(tr, price, item);
+        if (replaced && price && typedAfterLeavingSearch()) showPriceHint(tr, false);
+        else if (replaced) applyReplacementPrice(tr, price, item);
         else applyProductPrice(price, item);
+        searchLeftAt = null;
         if (qty && !parseFloat(qty.value)) qty.value = 1;
         // НДС: у неплательщика — «Без НДС», у плательщика — ставка товара
         ac.dataset.productVat = item.vat_rate || '';
@@ -320,6 +337,7 @@
     if (price) price.addEventListener('input', function () {
       price.dataset.priceManual = '1';
       delete price.dataset.priceAuto;
+      priceTypedAt = ++step;
       showPriceHint(tr, false);
     });
     [qty, price].forEach(function (el) {
