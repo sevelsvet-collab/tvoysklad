@@ -702,9 +702,12 @@ class ContractTests(TestCase):
     def test_field_error_not_duplicated(self):
         """Раньше «Обязательное поле» под контрагентом печаталось дважды."""
         resp = self.client.post(reverse("contract_create"), {})
-        # ровно по одному сообщению на каждое из четырёх обязательных полей
-        self.assertEqual(resp.content.decode().count(
-            '<div class="text-danger small">Обязательное поле.</div>'), 4)
+        # ровно по одному сообщению на каждое из четырёх обязательных полей; текст ошибки
+        # связан с полем по id «<id поля>_error» (aria-describedby)
+        import re
+        under_fields = re.findall(r'<div class="text-danger small" id="(id_\w+)_error">Обязательное поле\.</div>',
+                                  resp.content.decode())
+        self.assertEqual(sorted(under_fields), ["id_counterparty", "id_date", "id_organization", "id_template"])
 
     def test_pdf_blocks_structured(self):
         from apps.partners.contracts import build_contract_blocks

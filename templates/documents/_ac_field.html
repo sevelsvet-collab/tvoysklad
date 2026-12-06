@@ -4,6 +4,8 @@
 placeholder, ac_params (JSON-строка статических параметров).
 value_from_selected — скрытое значение берётся из selected, а не из поля: название и
 id тогда всегда одного контрагента (неизвестный id — пустое поле).
+mark_invalid — при ошибке выделить поле ввода и связать его с текстом ошибки
+(id «<id поля>_error»); без параметра вывод прежний.
 {% endcomment %}
 {% load l10n %}
 <div class="ac"
@@ -13,8 +15,8 @@ id тогда всегда одного контрагента (неизвест
   <input type="hidden" name="{{ field.html_name }}" id="{{ field.auto_id }}"
          value="{% if value_from_selected %}{{ selected.pk|default_if_none:''|unlocalize }}{% else %}{{ field.value|default_if_none:''|unlocalize }}{% endif %}" class="ac-value">
   <div class="input-group input-group-sm">
-    <input type="text" class="form-control ac-input"
-           placeholder="{{ placeholder|default:'Начните вводить название или ИНН' }}"
+    <input type="text" class="form-control ac-input{% if mark_invalid and field.errors %} is-invalid{% endif %}"
+           {% if mark_invalid and field.errors %}aria-invalid="true" aria-describedby="{{ field.auto_id }}_error" {% endif %}placeholder="{{ placeholder|default:'Начните вводить название или ИНН' }}"
            value="{% if selected %}{{ selected.name }}{% endif %}">
     {% if edit_url_name %}
     <button type="button" class="btn btn-outline-secondary ac-edit"
@@ -24,4 +26,4 @@ id тогда всегда одного контрагента (неизвест
     {% endif %}
   </div>
 </div>
-{% if field.errors %}<div class="text-danger small">{{ field.errors.0 }}</div>{% endif %}
+{% if field.errors %}<div class="text-danger small"{% if mark_invalid %} id="{{ field.auto_id }}_error"{% endif %}>{{ field.errors.0 }}</div>{% endif %}

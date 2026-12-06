@@ -93,6 +93,19 @@ class ContractForm(BootstrapFormMixin, forms.ModelForm):
             self.add_error("valid_to", "Дата окончания раньше даты начала")
         return cleaned
 
+    def full_clean(self):
+        super().full_clean()
+        # Поле с ошибкой выделено и связано с текстом ошибки под ним
+        # (partners/_contract_field_error.html — элемент с id «<id поля>_error»)
+        for name in self.errors:
+            if name not in self.fields:
+                continue
+            attrs = self.fields[name].widget.attrs
+            if "is-invalid" not in attrs.get("class", "").split():
+                attrs["class"] = (attrs.get("class", "") + " is-invalid").strip()
+            attrs["aria-invalid"] = "true"
+            attrs["aria-describedby"] = self[name].auto_id + "_error"
+
 
 class ContractTemplateForm(BootstrapFormMixin, forms.ModelForm):
     """Настройки шаблона: шапка договора и блок реквизитов.

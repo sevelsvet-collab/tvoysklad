@@ -1,9 +1,13 @@
 {% comment %}
 Вопросы конструктора договора. Работает и для нового договора (варианты
-по умолчанию), и для сохранённого (выбор пользователя).
-Ожидает: sections, template.
+по умолчанию), и для сохранённого (выбор пользователя), и после ошибки
+сохранения (то, что было отправлено, с ошибками пунктов).
+Ожидает: sections, template. У пункта: question, selected, custom_text, error, custom_error.
+constructor_template — вид договора, вопросы которого на странице: сервер не сохранит
+условия, если в поле выбран другой вид (apps/partners/contract_answers.py).
 {% endcomment %}
 {% load l10n %}
+{% if template %}<input type="hidden" name="constructor_template" value="{{ template.pk|unlocalize }}">{% endif %}
 {% if sections %}
 <div class="d-flex align-items-center gap-2 mb-2 flex-wrap">
   <h5 class="mb-0">Условия договора</h5>
@@ -17,8 +21,10 @@
   <div class="card-body py-2">
     {% for item in section.questions %}
     {% with q=item.question %}
-    <div class="py-2 {% if not forloop.last %}border-bottom{% endif %}">
-      <div class="fw-semibold small mb-1">{{ q.title }}</div>
+    <div class="py-2 contract-question {% if not forloop.last %}border-bottom{% endif %}{% if item.error %} border border-danger rounded px-2{% endif %}"
+         id="q{{ q.pk|unlocalize }}" role="radiogroup" aria-labelledby="qt{{ q.pk|unlocalize }}"
+         {% if item.error %}aria-invalid="true" aria-describedby="qerr{{ q.pk|unlocalize }}"{% endif %}>
+      <div class="fw-semibold small mb-1" id="qt{{ q.pk|unlocalize }}">{{ q.title }}</div>
       {% if q.help_text %}<div class="text-muted small mb-1">{{ q.help_text }}</div>{% endif %}
 
       {% for option in q.options.all %}
@@ -43,10 +49,13 @@
                id="custom{{ q.pk|unlocalize }}" {% if item.selected == "custom" %}checked{% endif %}>
         <label class="form-check-label" for="custom{{ q.pk|unlocalize }}">Свой вариант</label>
       </div>
-      <textarea name="custom_{{ q.pk|unlocalize }}" id="ctext{{ q.pk|unlocalize }}" rows="2"
-                class="form-control form-control-sm mt-1 {% if item.selected != 'custom' %}d-none{% endif %}"
-                placeholder="Напишите свою формулировку пункта">{{ item.custom_text }}</textarea>
+      <textarea name="custom_{{ q.pk|unlocalize }}" id="ctext{{ q.pk|unlocalize }}" rows="2" aria-label="Своя формулировка: {{ q.title }}"
+                class="form-control form-control-sm mt-1 {% if item.selected != 'custom' %}d-none{% endif %}{% if item.custom_error %} is-invalid{% endif %}"
+                {% if item.custom_error %}aria-invalid="true" aria-describedby="qerr{{ q.pk|unlocalize }}"{% endif %}
+                placeholder="Напишите свою формулировку пункта">
+{{ item.custom_text }}</textarea>{# перенос после тега браузер отбрасывает — текст с переноса в начале не теряется #}
       {% endif %}
+      {% if item.error %}<div class="text-danger small mt-1" id="qerr{{ q.pk|unlocalize }}">{{ item.error|capfirst }}</div>{% endif %}
     </div>
     {% endwith %}
     {% endfor %}

@@ -1,0 +1,2 @@
+{% comment %}Ошибка поля договора: текст под полем; id связывает его с полем (aria-describedby). Ожидает field.{% endcomment %}
+{% if field.errors %}<div class="text-danger small" id="{{ field.auto_id }}_error">{{ field.errors.0|capfirst }}</div>{% endif %}
