@@ -100,19 +100,23 @@
     // Подтверждённый выбор ждёт ответа сервера: товар, созданный в окне (selectById),
     // или Enter до ответа поиска. Новый такой выбор вытесняет прежний — ответ на прежний
     // уже ничего не меняет и ожидание не снимает. 'ac:waiting' — ожидание началось,
-    // 'ac:settled' — закончилось (detail.outcome: 'selected', 'failed' или 'cancelled').
-    // Табличная часть счёта и отгрузки на это время останавливает сохранение (doc-lines.js).
-    startWaiting() {
+    // 'ac:settled' — закончилось (detail.outcome: 'selected', 'failed', 'cancelled' или
+    // 'timeout'); detail.info — о чём ждали ({ created: название } у созданного товара).
+    // Табличная часть счёта и отгрузки на это время останавливает сохранение, ограничивает
+    // ожидание сроком и даёт его отменить (doc-lines.js).
+    startWaiting(info = {}) {
       this.waits += 1;
       this.waiting = this.waits;
-      this.root.dispatchEvent(new CustomEvent('ac:waiting', { detail: { op: this.waiting }, bubbles: true }));
+      this.waitInfo = info;
+      this.root.dispatchEvent(new CustomEvent('ac:waiting', { detail: { op: this.waiting, info }, bubbles: true }));
       return this.waiting;
     }
 
     stopWaiting(op, outcome) {
       if (!op || this.waiting !== op) return;
       this.waiting = 0;
-      this.root.dispatchEvent(new CustomEvent('ac:settled', { detail: { op, outcome }, bubbles: true }));
+      const info = this.waitInfo;
+      this.root.dispatchEvent(new CustomEvent('ac:settled', { detail: { op, outcome, info }, bubbles: true }));
     }
 
     // Enter до ответа поиска больше не ждёт ответа: поиск закрыт или сменились условия
@@ -122,19 +126,25 @@
       this.stopWaiting(op, outcome);
     }
 
-    // Отменить ждущий выбор (строку документа удалили): опоздавший ответ ничего не изменит
-    cancelWaiting() {
-      this.close();
-      this.stopWaiting(this.waiting, 'cancelled');
+    // Отменить ждущий выбор op (по умолчанию — текущий): строку удалили, пользователь
+    // отменил ожидание или вышел срок. Более новый выбор не трогается. Опоздавший ответ
+    // на отменённый уже ничего не изменит.
+    cancelWaiting(outcome = 'cancelled', op = this.waiting) {
+      if (!op || this.waiting !== op) return;
+      if (this.enterWaiting === op) {
+        this.enterWaiting = 0;
+        this.close(true);  // ответ поиска на этот Enter больше не учитывается
+      }
+      this.stopWaiting(op, outcome);
     }
 
-    // Выбрать значение по id — например, товар, только что созданный в карточке.
-    // Возвращает, удалось ли; сбой запроса — исключение. Если, пока шёл запрос,
-    // в поле уже выбрали другое значение или подтвердили другой выбор, ответ
-    // опоздал: ничего не меняется, 'stale'.
-    async selectById(id) {
+    // Выбрать значение по id — например, товар, только что созданный в карточке
+    // (name — его название для сообщений). Возвращает, удалось ли; сбой запроса —
+    // исключение. Если, пока шёл запрос, в поле уже выбрали другое значение, подтвердили
+    // другой выбор или ожидание отменили, ответ опоздал: ничего не меняется, 'stale'.
+    async selectById(id, name = '') {
       const selection = this.selections;
-      const op = this.startWaiting();
+      const op = this.startWaiting({ created: name });
       const stale = () => this.selections !== selection || this.waiting !== op;
       let item;
       try {
@@ -371,6 +381,7 @@
       if (!item) return;
       this.selections += 1;
       const waited = this.waiting;  // любой выбор завершает ожидание
+      const info = this.waitInfo;
       this.waiting = 0;
       this.clearError();
       this.valueInput.value = item.id;
@@ -379,7 +390,7 @@
       this.close();
       this.root.dispatchEvent(new CustomEvent('ac:select', { detail: item, bubbles: true }));
       if (waited) {
-        this.root.dispatchEvent(new CustomEvent('ac:settled', { detail: { op: waited, outcome: 'selected' }, bubbles: true }));
+        this.root.dispatchEvent(new CustomEvent('ac:settled', { detail: { op: waited, outcome: 'selected', info }, bubbles: true }));
       }
     }
 

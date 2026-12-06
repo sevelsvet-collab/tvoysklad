@@ -292,8 +292,57 @@
   // для нового. Пока выбор ждёт ответа, форма документа не отправляется; после ответа
   // пользователь сохраняет сам. При сбое или отмене цена строки возвращается к той,
   // что была до выбора.
-  var WAIT_TEXT = 'Дождитесь завершения выбора товара';
+  //
+  // Ожидание ограничено сроком WAIT_LIMIT_MS: дольше выбор не ждёт — он отменяется,
+  // как кнопкой «Отменить ожидание» в строке (она появляется, если ответ задерживается
+  // дольше WAIT_SHOW_MS, или сразу при попытке сохранить). Опоздавший ответ на
+  // отменённый выбор строку не меняет.
+  var WAIT_LIMIT_MS = 30000;
+  var WAIT_SHOW_MS = 1000;
+  var WAIT_TEXT = 'Дождитесь завершения выбора товара или отмените ожидание в строке.';
   var WAIT_DONE_TEXT = 'Выбор товара закончен. Документ ещё не сохранён — проверьте строки и сохраните его.';
+
+  // Почему выбор не попал в строку — под полем товара. Созданный в окне товар на сервере
+  // уже есть: повторно его не создавать, а найти поиском.
+  function waitEndText(info, outcome) {
+    var created = info && info.created !== undefined;
+    var name = created ? '«' + (info.created || '') + '» ' : '';
+    var why = outcome === 'timeout' ? 'сервер не ответил за ' + (WAIT_LIMIT_MS / 1000) + ' секунд' : 'ожидание отменено';
+    if (created) {
+      return 'Товар ' + name + 'создан, но в строку не подставлен: ' + why + '. ' +
+        'Перед повторным созданием проверьте каталог — найдите товар поиском по названию.';
+    }
+    return 'Выбор товара не завершён: ' + why + '. Строка не изменена.';
+  }
+
+  // «Ждём ответа сервера… Отменить ожидание» под полем товара. Кнопка отменяет только
+  // то ожидание, при котором появилась: более новое — своя кнопка.
+  function showWaitIndicator(tr, show) {
+    var el = tr.querySelector('.line-wait');
+    if (!show) {
+      if (el) el.remove();
+      return;
+    }
+    var ac = tr.querySelector('.ac');
+    var op = ac && ac._ac && ac._ac.waiting;
+    if (el || !op) return;
+    el = document.createElement('div');
+    el.className = 'line-wait small text-muted mt-1';
+    var text = document.createElement('span');
+    text.textContent = 'Ждём ответа сервера… ';
+    var cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'btn btn-link btn-sm p-0 align-baseline line-wait-cancel';
+    cancel.textContent = 'Отменить ожидание';
+    cancel.addEventListener('click', function () {
+      if (ac._ac.waiting !== op) return;
+      tr.dataset.waitCancelled = String(op);   // отменил пользователь — объясняем, что вышло
+      ac._ac.cancelWaiting('cancelled', op);
+    });
+    el.appendChild(text);
+    el.appendChild(cancel);
+    ac.insertAdjacentElement('afterend', el);
+  }
 
   function rowWaiting(tr) {
     var ac = tr.querySelector('.ac');
@@ -344,6 +393,10 @@
       // страницы; submit-once.js не заблокирует кнопки
       e.stopPropagation();
       setWaitMessage(waitMessage(form, true), true);
+      // В ждущих строках сразу видно, что ждём и как отменить
+      root.querySelectorAll('.line-row').forEach(function (tr) {
+        if (rowWaiting(tr)) showWaitIndicator(tr, true);
+      });
     }
     // Кнопки сохранения (и Enter в поле формы — браузер нажимает кнопку сам) проверяются
     // в фазе захвата, раньше обработчиков клика на странице. Фокус при нажатии остаётся
@@ -428,16 +481,40 @@
       if (changed && document.activeElement === price) price.select();
       if (onBaseChange) onBaseChange(); else recalc(root);
     }
+    // Срок ожидания и показ кнопки отмены — у каждого выбора свои: новый выбор
+    // начинает их заново, старые таймеры снимаются.
+    var limitTimer = null, showTimer = null;
+    function clearWaitTimers() {
+      clearTimeout(limitTimer);
+      clearTimeout(showTimer);
+      limitTimer = showTimer = null;
+    }
     if (replacePrice && ac && price) {
-      ac.addEventListener('ac:waiting', function () {
+      ac.addEventListener('ac:waiting', function (e) {
+        var op = (e.detail || {}).op;
         if (!beforeWait) beforeWait = priceState();
+        clearWaitTimers();
+        showWaitIndicator(tr, false);
+        if (ac._ac) ac._ac.clearError();     // сообщение о прежнем выборе к новому не относится
+        showTimer = setTimeout(function () { showWaitIndicator(tr, true); }, WAIT_SHOW_MS);
+        limitTimer = setTimeout(function () { ac._ac.cancelWaiting('timeout', op); }, WAIT_LIMIT_MS);
         refreshWaitMessage(root);
       });
       ac.addEventListener('ac:settled', function (e) {
+        var detail = e.detail || {};
         var state = beforeWait;
+        var byButton = detail.outcome === 'cancelled' && tr.dataset.waitCancelled === String(detail.op);
+        delete tr.dataset.waitCancelled;
         beforeWait = null;
-        // Сбой или отмена: в строке прежний товар — и цена прежняя, а не введённая для нового
-        if (state && (e.detail || {}).outcome !== 'selected') restorePrice(state);
+        clearWaitTimers();
+        showWaitIndicator(tr, false);
+        // Сбой, отмена, срок: в строке прежний товар — и цена прежняя, а не введённая для нового
+        if (state && detail.outcome !== 'selected') restorePrice(state);
+        // Срок вышел или ожидание отменили кнопкой — объясняем под полем товара. Уход из
+        // поиска после Enter и удаление строки, как и раньше, — без сообщения.
+        if ((byButton || detail.outcome === 'timeout') && isActiveRow(tr) && ac._ac) {
+          ac._ac.showError(waitEndText(detail.info, detail.outcome));
+        }
         refreshWaitMessage(root);
       });
     }
@@ -486,8 +563,9 @@
       }
       tr.classList.add('d-none');
       recalc(root);
-      // Строка удалена — её выбор больше не ждут: опоздавший ответ строку не изменит
-      if (replacePrice && ac && ac._ac) ac._ac.cancelWaiting();
+      // Строка удалена — её выбор больше не ждут (таймеры снимаются вместе с ожиданием):
+      // опоздавший ответ строку не изменит
+      if (replacePrice && ac && ac._ac) ac._ac.cancelWaiting('cancelled');
     });
   }
 

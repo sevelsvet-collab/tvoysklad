@@ -47,10 +47,31 @@
       el.addEventListener('hide.bs.modal', function () {
         if (current) current.closing = true;
       });
+      // Карточка в окне отправлена на сервер (не отменённая отправка формы POST) — до
+      // загрузки ответа. Закрытие окна в это время не значит, что сервер её не сохранил.
+      const frame = el.querySelector('.entity-frame');
+      frame.addEventListener('load', function () {
+        if (!current) return;
+        current.sending = false;
+        let win = null;
+        try { win = frame.contentWindow; } catch (e) { win = null; }
+        if (!win || win.location.href === 'about:blank') return;
+        const state = current;
+        win.addEventListener('submit', function (e) {
+          const form = e.target;
+          if (e.defaultPrevented || (form.method || '').toLowerCase() !== 'post') return;
+          const name = form.querySelector('[name=name]');
+          state.sending = true;
+          state.sentName = name ? name.value : '';
+        });
+      });
       el.addEventListener('hidden.bs.modal', function () {
-        el.querySelector('.entity-frame').src = 'about:blank';  // не мелькать старой карточкой
+        // Сначала окно перестаёт быть текущим: переход кадра на about:blank может сразу
+        // вызвать load, и отметка «карточка отправлена» не должна при этом сброситься
         const done = current;
         current = null;
+        el.querySelector('.entity-frame').src = 'about:blank';  // не мелькать старой карточкой
+        if (done && done.sending && done.onUnanswered) done.onUnanswered(done.sentName);
         if (done && done.onClose) done.onClose();
         if (pending) {
           const next = pending;
@@ -62,7 +83,8 @@
     return el;
   }
 
-  // openEntityModal(url, onClose) или openEntityModal(url, { title, onClose, onSaved })
+  // openEntityModal(url, onClose) или openEntityModal(url, { title, onClose, onSaved, onUnanswered })
+  // onUnanswered(название) — окно закрыли, пока карточка сохранялась и ответа ещё не было
   function openEntityModal(url, options) {
     if (current) {
       // Окно одно: новое откроется, когда прежнее закроется
@@ -77,7 +99,8 @@
     el.querySelector('.entity-frame').src = withToken(url, token);
     // Клик мимо окна не закрывает его: введённое в карточке не должно пропасть случайно
     const modal = bootstrap.Modal.getOrCreateInstance(el, { backdrop: 'static' });
-    current = { token: token, modal: modal, onClose: opts.onClose, onSaved: opts.onSaved };
+    current = { token: token, modal: modal, onClose: opts.onClose, onSaved: opts.onSaved,
+                onUnanswered: opts.onUnanswered, sending: false, sentName: '' };
     modal.show();
   }
   window.openEntityModal = openEntityModal;
@@ -93,6 +116,7 @@
     if (!frame || e.source !== frame.contentWindow || data.token !== current.token) return;
     const onSaved = current.onSaved;
     current.onSaved = null;
+    current.sending = false;    // ответ пришёл
     if (onSaved) {
       onSaved(data);
       closeCurrent();
@@ -106,7 +130,7 @@
       ac._ac.showError('Товар «' + (data.name || '') + '» создан, но подставить его в строку не удалось. ' +
         'Найдите его поиском по названию — создавать заново не нужно.');
     };
-    ac._ac.selectById(data.id).then(function (selected) {
+    ac._ac.selectById(data.id, data.name || '').then(function (selected) {
       if (selected === false) failed();   // 'stale': в строке уже выбрали другое — оставить как есть
     }).catch(failed);
   }
@@ -146,9 +170,16 @@
     const current = row && row.querySelector('.line-product');
     const replacing = !!(lines && lines.dataset.replacePrice === 'product' && current && current.value);
     if (price && !replacing && parseFloat(price.value) && !price.dataset.priceAuto) params.set('price', price.value);
+    // Счёт и отгрузка: окно закрыли, пока карточка сохранялась, — сервер мог успеть
+    // создать товар. Не обещаем обратного, не удаляем и не создаём заново сами.
+    const guarded = !!(lines && lines.dataset.replacePrice === 'product');
     openEntityModal(base + '?' + params.toString(), {
       title: 'Новый товар',
       onSaved: function (data) { selectCreated(ac, data); },
+      onUnanswered: !guarded || !ac._ac ? null : function (name) {
+        ac._ac.showError('Окно закрыто до ответа сервера: товар «' + (name || e.detail.name || '') +
+          '» мог успеть сохраниться. Перед повторным созданием проверьте каталог — найдите товар поиском по названию.');
+      },
     });
   });
 
