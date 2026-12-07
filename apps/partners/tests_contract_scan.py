@@ -158,10 +158,11 @@ class ScanFormTests(ScanWorld, TestCase):
 
     def test_contract_with_old_file_can_be_saved_again(self):
         contract = self.contract_with_file("old.html", PAGE)
-        response = self.client.post(reverse("contract_edit", args=[contract.pk]), self.data(comment="Правка"))
+        # правка — поле, которое есть на странице договора (комментария там нет)
+        response = self.client.post(reverse("contract_edit", args=[contract.pk]), self.data(place="Правка"))
         self.assertEqual(response.status_code, 302)
         contract.refresh_from_db()
-        self.assertEqual(contract.comment, "Правка")
+        self.assertEqual(contract.place, "Правка")
         self.assertEqual(contract.scan.name, "contracts/old.html")
 
     def test_contract_with_missing_file_can_be_saved_again(self):

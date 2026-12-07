@@ -231,6 +231,35 @@ class ErrorKeepsAnswersTests(ContractBrowserWorld):
         self.assertEqual(self.page.evaluate("document.activeElement.id"), "id_scan")
         self.assertNoPageProblems()
 
+    def test_edit_error_and_save_keep_fields_missing_from_page(self):
+        """Название и комментарий заданы в администрировании, на странице их нет:
+        ни ошибка, ни исправление с сохранением их не меняют."""
+        hidden = {"name": "Поставка станков, 2027", "comment": "Оригинал у юриста.\nНе продлевать без согласования."}
+        contract = Contract.objects.create(organization=self.org, counterparty=self.party, template=self.supply,
+                                           date="2026-12-06", place="Севастополь", **hidden)
+        sync_answers(contract)
+        picks = nonstandard_answers(self.supply)
+
+        self.open("contract_edit", contract.pk)
+        self.assertEqual(self.page.locator('#contract-form [name="name"], #contract-form [name="comment"]').count(), 0)
+        self.answer(picks)
+        self.fill_main(place="Симферополь", valid_from="2026-12-10", valid_to="2026-12-01")
+        self.save()
+        self.assertIn("Договор не сохранён", self.page.locator("#contract-errors").inner_text())
+        contract.refresh_from_db()
+        self.assertEqual((contract.name, contract.comment, contract.place),
+                         (hidden["name"], hidden["comment"], "Севастополь"))
+
+        self.page.locator("#id_valid_to").fill("2027-12-10")
+        self.save()
+        self.page.locator(".alert-success", has_text="Договор сохранён").wait_for()
+        contract.refresh_from_db()
+        self.assertEqual((contract.name, contract.comment, contract.place, str(contract.valid_to)),
+                         (hidden["name"], hidden["comment"], "Симферополь", "2027-12-10"))
+        self.page.reload()
+        self.assertAnswers(picks)
+        self.assertNoPageProblems()
+
 
 class KindSwitchTests(ContractBrowserWorld):
     def start_new_with_custom_text(self):

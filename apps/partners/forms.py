@@ -39,18 +39,25 @@ class BankAccountForm(BootstrapFormMixin, forms.ModelForm):
 
 
 class ContractForm(BootstrapFormMixin, forms.ModelForm):
-    """Карточка договора: шаблон, стороны, срок, суммы, скан."""
+    """Карточка договора: шаблон, стороны, срок, суммы, скан.
+
+    Поля формы — ровно те, что выводит страница договора (partners/contract_form.html).
+    Поле формы, которого нет на странице, при каждом сохранении получало бы пустое
+    значение. Название и комментарий договора на странице не правятся — их задают в
+    администрировании (карточка контрагента → договоры); форма их не трогает, а новый
+    договор получает значения модели по умолчанию.
+    """
 
     class Meta:
         model = Contract
         fields = [
-            "template", "date", "number", "place", "name", "organization", "counterparty", "subject",
+            "template", "date", "number", "place", "organization", "counterparty", "subject",
             "valid_from", "valid_to", "is_perpetual", "auto_renew",
             "amount", "payment_delay_days", "prepayment_percent",
             "delivery_place", "delivery_days", "warranty_months",
             "penalty_rate", "penalty_cap_percent", "claim_days",
             "goods_condition", "goods_details",
-            "scan", "comment",
+            "scan",
         ]
         widgets = {
             "goods_details": forms.Textarea(attrs={"rows": 2}),
@@ -58,7 +65,6 @@ class ContractForm(BootstrapFormMixin, forms.ModelForm):
             "valid_from": forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"),
             "valid_to": forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"),
             "subject": forms.Textarea(attrs={"rows": 2}),
-            "comment": forms.Textarea(attrs={"rows": 2}),
             "scan": forms.ClearableFileInput(attrs={"accept": ",".join(SCAN_EXTENSIONS)}),
         }
 
