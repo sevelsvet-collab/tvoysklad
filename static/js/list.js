@@ -81,3 +81,92 @@
   // Возврат на страницу: браузер восстанавливает отметки, а submit-once.js включает кнопки
   window.addEventListener('pageshow', refreshSelection);
 })();
+
+// Запоминаемые списки (apps/core/listing.py, таблица с data-list-key): возврат из карточки
+// по «Закрыть» (адрес списка с #row-<id>) или кнопкой «Назад» браузера — та же прокрутка
+// и подсвеченная строка, из которой открывали карточку.
+//   • Фильтры, сортировку, страницу и размер страницы хранит адрес списка; здесь — только
+//     прокрутка и id строки (sessionStorage): у каждой вкладки свои, ключ — пользователь и
+//     полное состояние списка. Содержимое документов и отметки строк не сохраняются.
+//   • Хранилище недоступно или с ошибкой — навигация работает: строка из #row-<id>
+//     прокручивается к середине экрана, прокрутку после «Назад» восстанавливает браузер.
+//   • Строки больше нет (документ удалён, не подходит под фильтр) — прежняя прокрутка.
+//   • Список не берётся из кэша: страница, восстановленная из кэша браузера (bfcache),
+//     перезагружается, чтобы показать текущие данные. Отметки строк, которые браузер
+//     восстанавливает по порядку полей, снимаются: строки могли смениться, и отметка
+//     попала бы на другой документ.
+(function () {
+  const table = document.querySelector('table[data-list-key]');
+  if (!table) return;
+  const key = 'sklad:list:' + (table.dataset.listUser || '') + ':' + location.pathname + '?' + table.dataset.listKey;
+  const store = (function () {
+    try {
+      const s = window.sessionStorage;
+      s.setItem('sklad:probe', '1');
+      s.removeItem('sklad:probe');
+      return s;
+    } catch (e) { return null; }
+  })();
+  let lastRow = null;
+  // «Назад», «Вперёд» или обновление: браузер восстанавливает прокрутку и отметки строк
+  const nav = performance.getEntriesByType ? performance.getEntriesByType('navigation')[0] : null;
+  const again = !!nav && (nav.type === 'back_forward' || nav.type === 'reload');
+
+  function read() {
+    if (!store) return null;
+    try {
+      const saved = JSON.parse(store.getItem(key) || 'null');
+      return saved && typeof saved.y === 'number' ? saved : null;
+    } catch (e) { return null; }
+  }
+  function save() {
+    if (!store) return;
+    try { store.setItem(key, JSON.stringify({ y: Math.round(window.scrollY), row: lastRow })); } catch (e) { /* нет места */ }
+  }
+  function findRow(id) {
+    return id && /^[0-9]+$/.test(String(id)) ? table.querySelector('tr[data-row-id="' + id + '"]') : null;
+  }
+  function visible(row) {
+    const r = row.getBoundingClientRect();
+    return r.top >= 0 && r.bottom <= window.innerHeight;
+  }
+
+  // строка, из которой уходим в карточку (клик по строке или по ссылке в ней)
+  document.addEventListener('click', (e) => {
+    const row = e.target.closest('tr[data-row-id]');
+    if (row && table.contains(row)) { lastRow = row.dataset.rowId; save(); }
+  }, true);
+  window.addEventListener('pagehide', save);
+
+  if (store && 'scrollRestoration' in history) history.scrollRestoration = 'manual';
+
+  function clearChecks() {
+    const all = document.querySelector('[data-list-select-all]');
+    if (!all || !document.querySelector('.list-check:checked, [data-list-select-all]:checked')) return;
+    all.checked = false;
+    all.dispatchEvent(new Event('change', { bubbles: true }));      // снимет все и обновит счётчик
+  }
+  window.addEventListener('pageshow', (e) => {
+    if (e.persisted) location.reload();         // копия из кэша браузера — загрузить текущие данные
+    else if (again) clearChecks();
+  });
+
+  function restore() {
+    if (again) clearChecks();
+    const saved = read();
+    const hash = /^#row-([0-9]+)$/.exec(location.hash);
+    if (!hash && !again) return;
+    // «Назад» и обновление — строка, из которой ушли последней (адрес мог остаться от
+    // прошлого «Закрыть»); переход по «Закрыть» — строка из адреса
+    const row = again ? findRow(saved && saved.row) || findRow(hash && hash[1]) : findRow(hash[1]);
+    // сразу, без плавной прокрутки (Bootstrap включает её для всей страницы) — как браузер
+    if (saved) window.scrollTo({ top: saved.y, left: 0, behavior: 'instant' });
+    if (row) {
+      lastRow = row.dataset.rowId;
+      row.classList.add('list-row-return');
+      if (!visible(row)) row.scrollIntoView({ block: 'center', behavior: 'instant' });
+    }
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', restore);
+  else restore();
+})();

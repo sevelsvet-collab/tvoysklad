@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% load humanize %}
 {% load l10n %}
+{% load list_nav %}
 {% block title %}Счета покупателям — Склад{% endblock %}
 {% block page_title %}Счета покупателям{% endblock %}
 {% block page_actions %}
@@ -15,29 +16,30 @@
   {% csrf_token %}
   <div class="card">
     <div class="table-responsive">
-      <table class="table table-hover align-middle mb-0 small list-table" id="inv-table">
+      <table class="table table-hover align-middle mb-0 small list-table" id="inv-table"
+             data-list-key="{{ list_query }}" data-list-user="{{ request.user.pk|unlocalize }}">
         <thead class="table-light">
           <tr>
             <th style="width:32px;">
               <input type="checkbox" class="form-check-input" data-list-select-all aria-label="Выбрать все">
             </th>
-            <th data-col="number">№</th>
-            <th data-col="time">Время</th>
-            <th data-col="customer">Контрагент</th>
-            <th data-col="organization">Организация</th>
-            <th data-col="warehouse">Со склада</th>
+            <th data-col="number"{% sort_aria "number" %}>{% sort_link "number" "№" %}</th>
+            <th data-col="time"{% sort_aria "date" %}>{% sort_link "date" "Время" %}</th>
+            <th data-col="customer"{% sort_aria "customer" %}>{% sort_link "customer" "Контрагент" %}</th>
+            <th data-col="organization"{% sort_aria "organization" %}>{% sort_link "organization" "Организация" %}</th>
+            <th data-col="warehouse"{% sort_aria "warehouse" %}>{% sort_link "warehouse" "Со склада" %}</th>
             <th data-col="total"   class="text-end">Сумма</th>
             <th data-col="due_date">План. дата оплаты</th>
             <th data-col="paid"    class="text-end">Оплачено</th>
             <th data-col="unpaid"  class="text-end">Не оплачено</th>
             <th data-col="shipped" class="text-end">Отгружено</th>
             <th data-col="comment">Комментарий</th>
-            <th data-col="status">Статус</th>
+            <th data-col="status"{% sort_aria "status" %}>{% sort_link "status" "Статус" %}</th>
           </tr>
         </thead>
         <tbody>
           {% for inv in invoices %}
-          <tr class="inv-row" data-url="{% url 'invoice_edit' inv.pk %}">
+          <tr class="inv-row" data-row-id="{{ inv.pk|unlocalize }}" data-url="{% url 'invoice_edit' inv.pk %}?back={{ back_from_list|urlencode }}">
             <td class="ps-2 list-check-col">
               <input type="checkbox" name="ids" value="{{ inv.pk|unlocalize }}" class="form-check-input list-check" aria-label="Выбрать">
             </td>
@@ -46,7 +48,7 @@
               {{ inv.date|date:"d.m" }}<br>
               <span style="font-size:11px;">{{ inv.time|time:"H:i" }}</span>
             </td>
-            <td data-col="customer">{{ inv.customer.name }}</td>
+            <td data-col="customer">{% party_link inv.customer inv.pk %}</td>
             <td data-col="organization" class="text-muted">{{ inv.organization.name }}</td>
             <td data-col="warehouse" class="text-muted">{{ inv.warehouse.name }}</td>
             <td data-col="total" class="text-end fw-semibold">{{ inv.row_total|floatformat:2|intcomma }}</td>

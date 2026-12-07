@@ -17,7 +17,7 @@ from apps.core import return_to, roles, submit_once
 from apps.core.constants import DOC_STATUS_CHOICES
 from apps.core.bulk import bulk_delete_view
 from apps.core.listing import (
-    ChoiceFilter, FilteredListMixin, PeriodFilter, TextFilter, delete_action, organizations,
+    ChoiceFilter, FilteredListMixin, PeriodFilter, TextFilter, delete_action, document_sort_fields, organizations,
 )
 from apps.core.permissions import RoleRequiredMixin, role_required
 from apps.core.protection import concurrent_reason, protected_reason
@@ -105,14 +105,18 @@ class PaymentListView(FilteredListMixin, RoleRequiredMixin, ListView):
         ChoiceFilter("refund", "Возвраты покупателям", choices=REFUND_STATES, apply=_by_refund),
     ]
     bulk_actions = [delete_action("payment_bulk_delete", "платежи")]
+    # запоминаемое состояние списка и сортировка по столбцам (apps/core/listing.py);
+    # карточка, открытая из строки, закрывается в этот же список (back_from_list)
+    list_section = "payments"
+    sort_fields = document_sort_fields(kind=("kind",), counterparty="counterparty", account="account",
+                                       amount=("amount", True))
+    default_sort = "-date"
 
     def get_queryset(self):
         return self.filter_queryset(Payment.objects.select_related("counterparty", "account", "organization"))
 
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
-        # карточка, открытая из списка, закрывается в этот же список — с фильтрами и страницей
-        ctx["back_from_list"] = return_to.list_value(self.request)
         ids = [payment.pk for payment in ctx["payments"]]
         ctx["old_refunds"] = set(LegacyRefund.objects.filter(payment_id__in=ids, closed_at__isnull=True)
                                  .values_list("payment_id", flat=True))
@@ -125,6 +129,11 @@ def _number(value):
     return int(text) if text.isascii() and text.isdigit() and len(text) <= 18 else 0
 
 
+def payment_return_to(request, pk=None):
+    """Куда ведёт «Закрыть» платежа (apps/core/return_to.py); pk — сам открытый платёж."""
+    return return_to.ReturnTo(request, "payment_list", own=("payment", pk) if pk else None, section="payments")
+
+
 class PaymentEditBase(RoleRequiredMixin):
     allowed_roles = MONEY_ROLES
     model = Payment
@@ -134,7 +143,7 @@ class PaymentEditBase(RoleRequiredMixin):
     @cached_property
     def return_to(self):
         """Куда ведёт «Закрыть»: место возврата из адреса карточки (apps/core/return_to.py)."""
-        return return_to.ReturnTo(self.request, "payment_list")
+        return payment_return_to(self.request, self.kwargs.get("pk"))
 
     def get_success_url(self):
         # после сохранения остаёмся на карточке с тем же местом возврата
@@ -153,6 +162,9 @@ class PaymentEditBase(RoleRequiredMixin):
         ctx["submit_token"] = submit_once.new_token()
         ctx["close_url"] = self.return_to.url
         ctx["return_query"] = self.return_to.query        # для «Провести», «Снять», «Удалить»
+        # «Перейти в карточку контрагента»: «Закрыть» контрагента вернёт в этот платёж
+        ctx["counterparty_open"] = return_to.counterparty_open(
+            self.request.user, ("payment", self.object.pk) if self.object else None, self.return_to.value)
         ctx["refund_errors"] = self.refund_errors
         if kind == Payment.KIND_OUT:
             ctx.update(self._refund_context(ctx["form"]))
@@ -292,7 +304,7 @@ class PaymentUpdateView(PaymentEditBase, UpdateView):
 @role_required(*MONEY_ROLES)
 def payment_post(request, pk):
     payment = get_object_or_404(Payment, pk=pk)
-    back = return_to.ReturnTo(request, "payment_list")
+    back = payment_return_to(request, pk)
     try:
         payment.post()
     except PaymentError as exc:
@@ -312,14 +324,14 @@ def payment_unpost(request, pk):
         messages.error(request, f"Платёж не снят с проведения: {exc}")
     else:
         messages.info(request, f"{payment} — снят с проведения")
-    return redirect(return_to.ReturnTo(request, "payment_list").card_url("payment_edit", pk))
+    return redirect(payment_return_to(request, pk).card_url("payment_edit", pk))
 
 
 @require_POST
 @role_required(*MONEY_ROLES)
 def payment_delete(request, pk):
     payment = get_object_or_404(Payment, pk=pk)
-    back = return_to.ReturnTo(request, "payment_list")
+    back = payment_return_to(request, pk)
     try:
         payment.delete()    # оплату счёта пересчитывает сам платёж, в той же транзакции
     except ProtectedError as exc:

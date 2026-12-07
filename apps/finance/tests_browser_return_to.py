@@ -122,5 +122,7 @@ class ReturnToInvoiceBrowserTests(BrowserWorld):
         self.click_and_wait(page, page.locator(f'tr[data-url^="{reverse("payment_edit", args=[payment.pk])}"] td')
                             .nth(1))
         self.close(page)
-        self.assertEqual(page.url, self.live_server_url + reverse("payment_list") + "?status=draft")
+        # список с тем же фильтром (и размером страницы) — к строке платежа
+        self.assertEqual(page.url, self.live_server_url + reverse("payment_list")
+                         + f"?status=draft&per_page=20#row-{payment.pk}")
         self.assertNoPageProblems()

@@ -470,3 +470,36 @@
   document.addEventListener('DOMContentLoaded', () => init(document));
   init(document);
 })();
+
+// Кнопка «Перейти в карточку контрагента» рядом с полем (templates/documents/_ac_field.html,
+// параметр open): ведёт к выбранному сейчас контрагенту, без выбора — неактивна.
+(function () {
+  function sync(root) {
+    const link = root && root.querySelector('.ac-open');
+    if (!link) return;
+    const value = root.querySelector('.ac-value');
+    const id = value ? value.value : '';
+    const ok = /^[0-9]{1,12}$/.test(id);
+    if (ok) {
+      link.href = link.dataset.openBase.replace(/\/0\/$/, '/' + id + '/') + (link.dataset.openQuery || '');
+      link.classList.remove('disabled');
+      link.removeAttribute('aria-disabled');
+      link.removeAttribute('tabindex');
+    } else {
+      link.setAttribute('href', '#');
+      link.classList.add('disabled');
+      link.setAttribute('aria-disabled', 'true');
+      link.setAttribute('tabindex', '-1');
+    }
+  }
+  ['ac:select', 'ac:clear'].forEach((name) => {
+    document.addEventListener(name, (e) => sync(e.target.closest ? e.target.closest('.ac') : null));
+  });
+  document.addEventListener('click', (e) => {
+    const link = e.target.closest('.ac-open.disabled');
+    if (link) e.preventDefault();
+  });
+  function all() { document.querySelectorAll('.ac').forEach(sync); }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', all);
+  else all();
+})();

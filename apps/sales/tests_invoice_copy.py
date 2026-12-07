@@ -252,8 +252,9 @@ class EntryTests(CopyTestCase):
                 response = self.list_copy(ids, query)
                 self.assertIn(said, texts(response))
                 url = urlsplit(response["Location"])
+                # список передаёт своё полное состояние: размер страницы есть всегда, первая страница — без номера
                 self.assertEqual((url.path, parse_qs(url.query)),
-                                 (reverse("invoice_list"), {"status": ["draft"], "q": ["Покупатель"], "page": ["1"]}))
+                                 (reverse("invoice_list"), {"status": ["draft"], "q": ["Покупатель"], "per_page": ["20"]}))
         self.assertEqual(self.client.get(reverse("invoice_copy_selected")).status_code, 405)
         self.assertEqual(self.snapshot(), before)
 
@@ -720,9 +721,9 @@ class ReturnTests(CopyTestCase):
         self.assertEqual(self.client.post(delete.replace("&amp;", "&"))["Location"], self.card(self.source))
 
     def test_from_list_back_to_same_filters_and_page(self):
-        for _ in range(12):
+        for _ in range(24):
             self.make_invoice(lines=False)
-        params = {"q": "Покупатель", "status": "draft", "per_page": "10", "page": "2", "partner": "Покуп",
+        params = {"q": "Покупатель", "status": "draft", "per_page": "20", "page": "2", "partner": "Покуп",
                   "date_from": "2026-01-01"}
         query = "?" + "&".join(f"{k}={quote(v)}" for k, v in params.items())
         opened = self.list_copy([self.source.pk], query)["Location"]
@@ -743,7 +744,7 @@ class ReturnTests(CopyTestCase):
         long = "Общество с ограниченной ответственностью «Ромашка»"
         opened = self.list_copy([self.source.pk], f"?partner={quote(long)}&q={quote(long)}&page=1")["Location"]
         close = parse_qs(urlsplit(close_url(self.client.get(opened))).query)
-        self.assertEqual(close, {"partner": [long], "q": [long], "page": ["1"]})
+        self.assertEqual(close, {"partner": [long], "q": [long], "per_page": ["20"]})   # первая страница — без номера
         # слишком длинные — просто список, без обрезанных фильтров
         huge = quote("ы" * 190)
         opened = self.list_copy([self.source.pk], f"?partner={huge}&q={huge}")["Location"]
@@ -758,7 +759,9 @@ class ReturnTests(CopyTestCase):
             with self.subTest(back=back):
                 for url in (reverse("invoice_copy", args=[self.source.pk]), self.card(self.source)):
                     response = self.client.get(url, {"back": back})
-                    self.assertEqual(close_url(response), reverse("invoice_list"))
+                    # «list?next=…» — это просто «список» (чужой параметр отброшен): из карточки — к её строке
+                    row = f"#row-{self.source.pk}" if back.startswith("list?") and url == self.card(self.source) else ""
+                    self.assertEqual(close_url(response), reverse("invoice_list") + row)
 
     def test_return_is_kept_out_of_created_invoice(self):
         """Место возврата — только навигация: чужой счёт в back ничего в копии не меняет."""

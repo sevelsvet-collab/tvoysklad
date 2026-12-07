@@ -1,8 +1,11 @@
 {% comment %}
 Низ списка: слева — сколько показано, справа — страницы и «по [50]».
 Ожидает: page_obj, per_page, per_page_options, page_range, page_ellipsis (PageSizeMixin).
-Текущие фильтры сохраняются через тег {% querystring %}.
+Текущие фильтры сохраняются тегом page_query: у запоминаемого списка (list_section) — его
+полное состояние list_params (apps/core/listing.py), у остальных — параметры адреса.
+Смена размера страницы ведёт на первую страницу.
 {% endcomment %}
+{% load list_nav %}
 {% if page_obj.paginator.count %}
 <div class="list-footer d-flex justify-content-between align-items-center flex-wrap gap-2 mt-2">
   <div class="text-muted small">
@@ -12,10 +15,10 @@
     {% if page_obj.has_other_pages %}
     <ul class="pagination pagination-sm mb-0">
       <li class="page-item {% if not page_obj.has_previous %}disabled{% endif %}">
-        <a class="page-link" href="{% if page_obj.has_previous %}{% querystring page=1 %}{% else %}#{% endif %}" title="Первая">«</a>
+        <a class="page-link" href="{% if page_obj.has_previous %}{% page_query 1 %}{% else %}#{% endif %}" title="Первая">«</a>
       </li>
       <li class="page-item {% if not page_obj.has_previous %}disabled{% endif %}">
-        <a class="page-link" href="{% if page_obj.has_previous %}{% querystring page=page_obj.previous_page_number %}{% else %}#{% endif %}" title="Назад">‹</a>
+        <a class="page-link" href="{% if page_obj.has_previous %}{% page_query page_obj.previous_page_number %}{% else %}#{% endif %}" title="Назад">‹</a>
       </li>
       {% for num in page_range %}
         {% if num == page_ellipsis %}
@@ -23,19 +26,23 @@
         {% elif num == page_obj.number %}
           <li class="page-item active"><span class="page-link">{{ num }}</span></li>
         {% else %}
-          <li class="page-item"><a class="page-link" href="{% querystring page=num %}">{{ num }}</a></li>
+          <li class="page-item"><a class="page-link" href="{% page_query num %}">{{ num }}</a></li>
         {% endif %}
       {% endfor %}
       <li class="page-item {% if not page_obj.has_next %}disabled{% endif %}">
-        <a class="page-link" href="{% if page_obj.has_next %}{% querystring page=page_obj.next_page_number %}{% else %}#{% endif %}" title="Вперёд">›</a>
+        <a class="page-link" href="{% if page_obj.has_next %}{% page_query page_obj.next_page_number %}{% else %}#{% endif %}" title="Вперёд">›</a>
       </li>
       <li class="page-item {% if not page_obj.has_next %}disabled{% endif %}">
-        <a class="page-link" href="{% if page_obj.has_next %}{% querystring page=page_obj.paginator.num_pages %}{% else %}#{% endif %}" title="Последняя">»</a>
+        <a class="page-link" href="{% if page_obj.has_next %}{% page_query page_obj.paginator.num_pages %}{% else %}#{% endif %}" title="Последняя">»</a>
       </li>
     </ul>
     {% endif %}
     <form method="get" class="d-flex align-items-center gap-1 mb-0">
+      {% if list_section %}
+      {% for k, v in list_params.items %}{% if k != 'per_page' %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endif %}{% endfor %}
+      {% else %}
       {% for k, v in request.GET.items %}{% if k != 'per_page' and k != 'page' %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endif %}{% endfor %}
+      {% endif %}
       <label class="text-muted small mb-0" for="per-page-select">по</label>
       <select name="per_page" id="per-page-select" class="form-select form-select-sm per-page-select" onchange="this.form.submit()">
         {% for opt in per_page_options %}<option value="{{ opt }}" {% if opt == per_page %}selected{% endif %}>{{ opt }}</option>{% endfor %}

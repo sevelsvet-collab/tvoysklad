@@ -180,7 +180,9 @@ class TabsAndLaterOpeningTests(ReturnBase):
         self.assertTrue(link.startswith(reverse("payment_edit", args=[payment.pk])))
         close = urlsplit(close_url(self.client.get(link)))
         self.assertEqual(close.path, reverse("payment_list"))
-        self.assertEqual(parse_qs(close.query), {"status": ["draft"], "per_page": ["25"]})
+        # прежний размер 25 — ближайший из 20 / 50 / 100; возврат — к строке платежа
+        self.assertEqual(parse_qs(close.query), {"status": ["draft"], "per_page": ["50"]})
+        self.assertEqual(close.fragment, f"row-{payment.pk}")
 
     def test_repeated_submit_still_creates_one_payment(self):
         url = reverse("payment_create_in") + "?back=list"
@@ -192,7 +194,8 @@ class TabsAndLaterOpeningTests(ReturnBase):
         second = self.client.post(url, data)
         self.assertEqual(Payment.objects.filter(amount=Decimal("10")).count(), 1)
         self.assertEqual(second["Location"], first["Location"])
-        self.assertEqual(close_url(self.client.get(first["Location"])), reverse("payment_list"))
+        payment = Payment.objects.get(amount=Decimal("10"))
+        self.assertEqual(close_url(self.client.get(first["Location"])), reverse("payment_list") + f"#row-{payment.pk}")
 
 
     def test_long_filters_do_not_break_creation(self):

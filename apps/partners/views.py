@@ -8,10 +8,11 @@ from django.db.models import Q
 from django.http import HttpResponse, HttpResponseBadRequest, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse, reverse_lazy
+from django.utils.functional import cached_property
 from django.views.decorators.http import require_POST
 from django.views.generic import CreateView, FormView, ListView, UpdateView
 
-from apps.core import roles
+from apps.core import return_to, roles
 from apps.core.bulk import InvalidIds, back, refuse_ids, selected_ids
 from apps.core.forms import ImportForm
 from apps.core.listing import ChoiceFilter, FilteredListMixin, PeriodFilter, TextFilter, organizations
@@ -90,8 +91,15 @@ class CounterpartyEditBase(RoleRequiredMixin):
     template_name = "partners/counterparty_form.html"
     success_url = reverse_lazy("counterparty_list")
 
+    @cached_property
+    def return_to(self):
+        """Куда ведёт «Закрыть»: документ или список, откуда открыта карточка (параметр back,
+        apps/core/return_to.py); без него — список контрагентов."""
+        return return_to.ReturnTo(self.request, "counterparty_list")
+
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
+        ctx["close_url"] = self.return_to.url
         if "bank_formset" not in ctx:
             ctx["bank_formset"] = BankAccountFormSet(instance=self.object, prefix="banks")
         if "contact_formset" not in ctx:
@@ -126,11 +134,12 @@ class CounterpartyEditBase(RoleRequiredMixin):
             fs.instance = self.object
             fs.save()
         messages.success(self.request, "Контрагент сохранён")
-        # Остаёмся на карточке (не выбрасываем в список) — удобно дозаполнять
-        url = reverse("counterparty_edit", args=[self.object.pk])
+        # Остаёмся на карточке (не выбрасываем в список) — удобно дозаполнять;
+        # место возврата («Закрыть») сохраняется
+        query = self.return_to.query
         if self.request.GET.get("embed"):
-            url += "?embed=1"   # во встроенном режиме (в модалке документа) не теряем его
-        return redirect(url)
+            query += ("&" if query else "?") + "embed=1"   # во встроенном режиме (в модалке документа) не теряем его
+        return redirect(reverse("counterparty_edit", args=[self.object.pk]) + query)
 
 
 def _find_duplicates(form):

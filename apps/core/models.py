@@ -223,3 +223,23 @@ class SubmitToken(models.Model):
     class Meta:
         verbose_name = "Токен отправки формы"
         verbose_name_plural = "Токены отправки форм"
+
+
+class ListPreference(models.Model):
+    """Запомненный вид списка раздела у пользователя: фильтры, поиск, сортировка,
+    размер страницы (apps/core/listing.py, list_section представления списка).
+
+    Хранится на сервере, отдельно для каждого пользователя и раздела, поэтому
+    переживает перезагрузку и перезапуск браузера и не смешивается между
+    пользователями одного браузера. Номер страницы и прокрутка сюда не входят:
+    они свои у каждой вкладки (адрес списка и static/js/list.js)."""
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="list_preferences")
+    section = models.CharField(max_length=40)
+    query = models.CharField(max_length=2000, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Вид списка пользователя"
+        verbose_name_plural = "Виды списков пользователей"
+        constraints = [models.UniqueConstraint(fields=["user", "section"], name="list_preference_user_section")]

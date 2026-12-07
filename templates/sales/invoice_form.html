@@ -69,7 +69,7 @@
         <div class="col-md-4"><label class="form-label">Со склада</label>{{ form.warehouse }}
           {% if form.warehouse.errors %}<div class="text-danger small">{{ form.warehouse.errors.0 }}</div>{% endif %}</div>
         <div class="col-md-5"><label class="form-label">Покупатель</label>
-          {% include "documents/_ac_field.html" with field=form.customer selected=form.instance.customer search_url=cp_search_url create_url=cp_create_url create_label="Создать контрагента" ac_params='{"type": "customer"}' edit_url_name="counterparty_edit" %}
+          {% include "documents/_ac_field.html" with field=form.customer selected=form.instance.customer search_url=cp_search_url create_url=cp_create_url create_label="Создать контрагента" ac_params='{"type": "customer"}' edit_url_name="counterparty_edit" open=counterparty_open %}
         </div>
         <div class="col-md-4"><label class="form-label">Договор</label>{{ form.contract }}</div>
         <div class="col-md-3"><label class="form-label">План. дата оплаты</label>{{ form.due_date }}</div>

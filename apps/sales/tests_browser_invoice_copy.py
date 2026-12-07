@@ -9,6 +9,7 @@
 import re
 from decimal import Decimal
 from unittest import skipUnless
+from urllib.parse import parse_qs
 
 from django.db import connection
 from django.test import tag
@@ -98,6 +99,14 @@ class CopyBrowserTests(BrowserWorld):
 
     def address(self):
         return self.page.evaluate("location.pathname + location.search")
+
+    def list_address(self, query=None):
+        """Список и его параметры без учёта порядка: открытый сейчас или список с этим query."""
+        if query is None:
+            path, query = self.page.evaluate("[location.pathname, location.search]")
+        else:
+            path = reverse("invoice_list")
+        return path, parse_qs(query.lstrip("?"))
 
     def copies(self):
         return list(Invoice.objects.exclude(pk=self.source.pk).order_by("pk"))
@@ -197,14 +206,14 @@ class CopyBrowserTests(BrowserWorld):
     # ----- из списка
 
     def test_list_button_works_for_one_row_and_returns_to_same_list(self):
-        for _ in range(11):
+        for _ in range(21):
             self.make_invoice()
-        query = "?q=%D0%9A%D0%BE%D0%BD%D1%82%D1%80&status=draft&per_page=10&page=2"
+        query = "?q=%D0%9A%D0%BE%D0%BD%D1%82%D1%80&status=draft&per_page=20&page=2"
         self.open_list(query)
         menu = self.page.locator(".list-bulk-menu")
         copy = self.page.locator("button.list-bulk-single")
         checks = self.page.locator(".list-check")
-        self.assertEqual(checks.count(), 2)                                 # вторая страница: последние два из 12
+        self.assertEqual(checks.count(), 2)                                 # вторая страница: последние два из 22
         self.assertTrue(menu.is_disabled())
         self.assertTrue(copy.is_disabled())
         checks.nth(0).check()
@@ -224,9 +233,9 @@ class CopyBrowserTests(BrowserWorld):
 
         copy_chosen()
         self.close()
-        self.assertEqual(self.address(), reverse("invoice_list") + query)
+        self.assertEqual(self.list_address(), self.list_address(query))
         known = set(Invoice.objects.values_list("pk", flat=True))
-        self.assertEqual(len(known), 12)                                    # закрыли — ничего не создано
+        self.assertEqual(len(known), 22)                                    # закрыли — ничего не создано
         checks.nth(1).check()
         copy_chosen()
         self.save()
@@ -234,7 +243,7 @@ class CopyBrowserTests(BrowserWorld):
         self.assertEqual((self.path(), self.rows_of(created)),
                          (reverse("invoice_edit", args=[created.pk]), self.ROWS))
         self.close()
-        self.assertEqual(self.address(), reverse("invoice_list") + query)
+        self.assertEqual(self.list_address(), self.list_address(query))
         self.assertNoPageProblems()
 
     # ----- несохранённые правки исходного счёта

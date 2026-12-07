@@ -13,7 +13,7 @@ from apps.core import return_to, roles, submit_once
 from apps.core.based_on import create_based_on, create_return
 from apps.core.bulk import InvalidIds, bulk_delete_view, parse_ids, refuse_ids, selected_ids
 from apps.core.document_edit import LineDocumentMixin
-from apps.core.listing import FilteredListMixin, delete_action, document_filters
+from apps.core.listing import FilteredListMixin, delete_action, document_filters, document_sort_fields
 from apps.core.models import SubmitToken
 from apps.core.permissions import RoleRequiredMixin, role_required
 from apps.core.protection import concurrent_reason, protected_reason
@@ -51,6 +51,10 @@ class InvoiceListView(FilteredListMixin, RoleRequiredMixin, ListView):
         {"label": "Копировать", "url": "invoice_copy_selected", "icon": "bi-files", "single": True, "back": True},
         delete_action("invoice_bulk_delete", "счета"),
     ]
+    # запоминаемое состояние списка и сортировка по столбцам (apps/core/listing.py)
+    list_section = "invoices"
+    sort_fields = document_sort_fields(customer="customer", organization="organization", warehouse="warehouse")
+    default_sort = "-date"
 
     def get_queryset(self):
         qs = Invoice.objects.select_related("customer", "warehouse", "organization").prefetch_related(
@@ -79,32 +83,54 @@ class InvoiceListView(FilteredListMixin, RoleRequiredMixin, ListView):
 
 def invoice_return_to(request, pk=None):
     """Куда ведёт «Закрыть» счёта (apps/core/return_to.py); pk — сам открытый счёт."""
-    return return_to.ReturnTo(request, "invoice_list", own=("invoice", pk) if pk else None)
+    return return_to.ReturnTo(request, "invoice_list", own=("invoice", pk) if pk else None, section="invoices")
 
 
-class InvoiceEditBase(RoleRequiredMixin, LineDocumentMixin):
+def shipment_return_to(request, pk=None):
+    """Куда ведёт «Закрыть» отгрузки (apps/core/return_to.py); pk — сама открытая отгрузка."""
+    return return_to.ReturnTo(request, "shipment_list", own=("shipment", pk) if pk else None, section="shipments")
+
+
+class ReturnToMixin:
+    """Карточка документа с местом возврата: «Закрыть», сохранение и действия остаются
+    в той же цепочке возврата; «Перейти в карточку контрагента» вернётся в документ."""
+
+    card_kind = card_url_name = None
+
+    def make_return_to(self):
+        raise NotImplementedError
+
+    @cached_property
+    def return_to(self):
+        return self.make_return_to()
+
+    def get_edit_url(self):
+        # после сохранения остаёмся на карточке с тем же местом возврата
+        return self.return_to.card_url(self.card_url_name, self.object.pk)
+
+    def get_context_data(self, **kwargs):
+        ctx = super().get_context_data(**kwargs)
+        ctx["close_url"] = self.return_to.url
+        ctx["return_query"] = self.return_to.query        # для «Провести», «Снять», «Удалить»
+        saved = self.object.pk if self.object is not None and self.object.pk else None
+        ctx["counterparty_open"] = return_to.counterparty_open(
+            self.request.user, (self.card_kind, saved) if saved else None, self.return_to.value)
+        return ctx
+
+
+class InvoiceEditBase(RoleRequiredMixin, ReturnToMixin, LineDocumentMixin):
     allowed_roles = SALES_ROLES
     model = Invoice
     form_class = InvoiceForm
     formset_class = InvoiceLineFormSet
     template_name = "sales/invoice_form.html"
+    card_kind, card_url_name = "invoice", "invoice_edit"
 
-    @cached_property
-    def return_to(self):
+    def make_return_to(self):
         return invoice_return_to(self.request, self.kwargs.get("pk"))
 
     def get_success_url(self):
         return reverse("invoice_list")
-
-    def get_edit_url(self):
-        # после сохранения остаёмся на карточке с тем же местом возврата
-        return self.return_to.card_url("invoice_edit", self.object.pk)
-
-    def get_context_data(self, **kwargs):
-        ctx = super().get_context_data(**kwargs)
-        ctx["close_url"] = self.return_to.url
-        ctx["return_query"] = self.return_to.query        # для «Выставить», «Снять», «Удалить»
-        return ctx
 
 
 class InvoiceCreateView(InvoiceEditBase, CreateView):
@@ -375,38 +401,37 @@ class ShipmentListView(FilteredListMixin, RoleRequiredMixin, ListView):
     search_placeholder = "Номер, покупатель или комментарий"
     list_filters = document_filters("customer", "Покупатель")
     bulk_actions = [delete_action("shipment_bulk_delete", "отгрузки")]
+    # запоминаемое состояние списка и сортировка по столбцам (apps/core/listing.py)
+    list_section = "shipments"
+    sort_fields = document_sort_fields(customer="customer", warehouse="warehouse")
+    default_sort = "-date"
 
     def get_queryset(self):
         qs = Shipment.objects.select_related("customer", "warehouse", "organization").prefetch_related("lines")
         return self.filter_queryset(qs)
 
 
-class ShipmentCreateView(RoleRequiredMixin, LineDocumentMixin, CreateView):
+class ShipmentEditBase(RoleRequiredMixin, ReturnToMixin, LineDocumentMixin):
     allowed_roles = SHIP_ROLES
     model = Shipment
     form_class = ShipmentForm
     formset_class = ShipmentLineFormSet
     template_name = "sales/shipment_form.html"
+    card_kind, card_url_name = "shipment", "shipment_edit"
+
+    def make_return_to(self):
+        return shipment_return_to(self.request, self.kwargs.get("pk"))
 
     def get_success_url(self):
         return reverse("shipment_list")
 
-    def get_edit_url(self):
-        return reverse("shipment_edit", args=[self.object.pk])
+
+class ShipmentCreateView(ShipmentEditBase, CreateView):
+    pass
 
 
-class ShipmentUpdateView(RoleRequiredMixin, LineDocumentMixin, UpdateView):
-    allowed_roles = SHIP_ROLES
-    model = Shipment
-    form_class = ShipmentForm
-    formset_class = ShipmentLineFormSet
-    template_name = "sales/shipment_form.html"
-
-    def get_success_url(self):
-        return reverse("shipment_list")
-
-    def get_edit_url(self):
-        return reverse("shipment_edit", args=[self.object.pk])
+class ShipmentUpdateView(ShipmentEditBase, UpdateView):
+    pass
 
 
 @require_POST
@@ -418,36 +443,38 @@ def shipment_post(request, pk):
         messages.success(request, f"{shipment} — проведена")
     except Exception as exc:  # noqa: BLE001
         messages.error(request, f"Не удалось провести: {exc}")
-    return redirect("shipment_edit", pk=pk)
+    return redirect(shipment_return_to(request, pk).card_url("shipment_edit", pk))
 
 
 @require_POST
 @role_required(*SHIP_ROLES)
 def shipment_unpost(request, pk):
     shipment = get_object_or_404(Shipment, pk=pk)
+    card = shipment_return_to(request, pk).card_url("shipment_edit", pk)
     try:
         shipment.unpost()
     except StockError as exc:
         messages.error(request, f"Не удалось снять с проведения: {exc}")
-        return redirect("shipment_edit", pk=pk)
+        return redirect(card)
     messages.info(request, f"{shipment} — снята с проведения")
-    return redirect("shipment_edit", pk=pk)
+    return redirect(card)
 
 
 @require_POST
 @role_required(*SHIP_ROLES)
 def shipment_delete(request, pk):
     shipment = get_object_or_404(Shipment, pk=pk)
+    back = shipment_return_to(request, pk)
     try:
         shipment.delete()   # проведённый снимается с проведения — с проверкой остатков
     except StockError as exc:
         messages.error(request, f"Не удалось удалить: {exc}")
-        return redirect("shipment_edit", pk=pk)
+        return redirect(back.card_url("shipment_edit", pk))
     except ProtectedError as exc:       # проведение снятое при удалении откатилось вместе с ним
         messages.error(request, protected_reason(exc, "Отгрузка не удалена"))
-        return redirect("shipment_edit", pk=pk)
+        return redirect(back.card_url("shipment_edit", pk))
     messages.info(request, "Отгрузка удалена")
-    return redirect("shipment_list")
+    return redirect(back.url)                # туда, откуда открыта отгрузка (или в список)
 
 
 # ---------- Возвраты покупателей ----------

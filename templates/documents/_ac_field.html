@@ -6,6 +6,9 @@ value_from_selected — скрытое значение берётся из sele
 id тогда всегда одного контрагента (неизвестный id — пустое поле).
 mark_invalid — при ошибке выделить поле ввода и связать его с текстом ошибки
 (id «<id поля>_error»); без параметра вывод прежний.
+open — кнопка «Перейти в карточку контрагента» рядом с полем (apps/core/return_to.counterparty_open):
+обычная ссылка с местом возврата в документ; само поле ссылкой не становится. Ссылку
+под выбранного контрагента подставляет static/js/autocomplete.js; не выбран — кнопка неактивна.
 {% endcomment %}
 {% load l10n %}
 <div class="ac"
@@ -23,6 +26,17 @@ mark_invalid — при ошибке выделить поле ввода и с�
             data-edit-base="{% url edit_url_name 0 %}" title="Открыть карточку контрагента">
       <i class="bi bi-pencil"></i>
     </button>
+    {% endif %}
+    {% if open %}
+    <a class="btn btn-outline-secondary ac-open{% if not selected %} disabled{% endif %}"
+       href="{% if selected %}{% url open.url_name selected.pk %}{{ open.query }}{% else %}#{% endif %}"
+       data-open-base="{{ open.base }}" data-open-query="{{ open.query }}"
+       {% if open.new_tab %}target="_blank" rel="noopener"{% endif %}
+       {% if not selected %}aria-disabled="true" tabindex="-1"{% endif %}
+       title="Перейти в карточку контрагента{% if open.new_tab %} (в новой вкладке){% endif %}"
+       aria-label="Перейти в карточку контрагента">
+      <i class="bi bi-box-arrow-up-right"></i>
+    </a>
     {% endif %}
   </div>
 </div>

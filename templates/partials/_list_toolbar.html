@@ -2,12 +2,19 @@
 Панель списка как в МойСклад: «Фильтр», быстрый поиск, отмеченные строки и действия с ними,
 раскрывающаяся панель фильтров. Данные — из apps.core.listing.FilteredListMixin:
 list_filters, filters_active, bulk_actions, search_placeholder, keep_query.
+Запоминаемый список (list_section): list_hidden — сортировка и размер страницы в форме,
+list_search, reset_query — «Очистить» сбрасывает фильтры и поиск, но не сортировку и размер.
 Необязательно: show_columns=True — шестерёнка настройки столбцов (#col-settings).
 Строки с чекбоксами лежат в <form id="bulk-form" method="post"> (кнопки действий ссылаются на неё).
 {% endcomment %}
 <form method="get" id="list-filter-form" class="mb-2">
+  {% if list_section %}
+  {# запоминаемый список: сортировка и размер страницы остаются, страница — первая #}
+  {% for k, v in list_hidden %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+  {% else %}
   {% if request.GET.per_page %}<input type="hidden" name="per_page" value="{{ request.GET.per_page }}">{% endif %}
   {% if request.GET.group %}<input type="hidden" name="group" value="{{ request.GET.group }}">{% endif %}
+  {% endif %}
   <div class="list-toolbar d-flex align-items-center gap-2 flex-wrap">
     {% if list_filters %}
     <button type="button" class="btn btn-sm {% if filters_active %}btn-secondary{% else %}btn-outline-secondary{% endif %}"
@@ -16,7 +23,7 @@ list_filters, filters_active, bulk_actions, search_placeholder, keep_query.
     </button>
     {% endif %}
     <input type="search" name="q" class="form-control form-control-sm list-search"
-           placeholder="{{ search_placeholder|default:'Поиск' }}" value="{{ request.GET.q|default:'' }}">
+           placeholder="{{ search_placeholder|default:'Поиск' }}" value="{% if list_section %}{{ list_search }}{% else %}{{ request.GET.q|default:'' }}{% endif %}">
     {% if bulk_actions %}
     <div class="btn-group btn-group-sm list-bulk" title="Действия с отмеченными строками">
       <span class="btn btn-outline-secondary list-bulk-count" aria-label="Отмечено">0</span>
@@ -88,7 +95,12 @@ list_filters, filters_active, bulk_actions, search_placeholder, keep_query.
     </div>
     <div class="d-flex gap-2 mt-3">
       <button type="submit" class="btn btn-sm btn-success px-3">Найти</button>
+      {% if list_section %}
+      <a href="{{ request.path }}?{{ reset_query }}" class="btn btn-sm btn-outline-secondary"
+         title="Сбросить фильтры и поиск; сортировка и размер страницы останутся">Очистить</a>
+      {% else %}
       <a href="{{ request.path }}{% if keep_query %}?{{ keep_query }}{% endif %}" class="btn btn-sm btn-outline-secondary">Очистить</a>
+      {% endif %}
     </div>
   </div>
   {% endif %}

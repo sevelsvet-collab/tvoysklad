@@ -31,7 +31,7 @@
           {% if form.account.errors %}<div class="text-danger small">{{ form.account.errors.0 }}</div>{% endif %}</div>
         <div class="col-md-6"><label class="form-label">{% if is_incoming %}Плательщик{% else %}Получатель{% endif %}</label>
           {# Тип контрагента — по назначению для взаиморасчётов; при его смене — payment-counterparty.js #}
-          {% include "documents/_ac_field.html" with field=form.counterparty selected=form.selected_counterparty value_from_selected=True search_url=cp_search_url create_url=cp_create_url create_label="Создать контрагента" ac_params=form.counterparty_search_params %}
+          {% include "documents/_ac_field.html" with field=form.counterparty selected=form.selected_counterparty value_from_selected=True search_url=cp_search_url create_url=cp_create_url create_label="Создать контрагента" ac_params=form.counterparty_search_params open=counterparty_open %}
           {{ form.counterparty_rules|json_script:"payment-counterparty-rules" }}
         </div>
         {% if form.invoice %}

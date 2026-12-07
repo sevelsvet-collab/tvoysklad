@@ -183,6 +183,12 @@ body { background: #fff; }
 .filter-panel .period-links a:hover { text-decoration: underline; }
 .list-table tr[data-url] { cursor: pointer; }
 .list-table .list-check-col { width: 34px; }
+.list-table .list-sort { color: inherit; text-decoration: none; white-space: nowrap; }
+.list-table .list-sort:hover, .list-table .list-sort.active { color: var(--ms-blue); }
+.list-table .list-sort .bi { font-size: .7em; }
+/* строка, из которой открывали карточку (static/js/list.js) */
+.list-table tr.list-row-return > td { background-color: #fff6d6; box-shadow: inset 0 1px 0 #f0d77a, inset 0 -1px 0 #f0d77a; }
+.list-table tr.list-row-return > td:first-child { box-shadow: inset 3px 0 0 #e0a800, inset 0 1px 0 #f0d77a, inset 0 -1px 0 #f0d77a; }
 .list-footer .per-page-select { width: auto; }
 
 /* ---------- Задачи ---------- */
