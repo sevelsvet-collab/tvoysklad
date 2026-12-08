@@ -50,7 +50,7 @@ class ListPrintRolesTests(TestCase):
                      [("print_invoice_payment", invoice.pk), ("print_invoice_payment_qr", invoice.pk)]),
             "отгрузка": (("shipment_edit", shipment.pk), "shipment_list",
                          [("print_shipment_torg12", shipment.pk), ("print_shipment_act", shipment.pk),
-                          ("print_shipment_upd", shipment.pk)]),
+                          ("print_shipment_upd", shipment.pk), ("print_shipment_sales_receipt", shipment.pk)]),
             "возврат покупателя": (("customer_return_edit", customer_return.pk), "customer_return_list", []),
             "приёмка": (("receipt_edit", receipt.pk), "receipt_list", []),
             "возврат поставщику": (("supplier_return_edit", supplier_return.pk), "supplier_return_list", []),

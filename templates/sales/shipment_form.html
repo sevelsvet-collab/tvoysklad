@@ -21,9 +21,11 @@
           <li><a class="dropdown-item" target="_blank" href="{% url 'print_shipment_torg12' object.pk %}">ТОРГ-12 (PDF)</a></li>
           <li><a class="dropdown-item" target="_blank" href="{% url 'print_shipment_act' object.pk %}">Акт (PDF)</a></li>
           <li><a class="dropdown-item" target="_blank" href="{% url 'print_shipment_upd' object.pk %}">УПД (PDF)</a></li>
+          <li><a class="dropdown-item" target="_blank" href="{% url 'print_shipment_sales_receipt' object.pk %}">Товарный чек (PDF)</a></li>
           <li><hr class="dropdown-divider"></li>
           <li><a class="dropdown-item" target="_blank" href="{% url 'print_shipment_torg12' object.pk %}?fmt=html">ТОРГ-12 — просмотр (HTML)</a></li>
           <li><a class="dropdown-item" target="_blank" href="{% url 'print_shipment_upd' object.pk %}?fmt=html">УПД — просмотр (HTML)</a></li>
+          <li><a class="dropdown-item" target="_blank" href="{% url 'print_shipment_sales_receipt' object.pk %}?fmt=html">Товарный чек — просмотр (HTML)</a></li>
         </ul>
       </div>
     {% endif %}

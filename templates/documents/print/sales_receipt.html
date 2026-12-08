@@ -1,0 +1,117 @@
+{% extends "documents/print/base_print.html" %}
+{% load humanize %}
+{% block extra_style %}
+  /* Товарный чек. Поля листа задаёт @page; отступ body по умолчанию (8px) их только увеличивал. */
+  body { margin: 0; }
+  .r-logo { display: block; width: auto; height: auto; max-width: 160pt; max-height: 40pt; margin-bottom: 6pt; }
+  .r-parties td { padding: 1pt 0; vertical-align: top; }
+  .r-items { margin-top: 8pt; }
+  .r-items thead td { font-size: 8pt; }
+  .r-items .note { font-size: 7.5pt; color: #444; }
+  /* строки не рвутся между листами; «Итого» не отрывается от последней строки */
+  .r-items tbody tr { break-inside: avoid; page-break-inside: avoid; }
+  .r-items tr.r-total { break-before: avoid; page-break-before: avoid; }
+  /* НДС, сумма прописью и подписи — один блок: целиком на листе */
+  .r-end { break-inside: avoid; page-break-inside: avoid; margin-top: 6pt; }
+  .r-sign { margin-top: 14pt; }
+  .r-sign td.half { vertical-align: top; }
+  .r-sign .who { font-weight: bold; margin-bottom: 2pt; }
+  /* место под подпись от руки — 28pt над линией */
+  .r-sign td.line { border-bottom: 0.75pt solid #000; height: 28pt; vertical-align: bottom; }
+  .r-sign td.name { vertical-align: bottom; text-align: center; padding: 0 4pt; }
+  .r-sign td.cap { font-size: 7.5pt; color: #444; text-align: center; }
+  /* Картинка подписи — над своей линией, в пределах ячейки, высотой не больше места под подпись:
+     строку не увеличивает. Пропорции — только max-width/max-height. */
+  .r-sign .pic { position: relative; height: 0; }
+  .r-sign img.sign-pic { position: absolute; left: 4pt; bottom: 0; width: auto; height: auto; max-width: 120pt; max-height: 28pt; }
+  /* Печать — под подписью продавца, у «М.П.», не больше 80×80pt; ничего не закрывает. */
+  .r-sign .mp { margin-top: 6pt; font-size: 8pt; color: #444; }
+  .r-sign .mp td { vertical-align: middle; }
+  .r-sign img.stamp-pic { display: block; width: auto; height: auto; max-width: 80pt; max-height: 80pt; }
+{% endblock %}
+{% block body %}
+{% if org_logo %}<img src="{{ org_logo }}" class="r-logo" alt="">{% endif %}
+
+<div class="center title">Товарный чек{% if doc.number %} № {{ doc.number }}{% endif %}{% if doc.date %} от {{ doc.date|date:"d.m.Y" }} г.{% endif %}</div>
+
+<table class="r-parties mt">
+  <colgroup><col style="width:70pt"><col></colgroup>
+  <tr>
+    <td class="muted">Продавец:</td>
+    <td class="bold">{{ org.full_name|default:org.name }}{% if org.inn %}, ИНН {{ org.inn }}{% endif %}{% if org.kpp %}, КПП {{ org.kpp }}{% endif %}{% if org.legal_address %}, {{ org.legal_address }}{% endif %}</td>
+  </tr>
+  <tr>
+    <td class="muted">Покупатель:</td>
+    <td class="bold">{{ counterparty.full_name|default:counterparty.name }}{% if counterparty.inn %}, ИНН {{ counterparty.inn }}{% endif %}{% if counterparty.kpp %}, КПП {{ counterparty.kpp }}{% endif %}{% if counterparty.legal_address %}, {{ counterparty.legal_address }}{% endif %}</td>
+  </tr>
+</table>
+
+<table class="b r-items" style="table-layout:fixed">
+  {# «№» — 28pt: трёхзначный номер строки не переносится (DejaVu и Verdana — 3 цифры по 9pt ≈ 17pt + поля) #}
+  <colgroup>
+    <col style="width:28pt"><col><col style="width:36pt"><col style="width:50pt"><col style="width:64pt">
+    {% if has_discount %}<col style="width:62pt">{% endif %}<col style="width:72pt">
+  </colgroup>
+  <thead>
+    <tr class="bold center">
+      <td>№</td><td>Наименование товара (работы, услуги)</td><td>Ед.</td><td>Кол-во</td><td>Цена, руб.</td>
+      {% if has_discount %}<td>Скидка, руб.</td>{% endif %}<td>Сумма, руб.</td>
+    </tr>
+  </thead>
+  <tbody>
+    {% for r in rows %}
+    <tr>
+      <td class="center">{{ r.n }}</td>
+      <td>{{ r.product.name }}{% if r.product.article %} <span class="note">(арт. {{ r.product.article }})</span>{% endif %}{% if r.serials %}<div class="note">Серийные номера: {{ r.serials|join:", " }}</div>{% endif %}</td>
+      <td class="center">{{ r.unit }}</td>
+      <td class="right">{{ r.quantity|floatformat:"-3" }}</td>
+      <td class="right">{{ r.price|floatformat:2|intcomma }}</td>
+      {% if has_discount %}<td class="right">{% if r.discount_amount %}{{ r.discount_amount|floatformat:2|intcomma }}<div class="note">{{ r.discount_percent }} %</div>{% endif %}</td>{% endif %}
+      <td class="right">{{ r.total|floatformat:2|intcomma }}</td>
+    </tr>
+    {% endfor %}
+    <tr class="r-total bold">
+      <td colspan="5" class="right">Итого:</td>
+      {% if has_discount %}<td class="right">{{ discount_total|floatformat:2|intcomma }}</td>{% endif %}
+      <td class="right">{{ total|floatformat:2|intcomma }}</td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="r-end">
+  {% if has_vat %}<div class="right">В том числе НДС: {{ vat_total|floatformat:2|intcomma }} руб.</div>{% else %}<div class="right">Без НДС</div>{% endif %}
+  <div class="mt">Всего наименований {{ count }}, на сумму {{ total|floatformat:2|intcomma }} руб.</div>
+  <div class="bold">{{ total_words }}</div>
+
+  <table class="r-sign">
+    <colgroup><col style="width:50%"><col style="width:50%"></colgroup>
+    <tr>
+      <td class="half" style="padding-right:12pt">
+        <div class="who">Товар отпустил</div>
+        <table>
+          <colgroup><col style="width:130pt"><col></colgroup>
+          <tr>
+            <td class="line">{% if org_signature %}<div class="pic"><img src="{{ org_signature }}" class="sign-pic" alt=""></div>{% endif %}</td>
+            {% if org.director_name %}<td class="name">{{ org.director_name }}</td>{% else %}<td class="line"></td>{% endif %}
+          </tr>
+          <tr><td class="cap">подпись</td><td class="cap">расшифровка подписи</td></tr>
+        </table>
+        <table class="mp">
+          <tr>
+            <td style="width:30pt">М.П.</td>
+            <td>{% if org_stamp %}<img src="{{ org_stamp }}" class="stamp-pic" alt="">{% endif %}</td>
+          </tr>
+        </table>
+      </td>
+      <td class="half" style="padding-left:12pt">
+        <div class="who">Покупатель</div>
+        <table>
+          <colgroup><col style="width:130pt"><col></colgroup>
+          <tr><td class="line"></td><td class="line"></td></tr>
+          <tr><td class="cap">подпись</td><td class="cap">расшифровка подписи</td></tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</div>
+{% endblock %}

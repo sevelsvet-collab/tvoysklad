@@ -130,6 +130,7 @@ class DownloadHeaderTests(TestCase):
             ("print_shipment_torg12", self.shipment.pk, "ТОРГ-12 № 00009 от 03.12.2026"),
             ("print_shipment_act", self.shipment.pk, "Акт № 00009 от 03.12.2026"),
             ("print_shipment_upd", self.shipment.pk, "УПД № 00009 от 03.12.2026"),
+            ("print_shipment_sales_receipt", self.shipment.pk, "Товарный чек № 00009 от 03.12.2026"),
             ("print_payment_cash_order", payment.pk, "Приходный кассовый ордер № 5 от 03.12.2026"),
         ]
 

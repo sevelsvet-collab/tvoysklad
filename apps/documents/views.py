@@ -10,6 +10,7 @@ from django.template.loader import render_to_string
 
 from apps.core import roles
 from apps.core.constants import VAT_NONE, VAT_RATES, vat_amount
+from apps.core.constants import line_total as line_total_amount
 from apps.core.permissions import role_required
 from apps.inventory.serials import parse as parse_serials
 from apps.sales.models import Invoice, Shipment
@@ -60,6 +61,9 @@ def _lines_payload(lines, only_products=False, only_services=False):
         n += 1
         line_total = line.total
         line_vat = vat_amount(line_total, line.vat_rate)
+        # сумма без скидки — так же округлена до копеек, как сумма строки (line_total):
+        # «цена × количество − скидка = сумма» сходится в печати до копейки
+        line_gross = line_total_amount(line.quantity, line.price)
         if line.vat_rate != VAT_NONE and VAT_RATES.get(line.vat_rate):
             has_vat = True
         total += line_total
@@ -74,6 +78,8 @@ def _lines_payload(lines, only_products=False, only_services=False):
             "vat_amount": line_vat,
             "total": line_total,
             "total_without_vat": line_total - line_vat,
+            "discount": line.discount,                      # в процентах, как хранится в строке
+            "discount_amount": line_gross - line_total,     # в рублях
             # серийные номера — печатаются под названием товара (ТОРГ-12, УПД)
             "serials": parse_serials(getattr(line, "serial_numbers", "")) if line.product.track_serials else [],
         })
@@ -251,3 +257,21 @@ def shipment_upd(request, pk):
     shipment = get_object_or_404(Shipment.objects.select_related("organization", "customer"), pk=pk)
     context = _shipment_context(request, shipment)
     return _respond(request, "documents/print/upd.html", context, document_title("УПД", shipment.number, shipment.date))
+
+
+@role_required(*SHIPMENT_ROLES)
+def shipment_sales_receipt(request, pk):
+    """Товарный чек A4 по отгрузке — печатная форма, не кассовый чек.
+
+    Все строки отгрузки (товары и услуги) с их ценами, скидками и ставками НДС, как они записаны
+    в отгрузке: итог совпадает с отгрузкой. Только чтение — документов, платежей и движений
+    не создаёт. Об оплате ничего не печатает: отгрузка её не подтверждает."""
+    shipment = get_object_or_404(Shipment.objects.select_related("organization", "customer"), pk=pk)
+    context = _shipment_context(request, shipment)
+    for row in context["rows"]:
+        # процент скидки без лишних нулей: 7,5 %, 33,333 %, 10 %
+        row["discount_percent"] = format(row["discount"].normalize(), "f").replace(".", ",")
+    context["has_discount"] = any(row["discount_amount"] for row in context["rows"])
+    context["discount_total"] = sum((row["discount_amount"] for row in context["rows"]), Decimal("0"))
+    return _respond(request, "documents/print/sales_receipt.html", context,
+                    document_title("Товарный чек", shipment.number, shipment.date))

@@ -11,4 +11,5 @@ urlpatterns = [
     path("print/shipment/<int:pk>/torg12/", views.shipment_torg12, name="print_shipment_torg12"),
     path("print/shipment/<int:pk>/act/", views.shipment_act, name="print_shipment_act"),
     path("print/shipment/<int:pk>/upd/", views.shipment_upd, name="print_shipment_upd"),
+    path("print/shipment/<int:pk>/sales-receipt/", views.shipment_sales_receipt, name="print_shipment_sales_receipt"),
 ]
