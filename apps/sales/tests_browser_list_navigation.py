@@ -8,20 +8,30 @@
 фильтра, удалённый и больше не подходящий документ, исчезнувшая страница, прямой вход в
 карточку, недоступное хранилище, чужой адрес возврата, отметки строк и свежие данные.
 
+Два посещения одного и того же адреса списка в истории вкладки — у каждого своя прокрутка
+и строка («Назад» и «Вперёд»). Документы, созданные из счёта (платёж, отгрузка): «Закрыть»
+ведёт в счёт, его «Закрыть» — в исходный список, хотя другая вкладка в это время меняет
+запомненный вид; длинные фильтры, которые не помещаются в адрес карточки.
+
 Проверяется то, что видит пользователь (значения полей, строки, видимость строки), а не
-только адрес. Серверные проверки тех же правил — apps/core/tests_list_navigation.py.
+только адрес. Серверные проверки тех же правил — apps/core/tests_list_navigation.py и
+apps/core/tests_return_chains.py.
 Пропуск — только без Playwright, Chromium или CDN Bootstrap (tag browser).
 """
 import re
 from datetime import date, timedelta
+from urllib.parse import parse_qs, parse_qsl, urlsplit
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.test import tag
 from django.urls import reverse
 
+from apps.catalog.models import Product
 from apps.core import roles
+from apps.core.models import ListPreference
 from apps.documents.tests_browser_product_create import PAGE_LOAD, WAIT, BrowserWorld
+from apps.finance.models import Payment
 from apps.partners.models import Counterparty
 
 from .models import Invoice, Shipment
@@ -196,6 +206,18 @@ class ListNavigationBrowserTests(BrowserWorld):
             if (performance.now() - still >= 150) done(); else requestAnimationFrame(check);
           })();
         })""")
+
+    def pick_after(self, dy, page=None):
+        """Пролистать колесом мыши на dy и выбрать первую целиком видимую строку."""
+        page = page or self.page
+        page.mouse.move(600, 400)
+        page.mouse.wheel(0, dy)
+        page.wait_for_function("window.scrollY > 0")
+        self.settle(page)
+        pk = page.evaluate("""() => Number([...document.querySelectorAll('tr[data-row-id]')].find((r) => {
+          const box = r.getBoundingClientRect(); return box.top >= 0 && box.bottom <= window.innerHeight;
+        }).dataset.rowId)""")
+        return pk, self.scroll_y(page)
 
     def open_row(self, pk, page=None):
         """Щелчок по строке (ячейка номера) — карточка документа в этой же вкладке."""
@@ -561,4 +583,104 @@ class ListNavigationBrowserTests(BrowserWorld):
         self.page.wait_for_load_state("load")
         self.assertFalse(self.page.evaluate("window.staleCopy === true"))       # страница загружена заново
         self.assertIn("ИЗ-КЭША-1", self.page.locator(f'tr[data-row-id="{docs[0].pk}"]').inner_text())
+        self.assertNoPageProblems()
+
+    # ----- посещения одного списка в истории вкладки
+
+    def test_two_visits_of_the_same_list_address_keep_their_own_scroll(self):
+        self.make_invoices(60)
+        self.open("invoice_list")
+        self.size(50)
+        address = self.page.url
+        first_pk, first_y = self.scroll_and_pick()
+        self.open_row(first_pk)
+        # второе посещение того же адреса (закладка, адресная строка) — новая запись истории
+        self.goto(address.removeprefix(self.live_server_url))
+        self.assertEqual(self.page.url, address)
+        self.assertIsNone(self.returned())
+        second_pk, second_y = self.pick_after(600)
+        self.assertGreater(abs(first_y - second_y), 200)
+        self.assertNotEqual(first_pk, second_pk)
+        self.open_row(second_pk)
+        # «Назад» — второе посещение: его прокрутка и строка
+        self.back()
+        self.assertEqual(self.page.url, address)
+        self.assertEqual(self.returned(), {"id": second_pk, "visible": True})
+        self.assertAlmostEqual(self.scroll_y(), second_y, delta=2)
+        self.back()
+        self.assertEqual(self.path(), reverse("invoice_edit", args=[first_pk]))
+        # ещё «Назад» — первое посещение того же адреса: его прокрутка, не прокрутка второго
+        self.back()
+        self.assertEqual(self.page.url, address)
+        self.assertEqual(self.returned(), {"id": first_pk, "visible": True})
+        self.assertAlmostEqual(self.scroll_y(), first_y, delta=2)
+        # «Вперёд» — карточка, затем снова второе посещение со своей прокруткой
+        self.page.go_forward(wait_until="load")
+        self.assertEqual(self.path(), reverse("invoice_edit", args=[first_pk]))
+        self.page.go_forward(wait_until="load")
+        self.assertEqual(self.returned(), {"id": second_pk, "visible": True})
+        self.assertAlmostEqual(self.scroll_y(), second_y, delta=2)
+        # «Закрыть» карточки первой строки — прокрутка того посещения, из которого её открыли
+        self.back()
+        self.assertEqual(self.path(), reverse("invoice_edit", args=[first_pk]))
+        self.close()
+        self.assertEqual(self.page.evaluate("location.hash"), f"#row-{first_pk}")
+        self.assertEqual(self.returned(), {"id": first_pk, "visible": True})
+        self.assertAlmostEqual(self.scroll_y(), first_y, delta=2)
+        self.assertNoPageProblems()
+
+    # ----- документы, созданные из счёта
+
+    def test_payment_from_invoice_closes_to_original_list_while_other_tab_changes_view(self):
+        mine, before = self.prepared_invoice_list()
+        pk, y = self.scroll_and_pick()
+        product = Product.objects.create(name="Товар", unit=self.unit)
+        Invoice.objects.get(pk=pk).lines.create(product=product, quantity=1, price=100, vat_rate="none")
+        self.open_row(pk)
+        self.click(self.page.locator('button[formaction*="/pay/"]'))          # «Входящий платёж»
+        payment = Payment.objects.get(invoice_id=pk)
+        self.assertEqual(self.path(), reverse("payment_edit", args=[payment.pk]))
+        # другая вкладка в это время показывает счета в другом виде — запомненный вид меняется
+        other = self.tab()
+        self.goto(reverse("invoice_list"), other)
+        self.filter_by(other, partner="Посторон")
+        self.size(50, other)
+        other.close()
+        saved = dict(parse_qsl(ListPreference.objects.get(user=self.user, section="invoices").query))
+        self.assertEqual(saved, {"partner": "Посторон", "sort": "number", "per_page": "50"})
+        self.click(self.page.locator('button[name="action"][value="save_post"]'))   # «Сохранить и провести»
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, "posted")
+        self.close()
+        self.assertEqual(self.path(), reverse("invoice_edit", args=[pk]))
+        self.close()
+        self.assertBackAt(before, pk, y)
+        self.assertNoPageProblems()
+
+    def test_shipment_from_invoice_with_long_filters_closes_to_original_list(self):
+        name = ("Общество с ограниченной ответственностью «Северо-Западная торгово-промышленная компания "
+                "по поставкам строительных, отделочных и кровельных материалов» (филиал)")
+        party = Counterparty.objects.create(name=name, partner_type=Counterparty.TYPE_CUSTOMER)
+        mine = self.make_invoices(45, party)
+        self.make_invoices(5, start=100)
+        self.open("invoice_list")
+        self.page.locator("input.list-search").fill(name)
+        self.filter_by(partner=name)
+        self.sort_by("№")
+        self.go_page(2)
+        before = self.state()
+        self.assertEqual(before["query"], {"q": name, "partner": name, "sort": "number", "per_page": "20", "page": "2"})
+        self.assertEqual((before["fields"]["q"], before["fields"]["partner"]), (name, name))
+        self.assertEqual(before["rows"], self.by_number(mine)[20:40])
+        pk, y = self.scroll_and_pick()
+        self.open_row(pk)
+        # фильтры не поместились в адрес карточки — в нём ссылка на сохранённые на сервере
+        self.assertRegex(parse_qs(urlsplit(self.page.url).query)["back"][0], r"^list~[A-Za-z0-9_-]{16,32}$")
+        self.click(self.page.locator('button[formaction*="/ship/"]'))         # «Создать отгрузку»
+        shipment = Shipment.objects.get(invoice_id=pk)
+        self.assertEqual(self.path(), reverse("shipment_edit", args=[shipment.pk]))
+        self.close()
+        self.assertEqual(self.path(), reverse("invoice_edit", args=[pk]))
+        self.close()
+        self.assertBackAt(before, pk, y)
         self.assertNoPageProblems()

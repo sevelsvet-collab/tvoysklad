@@ -234,12 +234,43 @@ class ListPreference(models.Model):
     пользователями одного браузера. Номер страницы и прокрутка сюда не входят:
     они свои у каждой вкладки (адрес списка и static/js/list.js)."""
 
+    # 4096 — не короче строки запроса, которую пропускает рабочий сервер (gunicorn, 4094 байта):
+    # любой показанный им список помещается целиком
+    MAX_QUERY = 4096
+
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="list_preferences")
     section = models.CharField(max_length=40)
-    query = models.CharField(max_length=2000, blank=True)
+    query = models.CharField(max_length=MAX_QUERY, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         verbose_name = "Вид списка пользователя"
         verbose_name_plural = "Виды списков пользователей"
         constraints = [models.UniqueConstraint(fields=["user", "section"], name="list_preference_user_section")]
+
+
+class ReturnContext(models.Model):
+    """Состояние списка для места возврата карточки, когда фильтры не помещаются в адрес
+    (apps/core/return_to.py: шаг «list~<ссылка>»).
+
+    Хранится только строка параметров списка — фильтры, поиск, сортировка, размер и номер
+    страницы; содержимого документов нет. Запись принадлежит пользователю: по чужой ссылке
+    ничего не находится. Запись не меняется: то же состояние — та же ссылка, другое — другая,
+    поэтому вкладки не перезаписывают друг другу место возврата. Размер ограничен
+    (MAX_QUERY), записей у пользователя — не больше return_to.KEEP_CONTEXTS, неиспользуемые
+    дольше return_to.CONTEXT_DAYS удаляются."""
+
+    MAX_QUERY = ListPreference.MAX_QUERY
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="return_contexts")
+    token = models.CharField(max_length=32, unique=True)
+    digest = models.CharField(max_length=64)            # sha256 строки — поиск того же состояния
+    query = models.CharField(max_length=MAX_QUERY)
+    created_at = models.DateTimeField(auto_now_add=True)
+    used_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        verbose_name = "Контекст возврата в список"
+        verbose_name_plural = "Контексты возврата в список"
+        constraints = [models.UniqueConstraint(fields=["user", "digest"], name="return_context_user_digest")]
+        indexes = [models.Index(fields=["user", "used_at"], name="return_context_user_used")]

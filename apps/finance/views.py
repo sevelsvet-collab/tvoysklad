@@ -397,10 +397,15 @@ def invoice_to_payment(request, pk, account_kind=Account.KIND_BANK):
     проверяется до записи; забирается в одной транзакции с созданием платежа.
     Повтор того же ключа ведёт к уже созданному платежу и ничего не меняет.
     Права (role_required) и ключ проверяются при каждом запросе, в том числе
-    повторном."""
+    повторном.
+
+    Кнопка несёт место возврата счёта (?back=…): «Закрыть» платежа ведёт в этот счёт,
+    а «Закрыть» счёта — туда же, куда вело до создания платежа (apps/core/return_to.py)."""
     invoice = get_object_or_404(Invoice, pk=pk)
+    source = return_to.card_return(request, "invoice", invoice.pk)     # место возврата самого счёта
     # после отказа по ключу — в карточку счёта, если пользователь может её открыть, иначе в платежи
-    back = return_to.card_or_list(request.user, "invoice", invoice.pk, "payment_list")
+    back = return_to.card_or_list(request.user, "invoice", invoice.pk, "payment_list", source.query)
+    payment_back = return_to.query_for(return_to.nest("invoice", invoice.pk, source.value))
     try:
         token = payment_keys.check(request.POST.get(payment_keys.FIELD), request.user, invoice, account_kind)
     except payment_keys.PaymentKeyError as exc:
@@ -410,7 +415,7 @@ def invoice_to_payment(request, pk, account_kind=Account.KIND_BANK):
     with transaction.atomic():
         claimed, done = submit_once.claim_token(token)
         if not claimed:
-            return _repeated_payment(request, done, what, back)
+            return _repeated_payment(request, done, what, back, payment_back)
         # ключ мог ждать другой запрос: оплату счёта читаем заново, иначе сумма черновика была бы
         # остатком на момент до ожидания
         invoice = get_object_or_404(Invoice, pk=pk)
@@ -419,7 +424,7 @@ def invoice_to_payment(request, pk, account_kind=Account.KIND_BANK):
         if account is None:
             transaction.set_rollback(True)              # ключ не израсходован: платёж не создан
             messages.error(request, "Сначала заведите организацию в настройках")
-            return redirect("invoice_edit", pk=pk)      # как раньше
+            return redirect(reverse("invoice_edit", args=[pk]) + source.query)     # как раньше
         remaining = invoice.total - invoice.paid_amount
         if remaining <= 0:
             # нулевой платёж «на всякий случай» не создаём; переплату можно
@@ -427,7 +432,7 @@ def invoice_to_payment(request, pk, account_kind=Account.KIND_BANK):
             transaction.set_rollback(True)
             messages.info(request, f"{invoice} уже оплачен полностью — неоплаченного остатка нет. "
                                    "Если нужна оплата сверх суммы счёта, создайте входящий платёж вручную")
-            return redirect("invoice_edit", pk=pk)      # как раньше
+            return redirect(reverse("invoice_edit", args=[pk]) + source.query)     # как раньше
         payment = Payment.objects.create(
             kind=Payment.KIND_IN, organization=invoice.organization,
             account=account, counterparty=invoice.customer, invoice=invoice,
@@ -435,9 +440,8 @@ def invoice_to_payment(request, pk, account_kind=Account.KIND_BANK):
             purpose=f"Оплата по счёту № {invoice.number} от {invoice.date:%d.%m.%Y}",
             settlement_purpose=Payment.PURPOSE_CUSTOMER_PAYMENT,     # счёт — продажа
         )
-        # «Закрыть» в платеже вернёт в этот счёт: место возврата — в адресе карточки платежа
-        url = (reverse("payment_edit", args=[payment.pk])
-               + return_to.query_for(return_to.card_value("invoice", invoice.pk)))
+        # «Закрыть» в платеже вернёт в этот счёт, а из него — по месту возврата счёта
+        url = reverse("payment_edit", args=[payment.pk]) + payment_back
         submit_once.remember_token(token, url)
     if created:
         messages.info(request, f"Создана «{account.name}» — проверьте реквизиты "
@@ -446,9 +450,12 @@ def invoice_to_payment(request, pk, account_kind=Account.KIND_BANK):
     return redirect(url)
 
 
-def _repeated_payment(request, done, what, back):
+def _repeated_payment(request, done, what, back, payment_back):
     """Повтор уже выполненного нажатия: ведём к созданному платежу, ничего не меняя.
-    Если тот платёж удалён — понятный отказ, нового не создаём."""
+    Если тот платёж удалён — понятный отказ, нового не создаём.
+
+    Запись ключа хранит адрес до 512 знаков (длинное место возврата в неё не пишется),
+    поэтому место возврата — из адреса повторного запроса, как у первого (payment_back)."""
     url = done.url if done else ""
     try:
         match = resolve(urlsplit(url).path) if url else None
@@ -456,7 +463,7 @@ def _repeated_payment(request, done, what, back):
         match = None
     if match and match.url_name == "payment_edit" and Payment.objects.filter(pk=match.kwargs["pk"]).exists():
         messages.info(request, f"Этот {what} уже создан этим нажатием — открыт он, новый не создан")
-        return redirect(url)
+        return redirect(reverse("payment_edit", args=[match.kwargs["pk"]]) + payment_back)
     messages.error(request, f"{what.capitalize()}, созданный этим нажатием, уже удалён — новый не создан. "
                             "Чтобы создать платёж, обновите страницу счёта и нажмите кнопку ещё раз")
     return redirect(back)

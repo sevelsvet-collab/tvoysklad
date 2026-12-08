@@ -23,7 +23,7 @@ list_search, reset_query — «Очистить» сбрасывает филь�
     </button>
     {% endif %}
     <input type="search" name="q" class="form-control form-control-sm list-search"
-           placeholder="{{ search_placeholder|default:'Поиск' }}" value="{% if list_section %}{{ list_search }}{% else %}{{ request.GET.q|default:'' }}{% endif %}">
+           placeholder="{{ search_placeholder|default:'Поиск' }}" value="{% if list_section %}{{ list_search }}{% else %}{{ request.GET.q|default:'' }}{% endif %}"{% if list_section %} maxlength="{{ list_max_value }}"{% endif %}>
     {% if bulk_actions %}
     <div class="btn-group btn-group-sm list-bulk" title="Действия с отмеченными строками">
       <span class="btn btn-outline-secondary list-bulk-count" aria-label="Отмечено">0</span>
@@ -88,7 +88,7 @@ list_search, reset_query — «Очистить» сбрасывает филь�
             {% for value, label in b.choices %}<option value="{{ value }}"{% if value == b.value %} selected{% endif %}>{{ label }}</option>{% endfor %}
           </select>
         {% else %}
-          <input type="text" name="{{ b.f.name }}" value="{{ b.value }}" class="form-control form-control-sm" placeholder="{{ b.f.placeholder }}">
+          <input type="text" name="{{ b.f.name }}" value="{{ b.value }}" class="form-control form-control-sm" placeholder="{{ b.f.placeholder }}"{% if list_section %} maxlength="{{ list_max_value }}"{% endif %}>
         {% endif %}
       </div>
       {% endfor %}

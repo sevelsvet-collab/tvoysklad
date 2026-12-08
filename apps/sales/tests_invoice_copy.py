@@ -740,16 +740,21 @@ class ReturnTests(CopyTestCase):
                              (reverse("invoice_list"), {k: [v] for k, v in params.items()}))
         self.assertEqual(self.client.get(close_url(page)).context["page_obj"].number, 2)
 
-    def test_long_cyrillic_filters_are_kept_whole_or_not_at_all(self):
+    def test_long_cyrillic_filters_are_kept_whole(self):
         long = "Общество с ограниченной ответственностью «Ромашка»"
         opened = self.list_copy([self.source.pk], f"?partner={quote(long)}&q={quote(long)}&page=1")["Location"]
         close = parse_qs(urlsplit(close_url(self.client.get(opened))).query)
         self.assertEqual(close, {"partner": [long], "q": [long], "per_page": ["20"]})   # первая страница — без номера
-        # слишком длинные — просто список, без обрезанных фильтров
-        huge = quote("ы" * 190)
-        opened = self.list_copy([self.source.pk], f"?partner={huge}&q={huge}")["Location"]
-        self.assertEqual(close_url(self.client.get(opened)), reverse("invoice_list"))
-        direct = reverse("invoice_copy", args=[self.source.pk]) + "?back=" + quote(f"list?q={huge}&partner={huge}")
+        # не помещаются в адрес — хранятся на сервере целиком, в адресе только ссылка на них
+        huge = "ы" * 190
+        opened = self.list_copy([self.source.pk], f"?partner={quote(huge)}&q={quote(huge)}")["Location"]
+        self.assertRegex(parse_qs(urlsplit(opened).query)["back"][0], r"^list~[A-Za-z0-9_-]{16,32}$")
+        close = urlsplit(close_url(self.client.get(opened)))
+        self.assertEqual((close.path, parse_qs(close.query)),
+                         (reverse("invoice_list"), {"partner": [huge], "q": [huge], "per_page": ["20"]}))
+        # те же фильтры прямо в адресе карточки длиннее предела адреса — просто список, без обрезанных
+        direct = (reverse("invoice_copy", args=[self.source.pk]) + "?back="
+                  + quote(f"list?q={quote(huge)}&partner={quote(huge)}"))
         self.assertEqual(close_url(self.client.get(direct)), reverse("invoice_list"))
 
     def test_foreign_and_wrong_return_is_not_accepted(self):
@@ -946,7 +951,8 @@ class PaymentsStillWorkTests(CopyTestCase):
         location = self.save(*self.open_copy())["Location"]
         copy, = self.copies()
         for invoice, card in ((copy, location), (self.source, reverse("invoice_edit", args=[self.source.pk]))):
-            key = re.search(r'/cash/" name="payment_key" value="([^"]+)"', html(self.client.get(card))).group(1)
+            # кнопка несёт место возврата счёта (?back=…), если оно есть
+            key = re.search(r'/cash/[^"]*" name="payment_key" value="([^"]+)"', html(self.client.get(card))).group(1)
             answers = [send_key(self.client, invoice, key, Account.KIND_CASH) for _ in range(2)]
             payment = Payment.objects.get(invoice=invoice)
             self.assertEqual((payment.amount, payment.status, payment.counterparty),

@@ -62,6 +62,7 @@ def party_link(context, party, row_pk):
     section = context.get("list_section")
     if not section or not _counterparty_opens(request):
         return party.name
-    back = return_to.section_list_value(section, row_pk, context.get("list_query", ""))
+    # фильтры списка — в адресе или ссылкой на сохранённые (return_to.list_tail)
+    back = return_to.section_list_value(section, row_pk, context.get("list_back_tail", ""))
     url = reverse("counterparty_edit", args=[party.pk]) + return_to.query_for(back)
     return format_html('<a href="{}" class="list-party-link">{}</a>', url, party.name)

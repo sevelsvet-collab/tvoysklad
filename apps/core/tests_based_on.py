@@ -76,7 +76,8 @@ class InvoiceToShipmentTests(BasedOnBase):
         invoice = self.fill(self.invoice())
         resp = self.client.post(reverse("invoice_to_shipment", args=[invoice.pk]))
         shipment = Shipment.objects.get(invoice=invoice)
-        self.assertRedirects(resp, reverse("shipment_edit", args=[shipment.pk]))
+        # «Закрыть» отгрузки — в счёт, из которого она создана (apps/core/return_to.py)
+        self.assertRedirects(resp, reverse("shipment_edit", args=[shipment.pk]) + f"?back=invoice%3A{invoice.pk}")
         self.assert_same_lines(invoice, shipment)
         self.assertEqual((shipment.organization, shipment.warehouse, shipment.customer),
                          (self.org, self.wh, self.customer))

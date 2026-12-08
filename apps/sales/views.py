@@ -282,9 +282,9 @@ class InvoiceUpdateView(InvoiceEditBase, UpdateView):
         from apps.finance.models import Account
 
         if self.object is not None and self.object.pk:
-            # «Закрыть» в копии вернёт в этот счёт
-            ctx["copy_url"] = (reverse("invoice_copy", args=[self.object.pk])
-                               + return_to.query_for(return_to.card_value("invoice", self.object.pk)))
+            # «Закрыть» в копии вернёт в этот счёт, а из него — по месту возврата счёта
+            ctx["copy_url"] = (reverse("invoice_copy", args=[self.object.pk]) + return_to.query_for(
+                return_to.nest("invoice", self.object.pk, self.return_to.value)))
             ctx["payment_keys"] = {
                 "bank": payment_keys.issue(self.request.user, self.object, Account.KIND_BANK),
                 "cash": payment_keys.issue(self.request.user, self.object, Account.KIND_CASH),
@@ -379,14 +379,18 @@ def invoice_delete(request, pk):
 @require_POST
 @role_required(*SHIP_ROLES)
 def invoice_to_shipment(request, pk):
-    """Создать отгрузку на основании счёта (копирует шапку и строки)."""
+    """Создать отгрузку на основании счёта (копирует шапку и строки).
+
+    Кнопка несёт место возврата счёта (?back=…): «Закрыть» отгрузки ведёт в этот счёт,
+    а «Закрыть» счёта — туда же, куда вело до создания отгрузки (apps/core/return_to.py)."""
     invoice = get_object_or_404(Invoice, pk=pk)
     shipment = create_based_on(invoice, Shipment, ShipmentLine, "shipment", {
         "organization": invoice.organization, "warehouse": invoice.warehouse,
         "customer": invoice.customer, "invoice": invoice,
     })
     messages.success(request, f"Создана отгрузка № {shipment.number} — проверьте и проведите")
-    return redirect("shipment_edit", pk=shipment.pk)
+    return redirect(reverse("shipment_edit", args=[shipment.pk])
+                    + return_to.query_for(return_to.created_from(request, "invoice", invoice.pk)))
 
 
 # ---------- Отгрузки ----------

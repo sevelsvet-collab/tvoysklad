@@ -27,8 +27,13 @@
       страницы за пределами — последняя, неверный — первая;
     • «Очистить» сбрасывает фильтры и поиск (и запомненные — следующий показ их
       запоминает пустыми), сортировка и размер страницы остаются;
-    • ответ не кэшируется: «Назад» в браузере загружает список заново.
-Прокрутку и строку, откуда открыта карточка, восстанавливает static/js/list.js.
+    • ответ не кэшируется: «Назад» в браузере загружает список заново;
+    • значение фильтра или поиска — до MAX_VALUE знаков (поля списка не дают ввести
+      больше); такое состояние помещается и в запомненный вид, и в место возврата
+      карточки: если фильтры не помещаются в адрес карточки, они хранятся на сервере
+      (return_to.list_tail, core.ReturnContext).
+Прокрутку и строку, откуда открыта карточка, восстанавливает static/js/list.js —
+отдельно для каждого посещения списка в истории вкладки.
 """
 from datetime import date
 from urllib.parse import parse_qsl, urlencode
@@ -50,8 +55,7 @@ from .pagination import PageSizeMixin
 PER_PAGE_OPTIONS = (20, 50, 100)
 PER_PAGE_DEFAULT = 20
 SEARCH, SORT, SIZE, PAGE = "q", "sort", "per_page", "page"
-MAX_VALUE = 200                 # как в адресе возврата (apps/core/return_to.py)
-MAX_SAVED = 2000                # core.ListPreference.query
+MAX_VALUE = 200                 # как в адресе возврата (apps/core/return_to.py); maxlength полей списка
 
 
 def per_page_from(raw):
@@ -315,7 +319,8 @@ class FilteredListMixin(PageSizeMixin):
 
         query = self.state_query(saved=True)
         current = self._saved_list
-        if len(query) > MAX_SAVED or current == query or (current is None and not query):
+        # длиннее предела — только адрес, который рабочий сервер не пропускает (ListPreference.MAX_QUERY)
+        if len(query) > ListPreference.MAX_QUERY or current == query or (current is None and not query):
             return
         try:
             with transaction.atomic():
@@ -393,7 +398,9 @@ class FilteredListMixin(PageSizeMixin):
         if self.list_section:
             page_obj = ctx.get("page_obj")
             query = self.state_query(page=page_obj.number if page_obj else None)
-            back = return_to.own_list_value(query)
+            # фильтры в адресе карточки или, если не помещаются, ссылка на них (return_to.list_tail)
+            tail = return_to.list_tail(self.request.user, query)
+            back = return_to.own_list_value(tail)
             filter_keys = set(self.state_filter_keys())
             pairs = self.state_pairs()
             list_params = QueryDict(mutable=True)
@@ -405,6 +412,8 @@ class FilteredListMixin(PageSizeMixin):
                 "list_params": list_params,           # состояние без номера страницы — ссылки страниц
                 "list_hidden": [pair for pair in pairs if pair[0] not in filter_keys],  # в форме фильтра
                 "back_from_list": back,               # карточка из строки закроется в этот список
+                "list_back_tail": tail,               # то же для карточки контрагента (list_nav.party_link)
+                "list_max_value": MAX_VALUE,          # maxlength поиска и текстовых фильтров
                 "per_page_options": PER_PAGE_OPTIONS,
                 "list_sorts": self.sort_links(),
                 "list_search": params.get(SEARCH, ""),
