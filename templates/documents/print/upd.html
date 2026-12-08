@@ -1,6 +1,28 @@
 {% extends "documents/print/base_print.html" %}
 {% load humanize %}
 {% block page_size %}A4 landscape{% endblock %}
+{% block extra_style %}
+  /* УПД. Поля листа задаёт @page; отступ body по умолчанию (8px) их только увеличивал. */
+  body { margin: 0; }
+  /* строки таблицы не рвутся между листами; «Всего к оплате» не отрывается от последней строки */
+  .u-items tbody tr { break-inside: avoid; page-break-inside: avoid; }
+  .u-items tr.u-total { break-before: avoid; page-break-before: avoid; }
+  /* итог прижат вправо, как суммы строк; слева поле не нужно — колонке сумм хватает 64pt */
+  .u-items tr.u-total td { padding-left: 0; }
+  /* сумма прописью, подписи, печать и дата отгрузки — один блок: целиком на листе */
+  .u-end { break-inside: avoid; page-break-inside: avoid; }
+  .u-sign td { vertical-align: bottom; }
+  /* «[7]» в одну строку: хватает и ширины 16pt (Verdana тоже), nowrap — запас на шрифт шире */
+  .u-sign td.mark { white-space: nowrap; }
+  /* место под подпись — 32pt над линией */
+  .u-sign td.line { border-bottom: 0.75pt solid #000; height: 32pt; }
+  /* Картинка подписи — над своей линией, в пределах ячейки и места над линией: не закрывает
+     сумму прописью и расшифровку, строку не увеличивает. Пропорции — только max-width/max-height. */
+  .u-sign .pic { position: relative; height: 0; }
+  .u-sign img.sign-pic { position: absolute; left: 15pt; bottom: 0; width: auto; height: auto; max-width: 130pt; max-height: 32pt; }
+  /* Печать — под подписями, не больше 90×90pt; маленькая не растягивается. */
+  .u-end img.stamp-pic { display: block; margin-top: 4pt; width: auto; height: auto; max-width: 90pt; max-height: 90pt; }
+{% endblock %}
 {% block body %}
 <table>
   <tr>
@@ -8,8 +30,9 @@
     <td class="right small">Приложение № 1 к постановлению Правительства РФ</td>
   </tr>
 </table>
+{# «Счёт-фактура №» и дата «от» — в одну строку и со шрифтом шире Arial #}
 <table class="b" style="table-layout:fixed">
-  <colgroup><col style="width:70pt"><col><col style="width:70pt"><col style="width:40pt"></colgroup>
+  <colgroup><col style="width:70pt"><col><col style="width:84pt"><col style="width:64pt"></colgroup>
   <tr>
     <td class="small">Статус:</td>
     <td class="bold">1 — счёт-фактура и передаточный документ (акт)</td>
@@ -35,11 +58,14 @@
   <tr><td class="muted">ИНН/КПП покупателя:</td><td>{{ counterparty.inn }}{% if counterparty.kpp %} / {{ counterparty.kpp }}{% endif %}</td></tr>
 </table>
 
-<table class="b mt" style="table-layout:fixed">
-  {# «№» — 26pt: трёхзначный номер строки не переносится (7,5pt; DejaVu и Verdana — 3 цифры ≈ 14,3pt + поля 8pt) #}
+<table class="b mt u-items" style="table-layout:fixed">
+  {# «№» — 26pt: трёхзначный номер строки не переносится (7,5pt; DejaVu и Verdana — 3 цифры ≈ 14,3pt + поля 8pt). #}
+  {# Суммы — 64pt: итог до 999 999,99 жирным 9pt в одну строку и со шрифтом шире Arial (Verdana — 57,5pt + правое поле и рамка ≈ 5pt). #}
+  {# «Налог. ставка» — 42pt: заголовок в две строки, «Без НДС» в одну. Цена — прежние 50pt. #}
+  {# Остальное — наименованию: чем оно уже, тем выше строки с длинными названиями. #}
   <colgroup>
     <col style="width:26pt"><col><col style="width:34pt"><col style="width:44pt"><col style="width:50pt">
-    <col style="width:58pt"><col style="width:34pt"><col style="width:52pt"><col style="width:60pt">
+    <col style="width:64pt"><col style="width:42pt"><col style="width:64pt"><col style="width:64pt">
   </colgroup>
   <thead>
     <tr class="bold center small">
@@ -64,7 +90,7 @@
       <td class="right">{{ r.total|floatformat:2|intcomma }}</td>
     </tr>
     {% endfor %}
-    <tr class="bold">
+    <tr class="bold u-total">
       <td colspan="5" class="right">Всего к оплате:</td>
       <td class="right">{{ total|floatformat:2|intcomma }}</td>
       <td></td>
@@ -74,23 +100,24 @@
   </tbody>
 </table>
 
+<div class="u-end">
 <div class="mt bold">Всего к оплате: {{ total_words }}</div>
 {% if has_vat %}<div>В том числе НДС: {{ vat_words }}</div>{% else %}<div>Без НДС</div>{% endif %}
 
-<table class="mt2">
+<table class="mt u-sign">
   <tr>
-    <td style="width:8pt">[7]</td>
+    <td class="mark" style="width:16pt">[7]</td>
     <td class="muted" style="width:150pt">Товар (услугу) передал<br>Руководитель организации</td>
-    <td style="border-bottom:0.75pt solid #000;position:relative;width:150pt">
-      {% if org_signature %}<img src="{{ org_signature }}" class="sign-img" style="position:absolute;bottom:2pt;left:15pt">{% endif %}</td>
+    <td class="line" style="width:150pt">{% if org_signature %}<div class="pic"><img src="{{ org_signature }}" class="sign-pic" alt=""></div>{% endif %}</td>
     <td class="center" style="width:130pt">{{ org.director_name }}</td>
     <td style="width:30pt"></td>
     <td class="muted" style="width:120pt">Товар (услугу) получил</td>
-    <td style="border-bottom:0.75pt solid #000;width:130pt"></td>
+    <td class="line" style="width:130pt"></td>
   </tr>
   <tr><td colspan="2"></td><td class="center small muted">подпись</td><td class="center small muted">расшифровка</td>
       <td></td><td></td><td class="center small muted">подпись / расшифровка</td></tr>
 </table>
-{% if org_stamp %}<img src="{{ org_stamp }}" class="stamp-img" style="margin-top:4pt">{% endif %}
+{% if org_stamp %}<img src="{{ org_stamp }}" class="stamp-pic" alt="">{% endif %}
 <div class="small muted mt">Дата отгрузки (передачи): {{ doc.date|date:"d.m.Y" }} г. &nbsp; М.П.</div>
+</div>
 {% endblock %}

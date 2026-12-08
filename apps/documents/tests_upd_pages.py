@@ -1,24 +1,43 @@
-"""УПД на листах: номер строки в колонке «№» не переносится и при трёхзначных номерах.
+"""УПД на листах настоящего PDF-движка: строки, итоги, подписи, картинки подписи и печати.
 
-Проверяется готовый PDF настоящего движка, собранный во view через render_pdf. Движок — как в
-tests_torg12_pages: PDF_TEST_ENGINE требует его явно, запасной xhtml2pdf без переменной пропускается.
+Проверяется готовый PDF, собранный во view через render_pdf. Движок — как в tests_torg12_pages:
+PDF_TEST_ENGINE требует его явно, запасной xhtml2pdf без переменной пропускается. Chromium и
+WeasyPrint — разные движки: результат одного не подтверждает другой.
 """
 import io
 import os
+import re
+import shutil
 import sys
+import tempfile
 from unittest import mock
 
+from django.test import override_settings
 from django.urls import reverse
 
 from apps.catalog.models import Product
 
 from . import views as print_views
 from .tests_sales_receipt import ReceiptWorld
-from .tests_torg12_pages import ENGINE_ENV, REAL_ENGINES, PdfReader, _squeeze
+from .tests_torg12_pages import ENGINE_ENV, REAL_ENGINES, PdfReader, _png, _squeeze
+
+# итоги и подписи — один блок под таблицей
+END_LABELS = ("Товар (услугу) передал", "Руководитель организации", "Товар (услугу) получил",
+              "подпись / расшифровка", "Дата отгрузки (передачи)")
+BASE_FONT = "font-family: 'DejaVu', Arial, sans-serif;"
+WIDE_FONT = "font-family: Verdana, 'DejaVu Sans', sans-serif;"
+
+
+def _signature(width=300, height=120):
+    return _png(width, height, lambda d: d.line([(5, height - 10), (width - 5, 10)], fill="blue", width=6))
+
+
+def _stamp(width=300, height=300):
+    return _png(width, height, lambda d: d.ellipse([5, 5, width - 5, height - 5], outline="blue", width=8))
 
 
 class UpdPagesTests(ReceiptWorld):
-    """Данные — общие с товарным чеком (организация, покупатель, отгрузка № 00009)."""
+    """Данные — общие с товарным чеком (организация, покупатель, отгрузка № 00009 от 03.12.2026)."""
 
     engines_seen = set()
 
@@ -27,6 +46,14 @@ class UpdPagesTests(ReceiptWorld):
         if cls.engines_seen:
             sys.stderr.write(f"\nУПД на листах: PDF собран движком {', '.join(sorted(cls.engines_seen))}\n")
         super().tearDownClass()
+
+    def check_engine(self, engine):
+        type(self).engines_seen.add(engine)
+        required = os.environ.get(ENGINE_ENV)
+        if required:
+            self.assertEqual(engine, required, f"PDF собран движком {engine}, а {ENGINE_ENV} требует {required}")
+        elif engine not in REAL_ENGINES:
+            self.skipTest(f"PDF собран запасным движком {engine}: его вёрстка не как на сервере")
 
     def render(self, shipment):
         if PdfReader is None:
@@ -43,14 +70,180 @@ class UpdPagesTests(ReceiptWorld):
             response = self.client.get(reverse("print_shipment_upd", args=[shipment.pk]))
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(engines), 1)
-        engine = engines[0]
-        type(self).engines_seen.add(engine)
-        required = os.environ.get(ENGINE_ENV)
-        if required:
-            self.assertEqual(engine, required, f"PDF собран движком {engine}, а {ENGINE_ENV} требует {required}")
-        elif engine not in REAL_ENGINES:
-            self.skipTest(f"PDF собран запасным движком {engine}: его вёрстка не как на сервере")
-        return PdfReader(io.BytesIO(response.content))
+        self.check_engine(engines[0])
+        self.reader = PdfReader(io.BytesIO(response.content))
+        return self.reader
+
+    def pages(self, shipment):
+        return [_squeeze(page.extract_text()) for page in self.render(shipment).pages]
+
+    def with_images(self, signature=None, stamp=None):
+        """Картинки подписи руководителя и печати организации; файлы — во временной папке теста."""
+        media = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, media, ignore_errors=True)
+        settings = override_settings(MEDIA_ROOT=media)
+        settings.enable()
+        self.addCleanup(settings.disable)
+        if signature:
+            self.org.signature.save("s.png", signature, save=False)
+        if stamp:
+            self.org.stamp.save("p.png", stamp, save=False)
+        self.org.save()
+
+    def cell_texts(self, reader=None):
+        """Фрагменты текста PDF по всем листам: перенесённое значение ячейки — два фрагмента."""
+        found = []
+
+        def visit(text, cm, tm, font, size):
+            if text.strip():
+                found.append(" ".join(text.split()))
+
+        for page in (reader or self.reader).pages:
+            page.extract_text(visitor_text=visit)
+        return found
+
+    def geometry(self, page):
+        """Рамки картинок и базовые линии нужных строк на листе, в pt от низа листа."""
+        images, lines = [], {}
+
+        def before(operator, operands, cm, tm):
+            if operator == b"Do":
+                xs, ys = (cm[4], cm[4] + cm[0]), (cm[5], cm[5] + cm[3])
+                images.append((min(xs), min(ys), max(xs), max(ys)))
+
+        def visit(text, cm, tm, font, size):
+            for label in ("В том числе НДС", "подпись", "Дата отгрузки"):
+                if text.strip().startswith(label):
+                    lines.setdefault(label, tm[4] * cm[1] + tm[5] * cm[3] + cm[5])
+
+        page.extract_text(visitor_text=visit, visitor_operand_before=before)
+        self.assertEqual(set(lines), {"В том числе НДС", "подпись", "Дата отгрузки"}, "на листе нет строк блока подписей")
+        return images, lines
+
+    def assert_end_on_last_page(self, pages):
+        for label in END_LABELS:
+            self.assertIn(_squeeze(label), pages[-1], f"«{label}» не на последнем листе")
+            for page in pages[:-1]:
+                self.assertNotIn(_squeeze(label), page, f"«{label}» оторвано от подписей")
+        # сумма прописью — над подписями, на том же листе
+        self.assertEqual(len(re.findall(r"Всегокоплате:[А-ЯЁ]", pages[-1])), 1, "сумма прописью не на последнем листе")
+        for page in pages[:-1]:
+            self.assertNotRegex(page, r"Всегокоплате:[А-ЯЁ]", "сумма прописью оторвана от подписей")
+
+    def test_short_with_signature_and_stamp_fits_one_page(self):
+        """Короткий УПД с подписью и печатью — один лист; картинки не закрывают текст и не увеличивают строку."""
+        shipment = self.mixed()
+        plain = self.geometry(self.render(shipment).pages[0])[1]
+        self.with_images(_signature(), _stamp())
+        pages = self.pages(shipment)
+        self.assertEqual(len(pages), 1, "короткий УПД с подписью и печатью — на одном листе")
+        self.assertEqual(len(self.reader.pages[0].images), 2, "на листе — картинка подписи и картинка печати")
+        self.assert_end_on_last_page(pages)
+        images, lines = self.geometry(self.reader.pages[0])
+        # строка подписей той же высоты, что без картинок: от строки НДС до подписи «подпись»
+        self.assertAlmostEqual(lines["В том числе НДС"] - lines["подпись"], plain["В том числе НДС"] - plain["подпись"],
+                               delta=0.5, msg="картинка подписи увеличила строку подписей")
+
+    def test_images_stay_in_their_places_and_keep_proportions(self):
+        """Подпись — над своей линией, ниже суммы прописью, не шире 130pt и не выше 32pt; печать — под
+        подписями, над датой отгрузки, не больше 90×90pt; пропорции сохраняются, маленькие не растягиваются."""
+        cases = {
+            "обычные": ((300, 120), (300, 300)),
+            "широкие": ((600, 100), (400, 200)),
+            "высокие": ((150, 225), (200, 400)),
+            "маленькие": ((60, 24), (60, 60)),
+            "большие": ((2000, 800), (1200, 1200)),
+        }
+        for name, (sig, stamp) in cases.items():
+            with self.subTest(name):
+                self.with_images(_signature(*sig), _stamp(*stamp))
+                self.render(self.mixed())
+                self.assertEqual(len(self.reader.pages), 1)
+                images, lines = self.geometry(self.reader.pages[0])
+                self.assertEqual(len(images), 2)
+                # печать — квадратнее и ниже подписи
+                stamp_box, sig_box = sorted(images, key=lambda box: box[1])
+                # допуск 1pt: края картинки округляются до пикселя (0,75pt)
+                for box, (px_w, px_h), (max_w, max_h) in ((sig_box, sig, (130, 32)), (stamp_box, stamp, (90, 90))):
+                    width, height = box[2] - box[0], box[3] - box[1]
+                    self.assertLessEqual(width, max_w + 1, f"{name}: картинка шире {max_w}pt")
+                    self.assertLessEqual(height, max_h + 1, f"{name}: картинка выше {max_h}pt")
+                    self.assertLessEqual(height, px_h * 0.75 + 1, f"{name}: маленькая картинка растянута")
+                    self.assertLessEqual(min(abs(height - width * px_h / px_w), abs(width - height * px_w / px_h)), 1,
+                                         f"{name}: пропорции картинки искажены ({width:.1f}×{height:.1f}pt)")
+                # по вертикали: строка НДС (с выносными элементами) — подпись — «подпись» — печать — дата отгрузки
+                self.assertLess(sig_box[3], lines["В том числе НДС"] - 3, f"{name}: подпись закрывает сумму прописью")
+                self.assertGreater(sig_box[1], lines["подпись"] + 6, f"{name}: подпись закрывает подпись к линии")
+                self.assertLess(stamp_box[3], lines["подпись"] - 2, f"{name}: печать закрывает подписи")
+                self.assertGreater(stamp_box[1], lines["Дата отгрузки"] + 6, f"{name}: печать закрывает дату отгрузки")
+                for box in images:
+                    self.assertGreaterEqual(box[0], 33, f"{name}: картинка за левым полем")
+
+    def test_many_lines_break_between_rows(self):
+        """Строки рвутся только между собой; шапка таблицы на каждом листе со строками; «Всего к оплате» —
+        на листе с последней строкой; сумма прописью, подписи, печать и дата — целиком на последнем листе.
+
+        Где таблица переходит на следующий лист, зависит от движка и шрифта; проверяются неизменные
+        правила на длинах таблицы около границ первого листа: блок подписей перестаёт помещаться
+        (11–15 строк), последняя строка — последняя на листе (24–30), и на 105 строках."""
+        self.with_images(_signature(), _stamp())
+        for count in (11, 12, 13, 14, 15, 22, 24, 25, 26, 27, 28, 29, 30, 105):
+            with self.subTest(count=count):
+                products = [Product.objects.create(name=f"Позиция {count}-{n:03d}", unit=self.pcs)
+                            for n in range(1, count + 1)]
+                pages = self.pages(self.shipment([(product, "1", "100", "0", "20") for product in products]))
+                text = "".join(pages)
+                for n in range(1, count + 1):
+                    self.assertEqual(text.count(f"Позиция{count}-{n:03d}"), 1, f"строка {n} потеряна или повторена")
+                with_rows = [number for number, page in enumerate(pages, 1) if f"Позиция{count}-" in page]
+                self.assertEqual(with_rows, list(range(1, len(with_rows) + 1)))
+                for number in with_rows:
+                    self.assertIn(_squeeze("Наименование товара (работ, услуг)"), pages[number - 1],
+                                  f"нет шапки таблицы на листе {number}")
+                # лист без строк — только последний, с блоком подписей (не пустой лист)
+                self.assertIn(len(pages) - len(with_rows), (0, 1))
+                # строка «Всего к оплате» — одна, на листе с последней строкой таблицы
+                totals = [number for number, page in enumerate(pages, 1) for _ in re.findall(r"Всегокоплате:\d", page)]
+                self.assertEqual(totals, [with_rows[-1]], "«Всего к оплате» оторвано от последней строки")
+                self.assertIn(f"Позиция{count}-{count:03d}", pages[with_rows[-1] - 1])
+                self.assert_end_on_last_page(pages)
+                # подпись не разорвана между листами, печать не осталась одна: обе картинки — на последнем листе
+                self.assertEqual([len(page.images) for page in self.reader.pages], [0] * (len(pages) - 1) + [2],
+                                 "картинки подписи и печати не на последнем листе или разорваны")
+
+    def test_long_names_are_not_split_between_pages(self):
+        """Многострочные наименования: строка таблицы целиком на одном листе, лист рвётся между строками."""
+        tail = "кабель силовой с медными жилами в оболочке из ПВХ пониженной горючести, ГОСТ 31996-2012, " * 2
+        names = [f"Изделие {n:03d} {tail}конец {n:03d}" for n in range(1, 41)]
+        products = [Product.objects.create(name=name, unit=self.pcs) for name in names]
+        pages = self.pages(self.shipment([(product, "1", "100", "0", "20") for product in products]))
+        self.assertGreaterEqual(len(pages), 2)
+        for n, name in enumerate(names, 1):
+            whole = [number for number, page in enumerate(pages, 1) if _squeeze(name) in page]
+            self.assertEqual(len(whole), 1, f"строка {n} разорвана между листами или потеряна")
+        self.assert_end_on_last_page(pages)
+
+    def test_header_and_signature_cells_are_not_wrapped(self):
+        """«[7]», дата «от», «Счёт-фактура №» и «Налог.»/«ставка» — целиком; итоги — целыми числами."""
+        self.render(self.shipment([(self.cable, "1", "115500", "0", "20"), (self.glue, "1", "115500", "0", "20")]))
+        self.assert_cells_whole(self.cell_texts())
+
+    def test_wide_font_keeps_cells_and_totals_whole(self):
+        """То же со шрифтом шире Arial (Verdana, без неё — DejaVu Sans): итог 231 000,00 и НДС 38 500,00
+        жирным 9pt — в одну строку, заголовок «Налог. ставка» — в две."""
+        shipment = self.shipment([(self.cable, "1", "115500", "0", "20"), (self.glue, "1", "115500", "0", "20")])
+        html = self.client.get(reverse("print_shipment_upd", args=[shipment.pk]), {"fmt": "html"}).content.decode()
+        self.assertIn(BASE_FONT, html, "шрифт печатных форм изменился — обновите тест")
+        pdf, engine = print_views.render_pdf(html.replace(BASE_FONT, WIDE_FONT), base_url="http://testserver/")
+        self.check_engine(engine)
+        self.assert_cells_whole(self.cell_texts(PdfReader(io.BytesIO(pdf))))
+
+    def assert_cells_whole(self, cells):
+        for cell in ("[7]", "Налог.", "ставка", "Счёт-фактура №"):
+            self.assertIn(cell, cells, f"«{cell}» перенесено")
+        self.assertGreaterEqual(cells.count("03.12.2026"), 2, "дата в шапке перенесена")
+        self.assertEqual(cells.count("231 000,00"), 2, "итог «Всего к оплате» перенесён")
+        self.assertEqual(cells.count("38 500,00"), 1, "НДС «Всего к оплате» перенесён")
 
     def test_three_digit_row_numbers_are_not_wrapped(self):
         products = [Product.objects.create(name=f"Изделие {n:03d}", unit=self.pcs, article=f"A-{n:03d}")
@@ -61,12 +254,5 @@ class UpdPagesTests(ReceiptWorld):
         for n in range(1, 106):
             self.assertEqual(text.count(f"Изделие{n:03d}"), 1, f"строка {n} потеряна или повторена")
         # перенесённый номер «10 / 0» — два фрагмента текста PDF; целый — один «100»
-        cells = set()
-
-        def visit(fragment, cm, tm, font, size):
-            if fragment.strip():
-                cells.add(fragment.strip())
-
-        for page in reader.pages:
-            page.extract_text(visitor_text=visit)
+        cells = set(self.cell_texts())
         self.assertEqual([n for n in range(1, 106) if str(n) not in cells], [], "номер строки перенесён")
