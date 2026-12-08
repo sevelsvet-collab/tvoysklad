@@ -15,9 +15,18 @@
   .t12-sign table { margin-top: 2pt; }
   /* половины «Отпустил» и «Груз получил» — по верху: td из base_print центрировал более короткую правую */
   .t12-sign td.half { vertical-align: top; }
-  /* место под подпись: 20pt над линией (было 32pt); картинка подписи или печати увеличивает строку */
+  /* место под подпись от руки: 20pt над линией (было 32pt) */
   .t12-sign td.line { border-bottom: 0.75pt solid #000; height: 20pt; vertical-align: bottom; }
   .t12-sign td.mp { padding-top: 4pt; }
+  /* Картинки подписи и печати не увеличивают блок, пропорции сохраняются (только max-width/max-height).
+     Подпись — как в счёте и УПД: абсолютно, над своей линией, в пределах ячейки подписи; обёртка .pic
+     нулевой высоты стоит у линии. Не выше 30pt — верх остаётся ниже начала блока подписей, итоги не закрывает. */
+  .t12-sign .pic { position: relative; height: 0; }
+  .t12-sign img.sign-pic { position: absolute; left: 2pt; bottom: 0; width: auto; height: auto; max-width: 96pt; max-height: 30pt; }
+  /* Печать — своя колонка справа от подписей «Отпустил», внизу, на уровне «М.П.»: не закрывает ФИО и линии.
+     Колонка есть только при картинке печати; печать ниже колонки, поэтому строки не растут. */
+  .t12-sign td.stamp-zone { width: 85pt; vertical-align: bottom; padding: 0; }
+  .t12-sign img.stamp-pic { display: block; margin: 0 auto; width: auto; height: auto; max-width: 80pt; max-height: 80pt; }
 {% endblock %}
 {% block body %}
 {# ── Коды ОКУД: явные ширины колонок, без вложений ── #}
@@ -182,11 +191,13 @@
       <div class="muted">Отпустил</div>
       <table>
         <tr>
-          <td style="width:80pt">Руководитель организации</td>
+          {# с колонкой печати подписям должностей 90pt: иначе ширина делится 80:100:110 и «Главный (старший)» в широком шрифте переносится #}
+          <td style="width:{% if org_stamp %}90{% else %}80{% endif %}pt">Руководитель организации</td>
           <td class="line" style="width:100pt">
-            {% if org_signature %}<img src="{{ org_signature }}" class="sign-img">{% endif %}
+            {% if org_signature %}<div class="pic"><img src="{{ org_signature }}" class="sign-pic" alt=""></div>{% endif %}
           </td>
           <td class="center" style="width:110pt;vertical-align:bottom">{{ org.director_name }}</td>
+          {% if org_stamp %}<td class="stamp-zone" rowspan="7"><img src="{{ org_stamp }}" class="stamp-pic" alt=""></td>{% endif %}
         </tr>
         <tr>
           <td></td>
@@ -205,9 +216,7 @@
         </tr>
         <tr>
           <td>Отпуск груза произвел</td>
-          <td class="line">
-            {% if org_stamp %}<img src="{{ org_stamp }}" class="stamp-img" style="height:60pt;">{% endif %}
-          </td>
+          <td class="line"></td>
           <td></td>
         </tr>
         <tr>

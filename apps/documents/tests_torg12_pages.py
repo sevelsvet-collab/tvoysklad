@@ -2,17 +2,27 @@
 
 Проверяется готовый PDF — число листов и текст каждого листа, — а не отдельные CSS-свойства.
 Нужен движок, которым PDF собирается на самом деле: WeasyPrint (сервер) или Chromium через
-Playwright (разработка на Windows). Если сработал только запасной xhtml2pdf, его вёрстка
-не похожа на серверную — тесты пропускаются с причиной.
+Playwright (разработка на Windows). Это разные движки: результат одного не подтверждает другой.
+
+Движок выбирает render_pdf: WeasyPrint, если он загружается (тогда его ошибка — ошибка теста,
+отката на Chromium нет), иначе Playwright, иначе xhtml2pdf. Фактический движок печатается в конце
+прогона класса. PDF_TEST_ENGINE=weasyprint (или playwright) требует именно этот движок — иначе
+тест падает, а не переключается молча. Без переменной запасной xhtml2pdf пропускается с причиной:
+его вёрстка не похожа на серверную.
 """
 import datetime
 import io
+import os
 import re
+import shutil
+import sys
+import tempfile
 from unittest import mock
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
-from django.test import TestCase
+from django.core.files.base import ContentFile
+from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from apps.catalog.models import Product, Unit
@@ -29,6 +39,7 @@ except ImportError:  # pragma: no cover — pypdf ставится вместе 
     PdfReader = None
 
 REAL_ENGINES = ("weasyprint", "playwright")
+ENGINE_ENV = "PDF_TEST_ENGINE"
 SIGNATURES = ("Всего отпущено на сумму", "Руководитель организации", "Главный (старший) бухгалтер",
               "Отпуск груза произвел", "Груз принял", "Груз получил грузополучатель")
 
@@ -38,7 +49,25 @@ def _squeeze(text):
     return re.sub(r"\s+", "", text)
 
 
+def _png(width, height, draw):
+    from PIL import Image, ImageDraw
+
+    image = Image.new("RGBA", (width, height), (255, 255, 255, 0))
+    draw(ImageDraw.Draw(image))
+    buffer = io.BytesIO()
+    image.save(buffer, "PNG")
+    return ContentFile(buffer.getvalue())
+
+
 class Torg12PagesTests(TestCase):
+    engines_seen = set()
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls.engines_seen:
+            sys.stderr.write(f"\nТОРГ-12 на листах: PDF собран движком {', '.join(sorted(cls.engines_seen))}\n")
+        super().tearDownClass()
+
     def setUp(self):
         if PdfReader is None:
             self.skipTest("нет pypdf — нечем прочитать листы PDF")
@@ -83,10 +112,15 @@ class Torg12PagesTests(TestCase):
             response = self.client.get(reverse("print_shipment_torg12", args=[shipment.pk]))
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(engines), 1)
-        if engines[0] not in REAL_ENGINES:
-            self.skipTest(f"PDF собран запасным движком {engines[0]}: его вёрстка не как на сервере")
-        reader = PdfReader(io.BytesIO(response.content))
-        return [_squeeze(page.extract_text()) for page in reader.pages]
+        engine = engines[0]
+        type(self).engines_seen.add(engine)
+        required = os.environ.get(ENGINE_ENV)
+        if required:
+            self.assertEqual(engine, required, f"PDF собран движком {engine}, а {ENGINE_ENV} требует {required}")
+        elif engine not in REAL_ENGINES:
+            self.skipTest(f"PDF собран запасным движком {engine}: его вёрстка не как на сервере")
+        self.reader = PdfReader(io.BytesIO(response.content))
+        return [_squeeze(page.extract_text()) for page in self.reader.pages]
 
     def assert_signatures_on_one_page(self, pages):
         """Итоги и подписи целиком на одном листе — последнем; на других их нет."""
@@ -96,6 +130,19 @@ class Torg12PagesTests(TestCase):
             for page in pages[:-1]:
                 self.assertNotIn(_squeeze(label), page, f"«{label}» оторвано от остальных подписей")
         self.assertEqual(last.count("М.П."), 2, "обе строки «М.П.» — на последнем листе")
+
+    def signature_block_height(self):
+        """Высота блока «Отпустил» на последнем листе — от заголовка до нижней «М.П.», в pt."""
+        found = {"Отпустил": [], "М.П.": []}
+
+        def visit(text, cm, tm, font, size):
+            for label, ys in found.items():
+                if label in text:
+                    ys.append(tm[4] * cm[1] + tm[5] * cm[3] + cm[5])
+
+        self.reader.pages[-1].extract_text(visitor_text=visit)
+        self.assertTrue(found["Отпустил"] and found["М.П."], "на листе не найдены «Отпустил» и «М.П.»")
+        return max(abs(found["Отпустил"][0] - y) for y in found["М.П."])
 
     def test_one_line_fits_one_page(self):
         """Одна строка, обычные реквизиты, основание — счёт: один лист, подписи на нём целиком."""
@@ -130,3 +177,25 @@ class Torg12PagesTests(TestCase):
                           f"нет шапки таблицы на листе {number}")
         self.assertEqual(text.count("Всегопонакладной:"), 1)
         self.assert_signatures_on_one_page(pages)
+
+    def test_one_line_with_signature_and_stamp_fits_one_page(self):
+        """Одна строка, обычные реквизиты, картинки подписи и печати: один лист, обе картинки на нём,
+        подписи целиком. Картинки не увеличивают блок подписей: он той же высоты, что без них."""
+        shipment = self.shipment(lines=1)
+        self.pages(shipment)
+        plain_height = self.signature_block_height()
+        media = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, media, ignore_errors=True)
+        with override_settings(MEDIA_ROOT=media):
+            self.org.signature.save("signature.png", _png(300, 120, lambda d: d.line(
+                [(10, 100), (80, 20), (150, 90), (220, 15), (290, 80)], fill=(20, 40, 160, 255), width=6)), save=False)
+            self.org.stamp.save("stamp.png", _png(300, 300, lambda d: d.ellipse(
+                [5, 5, 295, 295], outline=(30, 60, 200, 255), width=8)), save=False)
+            self.org.save()
+            pages = self.pages(shipment)
+        self.assertEqual(len(pages), 1, "однострочная ТОРГ-12 с подписью и печатью должна помещаться на один лист")
+        self.assertEqual(len(self.reader.pages[0].images), 2, "на листе — картинка подписи и картинка печати")
+        self.assertIn("(арт.A-001)", pages[0])
+        self.assert_signatures_on_one_page(pages)
+        self.assertAlmostEqual(self.signature_block_height(), plain_height, delta=0.5,
+                               msg="картинки подписи и печати увеличили блок подписей")
