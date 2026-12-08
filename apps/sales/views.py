@@ -29,6 +29,7 @@ from .forms import (
     InvoiceLineFormSet,
     ShipmentForm,
     ShipmentLineFormSet,
+    Torg12BasisForm,
 )
 from .models import CustomerReturn, CustomerReturnLine, Invoice, Shipment, ShipmentLine
 
@@ -435,7 +436,49 @@ class ShipmentCreateView(ShipmentEditBase, CreateView):
 
 
 class ShipmentUpdateView(ShipmentEditBase, UpdateView):
-    pass
+    """Карточка отгрузки. Основание в ТОРГ-12 — отдельная форма карточки (окно «Основание в
+    ТОРГ-12», шаблон sales/shipment_form.html): записывается одно поле Shipment.torg12_basis,
+    без перепроведения, и у проведённой отгрузки тоже. Строки, суммы, связь со счётом,
+    проведение и движения не меняются. Права — те же, что у карточки (SHIP_ROLES)."""
+
+    BASIS_FORM = "torg12_basis"
+    BASIS_AUTO = "torg12_basis_auto"        # «Вернуть автоматическое»
+
+    def post(self, request, *args, **kwargs):
+        if request.POST.get("form_name") == self.BASIS_FORM:
+            self.object = self.get_object()
+            return self.save_torg12_basis()
+        return super().post(request, *args, **kwargs)
+
+    def save_torg12_basis(self):
+        shipment = self.object
+        if self.request.POST.get("action") == self.BASIS_AUTO:
+            value = None
+        else:
+            form = Torg12BasisForm(self.request.POST, shipment=shipment)
+            if not form.is_valid():
+                # окно остаётся открытым с введённым текстом и ошибкой; шапка и строки — как в базе
+                messages.error(self.request, "Основание в ТОРГ-12 не сохранено — исправьте ошибку в окне основания")
+                header = self.get_form_class()(initial=self.get_initial(), prefix=self.get_prefix(), instance=shipment)
+                return self.render_to_response(self.get_context_data(
+                    form=header, formset=self.get_formset(None), basis_form=form))
+            value = form.basis()
+        shipment.torg12_basis = value
+        shipment.save(update_fields=["torg12_basis"])       # только это поле: без нумерации и перепроведения
+        if value is None:
+            auto = shipment.torg12_basis_auto
+            messages.success(self.request, f"Основание в ТОРГ-12 — снова автоматическое: «{auto}»" if auto else
+                             "Основание в ТОРГ-12 — снова автоматическое: отгрузка без счёта, строка не печатается")
+        else:
+            messages.success(self.request, "Основание в ТОРГ-12 сохранено. Документ не перепроводился")
+        return redirect(self.get_edit_url())
+
+    def get_context_data(self, **kwargs):
+        ctx = super().get_context_data(**kwargs)
+        if "basis_form" not in ctx:
+            # основание не входит в форму документа: у объекта оно всегда как в базе
+            ctx["basis_form"] = Torg12BasisForm(shipment=self.object)
+        return ctx
 
 
 @require_POST

@@ -127,6 +127,61 @@ ShipmentLineFormSet = inlineformset_factory(
 )
 
 
+class Torg12BasisForm(forms.Form):
+    """Основание в ТОРГ-12 (карточка отгрузки): автоматическое — счёт-основание — или текст
+    вручную. Записывается отдельно от документа: строки, суммы, связь со счётом, проведение и
+    движения не меняются. Поля выводит шаблон sales/shipment_form.html (окно основания)."""
+
+    AUTO, MANUAL = "auto", "manual"
+    MAX_LENGTH = 300
+    MAX_LINES = 5
+
+    mode = forms.ChoiceField(choices=[(AUTO, "Автоматически"), (MANUAL, "Вручную")])
+    text = forms.CharField(label="Основание", required=False, strip=False)
+
+    def __init__(self, *args, shipment=None, **kwargs):
+        if shipment is not None and "initial" not in kwargs:
+            manual = shipment.torg12_basis_is_manual
+            kwargs["initial"] = {"mode": self.MANUAL if manual else self.AUTO,
+                                 "text": shipment.torg12_basis if manual else ""}
+        kwargs.setdefault("prefix", "basis")
+        super().__init__(*args, **kwargs)
+
+    def clean_text(self):
+        """Переводы строк — как ввели (не больше MAX_LINES строк); пустые строки и пробелы по
+        краям строк убираются; табуляция и другие пробелы — обычный пробел; прочие управляющие
+        и невидимые символы убираются."""
+        value = (self.cleaned_data.get("text") or "").replace("\r\n", "\n").replace("\r", "\n")
+        kept = []
+        for char in value:
+            if char == "\n":
+                kept.append(char)
+            elif char.isspace():
+                kept.append(" ")
+            elif char.isprintable():
+                kept.append(char)
+        lines = [" ".join(line.split()) for line in "".join(kept).split("\n")]
+        return "\n".join(line for line in lines if line)
+
+    def clean(self):
+        data = super().clean()
+        if data.get("mode") != self.MANUAL:
+            return data
+        text = data.get("text", "")
+        if not text:
+            self.add_error("text", "Введите основание или выберите «Автоматически»: пустое основание не сохраняется")
+        elif len(text) > self.MAX_LENGTH:
+            self.add_error("text", f"Не длиннее {self.MAX_LENGTH} знаков (сейчас {len(text)})")
+        elif text.count("\n") >= self.MAX_LINES:
+            self.add_error("text", f"Не больше {self.MAX_LINES} строк")
+        return data
+
+    def basis(self):
+        """Значение для Shipment.torg12_basis: текст или None (автоматическое)."""
+        data = self.cleaned_data
+        return data["text"] if data["mode"] == self.MANUAL else None
+
+
 class CustomerReturnForm(DocumentHeaderMixin, _HeaderDefaultsMixin, BootstrapFormMixin, forms.ModelForm):
     class Meta:
         model = CustomerReturn

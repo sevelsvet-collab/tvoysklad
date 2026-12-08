@@ -45,13 +45,13 @@
     <td></td>
   </tr>
   <tr><td></td><td class="center small muted">наименование организации, адрес, номер телефона, банковские реквизиты</td><td></td></tr>
-  {% if doc.invoice %}
+  {% with basis=doc.torg12_basis_print %}{% if basis %}{# введённое вручную в карточке отгрузки или счёт-основание #}
   <tr>
     <td class="muted">Основание:</td>
-    <td style="border-bottom:0.5pt solid #000;">Счёт № {{ doc.invoice.number }} от {{ doc.invoice.date|date:"d.m.Y" }}</td>
+    <td style="border-bottom:0.5pt solid #000;">{{ basis|linebreaksbr }}</td>
     <td></td>
   </tr>
-  {% endif %}
+  {% endif %}{% endwith %}
 </table>
 
 {# Название документа + номер/дата — плоская таблица, без вложений #}

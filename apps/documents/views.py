@@ -14,6 +14,7 @@ from apps.core.permissions import role_required
 from apps.inventory.serials import parse as parse_serials
 from apps.sales.models import Invoice, Shipment
 
+from .filenames import content_disposition, document_title, pdf_filename
 from .forms import InvoiceEmailForm
 from .money import amount_to_words
 from .pdf import render_pdf
@@ -89,15 +90,18 @@ def _base_context(document, organization, counterparty):
     }
 
 
-def _respond(request, template, context, filename):
-    """fmt=html → предпросмотр в браузере; иначе PDF-файл."""
-    html = render_to_string(template, context, request=request)
+def _respond(request, template, context, title):
+    """fmt=html → предпросмотр в браузере; иначе PDF-файл.
+
+    title — название документа («ТОРГ-12 № 00009 от 03.12.2026», filenames.document_title):
+    заголовок HTML-страницы и имя PDF-файла. download=1 — скачать, иначе открыть в браузере."""
+    html = render_to_string(template, {**context, "print_title": title}, request=request)
     if request.GET.get("fmt") == "html":
         return HttpResponse(html)
     pdf, engine = render_pdf(html, base_url=request.build_absolute_uri("/"))
     response = HttpResponse(pdf, content_type="application/pdf")
-    disposition = "attachment" if request.GET.get("download") else "inline"
-    response["Content-Disposition"] = f'{disposition}; filename="{filename}"'
+    response["Content-Disposition"] = content_disposition(pdf_filename(title),
+                                                          attachment=bool(request.GET.get("download")))
     return response
 
 
@@ -122,21 +126,26 @@ def _invoice_payment_context(invoice, with_qr=False):
     return context, total
 
 
+def _invoice_title(invoice, with_qr=False):
+    kind = "Счёт на оплату с QR-кодом" if with_qr else "Счёт на оплату"
+    return document_title(kind, invoice.number, invoice.date)
+
+
 def _invoice_pdf(request, invoice, with_qr=False):
-    """Готовый (pdf_bytes, filename) счёта — для скачивания и для вложения в письмо."""
+    """Готовый (pdf_bytes, filename) счёта — для вложения в письмо."""
     context, _ = _invoice_payment_context(invoice, with_qr)
-    html = render_to_string("documents/print/invoice_payment.html", context, request=request)
+    title = _invoice_title(invoice, with_qr)
+    html = render_to_string("documents/print/invoice_payment.html", {**context, "print_title": title},
+                            request=request)
     pdf, _engine = render_pdf(html, base_url=request.build_absolute_uri("/"))
-    filename = f"Счёт-QR_{invoice.number}.pdf" if with_qr else f"Счёт_{invoice.number}.pdf"
-    return pdf, filename
+    return pdf, pdf_filename(title)
 
 
 @role_required(*INVOICE_ROLES)
 def invoice_payment(request, pk, with_qr=False):
     invoice = get_object_or_404(Invoice.objects.select_related("organization", "customer"), pk=pk)
     context, _ = _invoice_payment_context(invoice, with_qr)
-    filename = f"Счёт-QR_{invoice.number}.pdf" if with_qr else f"Счёт_{invoice.number}.pdf"
-    return _respond(request, "documents/print/invoice_payment.html", context, filename)
+    return _respond(request, "documents/print/invoice_payment.html", context, _invoice_title(invoice, with_qr))
 
 
 # ---------- Отправка счёта на email ----------
@@ -218,25 +227,27 @@ def payment_cash_order(request, pk):
     )
     context = _base_context(payment, payment.organization, payment.counterparty)
     context.update({"doc": payment, "amount_words": amount_to_words(payment.amount)})
-    return _respond(request, "documents/print/cash_order.html", context, f"ПКО_{payment.number}.pdf")
+    return _respond(request, "documents/print/cash_order.html", context,
+                    document_title("Приходный кассовый ордер", payment.number, payment.date))
 
 
 @role_required(*SHIPMENT_ROLES)
 def shipment_torg12(request, pk):
-    shipment = get_object_or_404(Shipment.objects.select_related("organization", "customer"), pk=pk)
+    shipment = get_object_or_404(Shipment.objects.select_related("organization", "customer", "invoice"), pk=pk)
     context = _shipment_context(request, shipment, only_products=True)
-    return _respond(request, "documents/print/torg12.html", context, f"ТОРГ-12_{shipment.number}.pdf")
+    return _respond(request, "documents/print/torg12.html", context,
+                    document_title("ТОРГ-12", shipment.number, shipment.date))
 
 
 @role_required(*SHIPMENT_ROLES)
 def shipment_act(request, pk):
     shipment = get_object_or_404(Shipment.objects.select_related("organization", "customer"), pk=pk)
     context = _shipment_context(request, shipment, only_services=True)
-    return _respond(request, "documents/print/act.html", context, f"Акт_{shipment.number}.pdf")
+    return _respond(request, "documents/print/act.html", context, document_title("Акт", shipment.number, shipment.date))
 
 
 @role_required(*SHIPMENT_ROLES)
 def shipment_upd(request, pk):
     shipment = get_object_or_404(Shipment.objects.select_related("organization", "customer"), pk=pk)
     context = _shipment_context(request, shipment)
-    return _respond(request, "documents/print/upd.html", context, f"УПД_{shipment.number}.pdf")
+    return _respond(request, "documents/print/upd.html", context, document_title("УПД", shipment.number, shipment.date))

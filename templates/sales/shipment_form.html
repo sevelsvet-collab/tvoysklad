@@ -43,6 +43,24 @@
           {% include "documents/_ac_field.html" with field=form.customer selected=form.instance.customer search_url=cp_search_url create_url=cp_create_url create_label="Создать контрагента" ac_params='{"type": "customer"}' edit_url_name="counterparty_edit" open=counterparty_open %}
         </div>
         <div class="col-12"><label class="form-label">Комментарий</label>{{ form.comment }}</div>
+        {% if object and basis_form %}
+        {# Основание в ТОРГ-12 меняется в своём окне и записывается отдельно от документа (ShipmentUpdateView) #}
+        <div class="col-12 small" data-torg12-basis>
+          <span class="text-muted">Основание в ТОРГ-12:</span>
+          {% if object.torg12_basis_is_manual %}
+            <span data-torg12-basis-value style="white-space:pre-line">{{ object.torg12_basis }}</span>
+            <span class="badge text-bg-info">вручную</span>
+          {% elif object.torg12_basis_auto %}
+            <span data-torg12-basis-value>{{ object.torg12_basis_auto }}</span>
+            <span class="badge text-bg-light border">автоматически, по счёту</span>
+          {% else %}
+            <span class="text-muted" data-torg12-basis-value>не печатается — отгрузка без счёта</span>
+            <span class="badge text-bg-light border">автоматически</span>
+          {% endif %}
+          <button type="button" class="btn btn-link btn-sm p-0 ms-1 align-baseline" data-bs-toggle="modal"
+                  data-bs-target="#torg12BasisModal"><i class="bi bi-pencil me-1"></i>Изменить</button>
+        </div>
+        {% endif %}
       </div>
     </div>
   </div>
@@ -98,5 +116,80 @@
   <p class="text-muted small mt-2 mb-0">Задачу по документу можно поставить после его сохранения.</p>
   {% endif %}
 </form>
+{% if object and basis_form %}
+{# Отдельная форма: записывает только основание, без перепроведения; data-no-dirty — вне защиты несохранённых изменений документа #}
+<div class="modal fade" id="torg12BasisModal" tabindex="-1" aria-labelledby="torg12BasisTitle" aria-hidden="true"{% if basis_form.errors %} data-show-on-load{% endif %}>
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <form method="post" id="basis-form" data-no-dirty>
+        {% csrf_token %}
+        <input type="hidden" name="form_name" value="torg12_basis">
+        <div class="modal-header">
+          <h5 class="modal-title" id="torg12BasisTitle">Основание в ТОРГ-12</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Закрыть"></button>
+        </div>
+        <div class="modal-body">
+          <div class="alert alert-warning py-2 small d-none" data-basis-unsaved-doc>
+            На странице есть несохранённые изменения отгрузки. Сохранение основания обновит карточку, и они
+            пропадут — сначала сохраните отгрузку.
+          </div>
+          {% with mode=basis_form.mode.value %}
+          <div class="form-check">
+            <input class="form-check-input" type="radio" name="{{ basis_form.mode.html_name }}" id="basis-mode-auto" value="auto"{% if mode != "manual" %} checked{% endif %}>
+            <label class="form-check-label" for="basis-mode-auto">Автоматически:
+              {% if object.torg12_basis_auto %}<b>{{ object.torg12_basis_auto }}</b>{% else %}<span class="text-muted">отгрузка без счёта — строка «Основание» не печатается</span>{% endif %}
+            </label>
+          </div>
+          <div class="form-check mt-1">
+            <input class="form-check-input" type="radio" name="{{ basis_form.mode.html_name }}" id="basis-mode-manual" value="manual"{% if mode == "manual" %} checked{% endif %}>
+            <label class="form-check-label" for="basis-mode-manual">Вручную</label>
+          </div>
+          {% endwith %}
+          <textarea name="{{ basis_form.text.html_name }}" id="basis-text" rows="3" maxlength="{{ basis_form.MAX_LENGTH }}"
+                    class="form-control mt-2{% if basis_form.text.errors %} is-invalid{% endif %}" aria-label="Основание вручную"
+                    aria-describedby="basis-text-help"{% if basis_form.text.errors %} autofocus{% endif %}>
+{{ basis_form.text.value|default_if_none:"" }}</textarea>
+          {% if basis_form.text.errors %}<div class="invalid-feedback d-block" data-basis-error>{{ basis_form.text.errors|join:" " }}</div>{% endif %}
+          <div class="form-text" id="basis-text-help">
+            До {{ basis_form.MAX_LENGTH }} знаков и {{ basis_form.MAX_LINES }} строк. Сохраняется отдельно от документа: строки,
+            суммы, связь со счётом, проведение и движения не меняются. Акт и УПД печатают счёт, как и раньше.
+          </div>
+        </div>
+        <div class="modal-footer">
+          {# первая кнопка формы — «Сохранить»: её нажимает Enter; на экране она справа #}
+          <button type="submit" name="action" value="torg12_basis" class="btn btn-primary order-last"><i class="bi bi-check-lg me-1"></i>Сохранить</button>
+          {% if object.torg12_basis_is_manual %}
+          <button type="submit" name="action" value="torg12_basis_auto" class="btn btn-outline-secondary me-auto order-first">Вернуть автоматическое</button>
+          {% endif %}
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Отмена</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+{% endif %}
 {% endblock %}
-{% block scripts %}<script src="{% static 'js/doc-lines.js' %}{% if asset_version %}?v={{ asset_version }}{% endif %}"></script>{% endblock %}
+{% block scripts %}<script src="{% static 'js/doc-lines.js' %}{% if asset_version %}?v={{ asset_version }}{% endif %}"></script>
+{% if object and basis_form %}
+<script>
+  // Окно «Основание в ТОРГ-12»: ввод текста выбирает «Вручную»; ошибка сервера — окно открыто
+  // с введённым текстом; несохранённые изменения отгрузки — предупреждение (они бы пропали).
+  (function () {
+    var modalEl = document.getElementById('torg12BasisModal');
+    var text = document.getElementById('basis-text');
+    var manual = document.getElementById('basis-mode-manual');
+    var docForm = document.getElementById('doc-form');
+    var docEdited = false;
+    text.addEventListener('input', function () { manual.checked = true; });
+    ['input', 'change', 'ac:select'].forEach(function (type) {
+      docForm.addEventListener(type, function () { docEdited = true; });
+    });
+    modalEl.addEventListener('show.bs.modal', function () {
+      modalEl.querySelector('[data-basis-unsaved-doc]').classList.toggle('d-none', !docEdited);
+    });
+    if (modalEl.hasAttribute('data-show-on-load') && window.bootstrap) {
+      bootstrap.Modal.getOrCreateInstance(modalEl).show();
+    }
+  })();
+</script>
+{% endif %}{% endblock %}

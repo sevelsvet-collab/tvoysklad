@@ -240,6 +240,11 @@ class Shipment(PostableMixin, models.Model):
         Invoice, on_delete=models.SET_NULL, null=True, blank=True, verbose_name="Счёт-основание", related_name="shipments",
     )
     comment = models.TextField("Комментарий", blank=True)
+    # Основание в ТОРГ-12, введённое вручную. None — автоматическое: счёт-основание, как
+    # печаталось всегда (torg12_basis_auto). Пустой строки не бывает: ручной режим требует текст.
+    # Только реквизит печати — связь со счётом, строки, суммы, проведение и движения не меняет;
+    # записывается отдельно от документа (ShipmentUpdateView.save_torg12_basis), без перепроведения.
+    torg12_basis = models.TextField("Основание в ТОРГ-12 (вручную)", null=True, blank=True)
     status = models.CharField("Статус", max_length=16, choices=DOC_STATUS_CHOICES, default=DOC_DRAFT)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -249,9 +254,30 @@ class Shipment(PostableMixin, models.Model):
         verbose_name = "Отгрузка"
         verbose_name_plural = "Отгрузки"
         ordering = ["-date", "-time", "-id"]
+        constraints = [
+            # ручное основание — непустой текст; автоматическое — NULL
+            models.CheckConstraint(condition=~models.Q(torg12_basis=""), name="shipment_torg12_basis_not_empty"),
+        ]
 
     def __str__(self):
         return f"Отгрузка № {self.number} от {self.date:%d.%m.%Y}"
+
+    @property
+    def torg12_basis_auto(self):
+        """Автоматическое основание ТОРГ-12 — счёт-основание; без счёта — пусто (строка не печатается)."""
+        if self.invoice_id is None:
+            return ""
+        invoice = self.invoice
+        return f"Счёт № {invoice.number} от {invoice.date:%d.%m.%Y}"
+
+    @property
+    def torg12_basis_is_manual(self):
+        return self.torg12_basis is not None
+
+    @property
+    def torg12_basis_print(self):
+        """Основание, которое печатается в ТОРГ-12: ручное, если задано, иначе автоматическое."""
+        return self.torg12_basis if self.torg12_basis_is_manual else self.torg12_basis_auto
 
     def assign_number(self):
         assign_document_number(self, self.DOC_TYPE)
