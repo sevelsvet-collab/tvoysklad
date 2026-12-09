@@ -19,8 +19,13 @@ cm и Tm, ширины глифов из шрифта (/W, /Widths), отрез�
 
 Ограничения: текст считается горизонтальным; двухбайтовые коды Type0 — Identity-H (так пишут и
 WeasyPrint, и Chromium). Только для тестов: модуль ничего не меняет и при печати не используется.
+
+keep_pdf: если задана переменная PRINT_TEST_PDF_DIR, тесты печатных форм записывают туда каждый
+собранный PDF — чтобы при падении на сервере осмотреть именно тот PDF, на котором тест упал.
 """
 import math
+import os
+import pathlib
 import re
 from dataclasses import dataclass, field
 
@@ -31,6 +36,7 @@ THIN = 2.5  # pt: залитый прямоугольник тоньше это�
 GAP_EM = 0.6  # доля кегля: промежуток шире даже со знаком пробела — граница текста двух ячеек без рамки
 SPACE_EM = 0.2  # доля кегля: промежуток шире без знака пробела — граница текста двух ячеек без рамки
 CORE = (0.15, 0.6)  # доли кегля над базовой линией: «тело» строчных знаков, через него линия не проходит
+KEEP_ENV = "PRINT_TEST_PDF_DIR"  # папка, куда тесты печатных форм записывают собранные PDF
 
 
 def _mul(m, n):
@@ -563,3 +569,20 @@ def row_numbers(pages, names):
                 and cell.box[2] <= x0 + RULE_TOL]
         result.append([cell.texts for cell in sorted(left, key=lambda cell: cell.box[0])])
     return result
+
+
+def keep_pdf(test, pdf, label=""):
+    """При заданной PRINT_TEST_PDF_DIR записывает PDF теста в эту папку: <класс>.<тест>[_<метка>].pdf,
+    повтор того же имени — с -2, -3 … Без переменной ничего не делает. Проверок не меняет."""
+    folder = os.environ.get(KEEP_ENV)
+    if not folder:
+        return None
+    folder = pathlib.Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    stem = ".".join(test.id().split(".")[-2:]) + (f"_{label}" if label else "")
+    path, n = folder / f"{stem}.pdf", 1
+    while path.exists():
+        n += 1
+        path = folder / f"{stem}-{n}.pdf"
+    path.write_bytes(pdf)
+    return path

@@ -71,6 +71,7 @@ class UpdPagesTests(ReceiptWorld):
             response = self.client.get(reverse("print_shipment_upd", args=[shipment.pk]))
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(engines), 1)
+        pdf_testing.keep_pdf(self, response.content, f"{shipment.lines.count()}_lines")
         self.check_engine(engines[0])
         self.reader = PdfReader(io.BytesIO(response.content))
         return self.reader
@@ -228,6 +229,7 @@ class UpdPagesTests(ReceiptWorld):
         html = self.client.get(reverse("print_shipment_upd", args=[shipment.pk]), {"fmt": "html"}).content.decode()
         self.assertIn(BASE_FONT, html, "шрифт печатных форм изменился — обновите тест")
         pdf, engine = print_views.render_pdf(html.replace(BASE_FONT, WIDE_FONT), base_url="http://testserver/")
+        pdf_testing.keep_pdf(self, pdf, "wide_font")
         self.check_engine(engine)
         self.assert_cells_whole(self.cell_texts(PdfReader(io.BytesIO(pdf))))
 

@@ -367,6 +367,7 @@ class ReceiptPagesTests(ReceiptWorld):
             response = self.client.get(reverse("print_shipment_sales_receipt", args=[shipment.pk]))
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(engines), 1)
+        pdf_testing.keep_pdf(self, response.content, f"{shipment.lines.count()}_lines")
         engine = engines[0]
         type(self).engines_seen.add(engine)
         required = os.environ.get(ENGINE_ENV)

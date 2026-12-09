@@ -42,6 +42,13 @@ def _image_data_uri(field):
     return f"data:{mime};base64,{base64.b64encode(data).decode()}"
 
 
+def _card_order(lines):
+    """Строки документа для печати — в порядке его карточки. Карточка показывает строки inline-формсетом
+    без своего порядка, а Django упорядочивает такой формсет по pk. Без явного порядка PostgreSQL отдаёт
+    строки в порядке хранения, и после изменений строк печать расходилась с карточкой."""
+    return lines.select_related("product", "product__unit").order_by("pk")
+
+
 def _lines_payload(lines, only_products=False, only_services=False):
     """Готовит строки таблицы: сумма, НДС по строке, флаг наличия НДС.
 
@@ -115,7 +122,7 @@ def _respond(request, template, context, title):
 
 def _invoice_payment_context(invoice, with_qr=False):
     """Контекст для печатной формы счёта на оплату (+ QR при with_qr)."""
-    rows, total, vat_total, has_vat = _lines_payload(invoice.lines.select_related("product", "product__unit"))
+    rows, total, vat_total, has_vat = _lines_payload(_card_order(invoice.lines))
     context = _base_context(invoice, invoice.organization, invoice.customer)
     context.update({
         "doc": invoice,
@@ -206,8 +213,8 @@ def invoice_send_email(request, pk, with_qr=False):
 # ---------- Формы из отгрузки: ТОРГ-12, Акт, УПД ----------
 
 def _shipment_context(request, shipment, only_products=False, only_services=False):
-    qs = shipment.lines.select_related("product", "product__unit")
-    rows, total, vat_total, has_vat = _lines_payload(qs, only_products=only_products, only_services=only_services)
+    rows, total, vat_total, has_vat = _lines_payload(_card_order(shipment.lines), only_products=only_products,
+                                                     only_services=only_services)
     context = _base_context(shipment, shipment.organization, shipment.customer)
     context.update({
         "doc": shipment,
