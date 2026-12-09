@@ -10,6 +10,7 @@ import re
 import shutil
 import sys
 import tempfile
+from decimal import Decimal
 from unittest import mock
 
 from django.test import override_settings
@@ -19,7 +20,7 @@ from apps.catalog.models import Product
 
 from . import pdf_testing
 from . import views as print_views
-from .tests_sales_receipt import ReceiptWorld
+from .tests_sales_receipt import ReceiptWorld, money, plain
 from .tests_torg12_pages import ENGINE_ENV, REAL_ENGINES, PdfReader, _png, _squeeze
 
 # итоги и подписи — один блок под таблицей
@@ -27,6 +28,9 @@ END_LABELS = ("Товар (услугу) передал", "Руководите�
               "подпись / расшифровка", "Дата отгрузки (передачи)")
 BASE_FONT = "font-family: 'DejaVu', Arial, sans-serif;"
 WIDE_FONT = "font-family: Verdana, 'DejaVu Sans', sans-serif;"
+PRICE_HEADER = "Цена за ед."
+# цены до 999 999,99 — целиком одной строкой в своей ячейке и с основным шрифтом, и со шрифтом шире Arial
+PRICES = ("99.99", "115500", "411522.63", "999999.99")
 
 
 def _signature(width=300, height=120):
@@ -218,20 +222,54 @@ class UpdPagesTests(ReceiptWorld):
         self.assert_end_on_last_page(pages)
 
     def test_header_and_signature_cells_are_not_wrapped(self):
-        """«[7]», дата «от», «Счёт-фактура №» и «Налог.»/«ставка» — целиком; итоги — целыми числами."""
+        """«[7]», дата «от», «Счёт-фактура №» и «Налог.»/«ставка» — целиком; итоги — целыми числами;
+        цена за единицу 115 500,00 — одной строкой в своей ячейке."""
         self.render(self.shipment([(self.cable, "1", "115500", "0", "20"), (self.glue, "1", "115500", "0", "20")]))
         self.assert_cells_whole(self.cell_texts())
+        self.assert_prices_whole(self.reader, [(self.cable, Decimal("115500")), (self.glue, Decimal("115500"))])
+
+    def render_with_font(self, shipment, font, label):
+        """PDF УПД, где шрифт форм заменён на font: HTML формы, затем тот же render_pdf, что во view."""
+        html = self.client.get(reverse("print_shipment_upd", args=[shipment.pk]), {"fmt": "html"}).content.decode()
+        self.assertIn(BASE_FONT, html, "шрифт печатных форм изменился — обновите тест")
+        pdf, engine = print_views.render_pdf(html.replace(BASE_FONT, font), base_url="http://testserver/")
+        pdf_testing.keep_pdf(self, pdf, label)
+        self.check_engine(engine)
+        return PdfReader(io.BytesIO(pdf))
 
     def test_wide_font_keeps_cells_and_totals_whole(self):
         """То же со шрифтом шире Arial (Verdana, без неё — DejaVu Sans): итог 231 000,00 и НДС 38 500,00
-        жирным 9pt — в одну строку, заголовок «Налог. ставка» — в две."""
+        жирным 9pt — в одну строку, заголовок «Налог. ставка» — в две; цена за единицу 115 500,00 — одной
+        строкой в своей ячейке. Без проверки цены тест проходил на сервере, где цена переносилась."""
         shipment = self.shipment([(self.cable, "1", "115500", "0", "20"), (self.glue, "1", "115500", "0", "20")])
-        html = self.client.get(reverse("print_shipment_upd", args=[shipment.pk]), {"fmt": "html"}).content.decode()
-        self.assertIn(BASE_FONT, html, "шрифт печатных форм изменился — обновите тест")
-        pdf, engine = print_views.render_pdf(html.replace(BASE_FONT, WIDE_FONT), base_url="http://testserver/")
-        pdf_testing.keep_pdf(self, pdf, "wide_font")
-        self.check_engine(engine)
-        self.assert_cells_whole(self.cell_texts(PdfReader(io.BytesIO(pdf))))
+        reader = self.render_with_font(shipment, WIDE_FONT, "wide_font")
+        self.assert_cells_whole(self.cell_texts(reader))
+        self.assert_prices_whole(reader, [(self.cable, Decimal("115500")), (self.glue, Decimal("115500"))])
+
+    def test_unit_price_whole_in_its_cell(self):
+        """Цена за единицу до 999 999,99 — целиком одной строкой внутри своей ячейки: с основным шрифтом и
+        со шрифтом шире Arial (Verdana, без неё — DejaVu Sans). На сервере с DejaVu Sans при колонке 50pt
+        цена 115 500,00 переносилась: «115 500,0» и «0»."""
+        products = [Product.objects.create(name=f"Изделие для цены {n}", unit=self.pcs, article=f"PR-{n}")
+                    for n in range(1, len(PRICES) + 1)]
+        lines = [(product, Decimal(price)) for product, price in zip(products, PRICES)]
+        shipment = self.shipment([(product, "1", str(price), "0", "20") for product, price in lines])
+        for label, font in (("base_font", BASE_FONT), ("wide_font", WIDE_FONT)):
+            with self.subTest(font=label):
+                self.assert_prices_whole(self.render_with_font(shipment, font, label), lines)
+
+    def assert_prices_whole(self, reader, lines):
+        """Цена за единицу каждой строки — по координатам знаков и линий рамки, а не поиском текста: в ячейке
+        колонки «Цена за ед.» ровно одна строка текста, это вся цена, каждый знак между линиями рамки ячейки
+        (не вылез и не обрезан), линия рамки ни через один знак не проходит."""
+        sheets = pdf_testing.layout(reader)
+        cells = pdf_testing.column_cells(sheets, PRICE_HEADER, [product.name for product, _price in lines])
+        problems = {}
+        for (product, price), cell in zip(lines, cells):
+            problem = pdf_testing.whole_in_cell(sheets, cell, plain(money(price)))
+            if problem:
+                problems[f"{product.name}: {plain(money(price))}"] = problem
+        self.assertEqual(problems, {}, "цена за единицу перенесена, обрезана или вылезла из своей ячейки")
 
     def assert_cells_whole(self, cells):
         for cell in ("[7]", "Налог.", "ставка", "Счёт-фактура №"):
@@ -255,3 +293,5 @@ class UpdPagesTests(ReceiptWorld):
                           if pdf_testing.whole_number(cells) is None], [], "номер строки перенесён или потерян")
         self.assertEqual(sorted(pdf_testing.whole_number(cells) for cells in found), list(range(1, 106)),
                          "номера строк — не 1…105")
+        # цена каждой строки — в своей ячейке на своём листе (заголовок таблицы — на каждом листе)
+        self.assert_prices_whole(reader, [(product, Decimal("100")) for product in products])

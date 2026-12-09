@@ -303,11 +303,12 @@ class PrintSamples(ReceiptWorld):
         # значение целой ячейки HTML в PDF — одна строка текста между линиями рамки; перенесённое — две,
         # вылезшее за рамку — разрезано ею. Известные ограничения крупных сумм (в этом пакете не исправляются) —
         # в примечания, не в замечания. Со шрифтом шире Arial переносятся: в УПД итог «Всего к оплате»
-        # от 1 000 000,00 и цена от 100 000,00; в товарном чеке итог от 1 000 000,00 (найдено при подготовке выпуска)
+        # от 1 000 000,00 и цена от 1 000 000,00 (до колонки цены 54pt — от 100 000,00: на сервере с DejaVu Sans
+        # «115 500,0» и «0»); в товарном чеке итог от 1 000 000,00 (найдено при подготовке выпуска)
         known, known_about = set(), {"upd": "известное ограничение крупных сумм УПД",
                                      "receipt": "ограничение крупных сумм товарного чека"}.get(form)
         if form == "upd":
-            known = {plain(money(line.price)) for line in lines if line.price >= 100000}
+            known = {plain(money(line.price)) for line in lines if line.price >= 1000000}
         if form in ("upd", "receipt") and shipment.total >= 1000000:
             known.add(total)
         whole_cells, sums_whole = {}, 0
@@ -325,6 +326,20 @@ class PrintSamples(ReceiptWorld):
                 else:
                     remarks.append(remark)
         whole_cells["сумм целиком"] = f"{sums_whole} из {len(sums)}"
+        if form == "upd":
+            # цена за единицу — одной строкой целиком внутри своей ячейки, по координатам (как в tests_upd_pages)
+            price_cells = pdf_testing.column_cells(sheets, "Цена за ед.", [line.product.name for line in lines])
+            bad = [(line, problem) for line, cell in zip(lines, price_cells)
+                   if (problem := pdf_testing.whole_in_cell(sheets, cell, plain(money(line.price))))]
+            for line, problem in bad[:5]:
+                remark = f"цена «{plain(money(line.price))}» строки «{line.product.name[:30]}»: {problem}"
+                if plain(money(line.price)) in known:
+                    notes.append(f"{remark}; {known_about}")
+                else:
+                    remarks.append(remark)
+            if len(bad) > 5:
+                remarks.append(f"цены за единицу: ещё {len(bad) - 5} с тем же замечанием")
+            whole_cells["цен за единицу целиком в своей ячейке"] = f"{len(lines) - len(bad)} из {len(lines)}"
         whole_cells["номеров строк целых и на месте"] = f"{len(lines) - len(wrong)} из {len(lines)}"
         rows = [sum(_squeeze(line.product.name) in page for line in lines) for page in pages]
         return {"pages": len(pages), "rows_per_page": rows, "images_per_page": images, "fonts": fonts,

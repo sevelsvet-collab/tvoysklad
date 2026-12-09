@@ -336,6 +336,11 @@ class PageLayout:
     def crossings(self):
         """Знаки, через которые проходит линия рамки: вертикальная — между краями знака,
         горизонтальная — через тело знака. Так выглядит текст, вылезший из ячейки."""
+        if getattr(self, "_crossings", None) is None:
+            self._crossings = self._find_crossings()
+        return self._crossings
+
+    def _find_crossings(self):
         found = []
         for glyph in self.glyphs:
             if glyph.blank:
@@ -570,6 +575,52 @@ def row_numbers(pages, names):
         result.append([cell.texts for cell in sorted(left, key=lambda cell: cell.box[0])])
     return result
 
+
+
+def column_cells(pages, header, names):
+    """Ячейка колонки header в строке таблицы каждого наименования. Колонка — линии рамки слева и справа
+    у ячейки заголовка header на том же листе (заголовок таблицы повторяется на каждом листе); строка
+    таблицы — линии сверху и снизу у ячейки наименования. Для каждого имени — Cell или None: не нашлось
+    ровно одной ячейки наименования, заголовка на её листе или ячейки на пересечении."""
+    cells = [cell for page in pages for cell in page.cells() if cell.box is not None]
+    head, result = squeeze(header), []
+    for name in names:
+        key = squeeze(name)
+        own = [cell for cell in cells if squeeze(cell.text).startswith(key)]
+        heads = [cell for cell in cells if own and cell.page == own[0].page and squeeze(cell.text) == head]
+        if len(own) != 1 or len(heads) != 1:
+            result.append(None)
+            continue
+        _, bottom, _, top = own[0].box
+        left, _, right, _ = heads[0].box
+        found = [cell for cell in cells if cell.page == own[0].page
+                 and abs(cell.box[0] - left) <= RULE_TOL and abs(cell.box[2] - right) <= RULE_TOL
+                 and abs(cell.box[1] - bottom) <= RULE_TOL and abs(cell.box[3] - top) <= RULE_TOL]
+        result.append(found[0] if len(found) == 1 else None)
+    return result
+
+
+def whole_in_cell(pages, cell, text):
+    """Что не так со значением text в ячейке cell; пустая строка — всё в порядке: в ячейке ровно одна
+    строка текста и это text; каждый знак целиком между линиями рамки ячейки — не вылез и не обрезан;
+    линия рамки не проходит ни через один знак. Поиска подстроки здесь нет: перенос «115 500,0» / «0»,
+    вылезшая за рамку или обрезанная цифра — замечание."""
+    if cell is None:
+        # знак поперёк линии рамки расширяет ячейку его строки на соседнюю колонку — такой ячейки в колонке нет
+        return "ячейка не найдена: знак стоит поперёк линии рамки или нет ячейки наименования либо заголовка"
+    if cell.texts != [text]:
+        return f"в ячейке строки {cell.texts}, а должна быть одна «{text}»"
+    left, bottom, right, top = cell.box
+    glyphs = [glyph for glyph in cell.lines[0].glyphs if not glyph.blank]
+    outside = [glyph.text for glyph in glyphs
+               if glyph.x0 < left or glyph.x1 > right or glyph.y < bottom or glyph.y + CORE[1] * glyph.size > top]
+    if outside:
+        return f"знаки «{''.join(outside)}» за линиями рамки ячейки"
+    page = next(page for page in pages if page.number == cell.page)
+    crossed = [glyph.text for glyph, _rule in page.crossings() if any(glyph is own for own in glyphs)]
+    if crossed:
+        return f"линия рамки проходит через «{''.join(crossed)}»"
+    return ""
 
 def keep_pdf(test, pdf, label=""):
     """При заданной PRINT_TEST_PDF_DIR записывает PDF теста в эту папку: <класс>.<тест>[_<метка>].pdf,

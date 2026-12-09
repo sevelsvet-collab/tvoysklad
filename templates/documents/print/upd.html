@@ -61,10 +61,13 @@
 <table class="b mt u-items" style="table-layout:fixed">
   {# «№» — 26pt: трёхзначный номер строки не переносится (7,5pt; DejaVu и Verdana — 3 цифры ≈ 14,3pt + поля 8pt). #}
   {# Суммы — 64pt: итог до 999 999,99 жирным 9pt в одну строку и со шрифтом шире Arial (Verdana — 57,5pt + правое поле и рамка ≈ 5pt). #}
-  {# «Налог. ставка» — 42pt: заголовок в две строки, «Без НДС» в одну. Цена — прежние 50pt. #}
+  {# «Налог. ставка» — 42pt: заголовок в две строки, «Без НДС» в одну. #}
+  {# Цена — 54pt: цена до 999 999,99 в одну строку и со шрифтом шире Arial (7,5pt: DejaVu Sans — 42,9pt, #}
+  {# Verdana — 43,5pt; места под текст 54 − поля 8 − рамка 0,75 = 45,25pt). При 50pt места было 41,25pt — #}
+  {# на сервере с DejaVu Sans цена 115 500,00 переносилась: «115 500,0» и «0». #}
   {# Остальное — наименованию: чем оно уже, тем выше строки с длинными названиями. #}
   <colgroup>
-    <col style="width:26pt"><col><col style="width:34pt"><col style="width:44pt"><col style="width:50pt">
+    <col style="width:26pt"><col><col style="width:34pt"><col style="width:44pt"><col style="width:54pt">
     <col style="width:64pt"><col style="width:42pt"><col style="width:64pt"><col style="width:64pt">
   </colgroup>
   <thead>
