@@ -11,6 +11,7 @@
 """
 import shutil
 import tempfile
+from datetime import datetime
 from pathlib import Path
 
 from django.core.files.base import ContentFile
@@ -361,17 +362,26 @@ class KindSwitchTests(ContractBrowserWorld):
         self.assertNoPageProblems()
 
     def test_hung_load_returns_previous_kind_after_limit(self):
+        """Часы Playwright после install() идут сами, пока их не остановить, а срок отсчитывается
+        от начала загрузки. Поэтому часы останавливаются сразу после её начала, и уже прошедшее
+        время засчитывается сроку: иначе медленная машина «доживает» до срока раньше проверки."""
         self.context.clock.install()
         picks = self.start_new_with_custom_text()
         held = []
         self.page.route("**/contracts/questions/**", lambda route: held.append(route))
         self.switch_to(self.sale)
+        before = self.page.evaluate("Date.now()")          # загрузка начнётся не раньше
         self.confirm_switch()
         self.wait_busy()
-        self.page.clock.run_for(LOAD_LIMIT_MS - 500)
+        paused = self.page.evaluate("Date.now()") + 1000   # часы страницы, мс; pause_at — только вперёд
+        self.context.clock.pause_at(datetime.fromtimestamp(paused / 1000))
+        # от начала загрузки прошло не больше paused - before
+        self.assertLess(paused - before, LOAD_LIMIT_MS - 1000, "до остановки часов прошло слишком много")
+        self.page.clock.run_for(before + LOAD_LIMIT_MS - 500 - paused)
         self.assertEqual(self.page.locator("#constructor").get_attribute("aria-busy"), "true")
         self.assertEqual(self.kind(), str(self.sale.pk))
-        self.page.clock.run_for(1000)
+        self.page.clock.run_for(1000 + paused - before)    # срок вышел при любом начале загрузки
+        self.page.clock.resume()
         self.page.locator("#constructor-status").get_by_text("Не удалось загрузить условия").wait_for()
         self.assertEqual(self.kind(), str(self.supply.pk))
         self.assertEqual(self.shown_kind(), str(self.supply.pk))
