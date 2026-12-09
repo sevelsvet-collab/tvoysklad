@@ -17,6 +17,7 @@ from django.urls import reverse
 
 from apps.catalog.models import Product
 
+from . import pdf_testing
 from . import views as print_views
 from .tests_sales_receipt import ReceiptWorld
 from .tests_torg12_pages import ENGINE_ENV, REAL_ENGINES, PdfReader, _png, _squeeze
@@ -91,32 +92,20 @@ class UpdPagesTests(ReceiptWorld):
         self.org.save()
 
     def cell_texts(self, reader=None):
-        """Фрагменты текста PDF по всем листам: перенесённое значение ячейки — два фрагмента."""
-        found = []
+        """Строки текста всех листов по координатам знаков (pdf_testing): перенесённое значение ячейки —
+        две строки, вылезшее за рамку — разрезано ею. Фрагменты pypdf для этого не годятся: WeasyPrint
+        отдаёт строку таблицы одним фрагментом."""
+        return pdf_testing.line_texts(pdf_testing.layout(reader or self.reader))
 
-        def visit(text, cm, tm, font, size):
-            if text.strip():
-                found.append(" ".join(text.split()))
-
-        for page in (reader or self.reader).pages:
-            page.extract_text(visitor_text=visit)
-        return found
-
-    def geometry(self, page):
-        """Рамки картинок и базовые линии нужных строк на листе, в pt от низа листа."""
-        images, lines = [], {}
-
-        def before(operator, operands, cm, tm):
-            if operator == b"Do":
-                xs, ys = (cm[4], cm[4] + cm[0]), (cm[5], cm[5] + cm[3])
-                images.append((min(xs), min(ys), max(xs), max(ys)))
-
-        def visit(text, cm, tm, font, size):
+    def geometry(self, reader):
+        """Рамки нарисованных картинок (Do) и базовые линии нужных строк на первом листе, в pt от низа листа."""
+        sheet = pdf_testing.layout(reader)[0]
+        images = [(box.x0, box.y0, box.x1, box.y1) for box in sheet.images]
+        lines = {}
+        for line in sheet.lines():
             for label in ("В том числе НДС", "подпись", "Дата отгрузки"):
-                if text.strip().startswith(label):
-                    lines.setdefault(label, tm[4] * cm[1] + tm[5] * cm[3] + cm[5])
-
-        page.extract_text(visitor_text=visit, visitor_operand_before=before)
+                if line.text.startswith(label):
+                    lines.setdefault(label, line.y)
         self.assertEqual(set(lines), {"В том числе НДС", "подпись", "Дата отгрузки"}, "на листе нет строк блока подписей")
         return images, lines
 
@@ -133,13 +122,15 @@ class UpdPagesTests(ReceiptWorld):
     def test_short_with_signature_and_stamp_fits_one_page(self):
         """Короткий УПД с подписью и печатью — один лист; картинки не закрывают текст и не увеличивают строку."""
         shipment = self.mixed()
-        plain = self.geometry(self.render(shipment).pages[0])[1]
+        plain = self.geometry(self.render(shipment))[1]
         self.with_images(_signature(), _stamp())
         pages = self.pages(shipment)
         self.assertEqual(len(pages), 1, "короткий УПД с подписью и печатью — на одном листе")
-        self.assertEqual(len(self.reader.pages[0].images), 2, "на листе — картинка подписи и картинка печати")
+        # нарисованные картинки (Do), а не ресурсы листа: у WeasyPrint ресурсы общие для всех листов
+        self.assertEqual(pdf_testing.images_per_page(pdf_testing.layout(self.reader)), [2],
+                         "на листе — картинка подписи и картинка печати")
         self.assert_end_on_last_page(pages)
-        images, lines = self.geometry(self.reader.pages[0])
+        images, lines = self.geometry(self.reader)
         # строка подписей той же высоты, что без картинок: от строки НДС до подписи «подпись»
         self.assertAlmostEqual(lines["В том числе НДС"] - lines["подпись"], plain["В том числе НДС"] - plain["подпись"],
                                delta=0.5, msg="картинка подписи увеличила строку подписей")
@@ -159,7 +150,7 @@ class UpdPagesTests(ReceiptWorld):
                 self.with_images(_signature(*sig), _stamp(*stamp))
                 self.render(self.mixed())
                 self.assertEqual(len(self.reader.pages), 1)
-                images, lines = self.geometry(self.reader.pages[0])
+                images, lines = self.geometry(self.reader)
                 self.assertEqual(len(images), 2)
                 # печать — квадратнее и ниже подписи
                 stamp_box, sig_box = sorted(images, key=lambda box: box[1])
@@ -207,8 +198,10 @@ class UpdPagesTests(ReceiptWorld):
                 self.assertEqual(totals, [with_rows[-1]], "«Всего к оплате» оторвано от последней строки")
                 self.assertIn(f"Позиция{count}-{count:03d}", pages[with_rows[-1] - 1])
                 self.assert_end_on_last_page(pages)
-                # подпись не разорвана между листами, печать не осталась одна: обе картинки — на последнем листе
-                self.assertEqual([len(page.images) for page in self.reader.pages], [0] * (len(pages) - 1) + [2],
+                # подпись не разорвана между листами, печать не осталась одна: обе картинки — на последнем листе.
+                # Считаются вызовы Do на листе: ресурсы WeasyPrint общие, в них обе картинки на каждом листе
+                self.assertEqual(pdf_testing.images_per_page(pdf_testing.layout(self.reader)),
+                                 [0] * (len(pages) - 1) + [2],
                                  "картинки подписи и печати не на последнем листе или разорваны")
 
     def test_long_names_are_not_split_between_pages(self):
@@ -253,6 +246,10 @@ class UpdPagesTests(ReceiptWorld):
         text = "".join(_squeeze(page.extract_text()) for page in reader.pages)
         for n in range(1, 106):
             self.assertEqual(text.count(f"Изделие{n:03d}"), 1, f"строка {n} потеряна или повторена")
-        # перенесённый номер «10 / 0» — два фрагмента текста PDF; целый — один «100»
-        cells = set(self.cell_texts())
-        self.assertEqual([n for n in range(1, 106) if str(n) not in cells], [], "номер строки перенесён")
+        # номер — одна строка текста в ячейке слева от наименования (по координатам, pdf_testing);
+        # перенесённый «10 / 0» — две строки, потерянный — пустая ячейка
+        found = pdf_testing.row_numbers(pdf_testing.layout(reader), [product.name for product in products])
+        self.assertEqual([product.name for product, cells in zip(products, found)
+                          if pdf_testing.whole_number(cells) is None], [], "номер строки перенесён или потерян")
+        self.assertEqual(sorted(pdf_testing.whole_number(cells) for cells in found), list(range(1, 106)),
+                         "номера строк — не 1…105")

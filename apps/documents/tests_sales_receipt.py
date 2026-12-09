@@ -30,6 +30,7 @@ from apps.partners.models import Counterparty
 from apps.purchases.models import Receipt
 from apps.sales.models import CustomerReturn, Invoice, Shipment, ShipmentLine
 
+from . import pdf_testing
 from . import views as print_views
 from .filenames import ascii_filename
 from .tests_torg12_pages import ENGINE_ENV, REAL_ENGINES, PdfReader, _png, _squeeze
@@ -395,21 +396,11 @@ class ReceiptPagesTests(ReceiptWorld):
             self.org.save()
             pages = self.pages(self.mixed())
         self.assertEqual(len(pages), 1, "короткий товарный чек с подписью и печатью — на одном листе")
-        self.assertEqual(len(self.reader.pages[0].images), 2, "на листе — картинка подписи и картинка печати")
+        # нарисованные картинки (Do), а не ресурсы листа: у WeasyPrint ресурсы общие для всех листов
+        self.assertEqual(pdf_testing.images_per_page(pdf_testing.layout(self.reader)), [2],
+                         "на листе — картинка подписи и картинка печати")
         self.assertIn(_squeeze("Итого:"), pages[0])
         self.assert_end_on_last_page(pages)
-
-    def cell_texts(self):
-        """Тексты отдельных фрагментов PDF по всем листам: перенесённый номер «10 / 0» — два фрагмента."""
-        found = set()
-
-        def visit(text, cm, tm, font, size):
-            if text.strip():
-                found.add(text.strip())
-
-        for page in self.reader.pages:
-            page.extract_text(visitor_text=visit)
-        return found
 
     def test_many_lines_break_between_rows(self):
         products = [Product.objects.create(name=f"Изделие {n:03d}", unit=self.pcs, article=f"A-{n:03d}")
@@ -420,9 +411,14 @@ class ReceiptPagesTests(ReceiptWorld):
         text = "".join(pages)
         for n in range(1, 106):
             self.assertEqual(text.count(f"(арт.A-{n:03d})"), 1, f"строка {n} потеряна или повторена")
-        # номер строки — целиком в своей колонке, трёхзначный тоже не переносится
-        cells = self.cell_texts()
-        self.assertEqual([n for n in range(1, 106) if str(n) not in cells], [], "номер строки перенесён")
+        # номер строки — одна строка текста в ячейке слева от наименования, трёхзначный тоже не переносится.
+        # По координатам строк текста (pdf_testing), а не по фрагментам pypdf: WeasyPrint отдаёт строку
+        # таблицы одним фрагментом «100 Изделие 100 …», отдельного «100» среди фрагментов нет
+        found = pdf_testing.row_numbers(pdf_testing.layout(self.reader), [product.name for product in products])
+        self.assertEqual([product.name for product, cells in zip(products, found)
+                          if pdf_testing.whole_number(cells) is None], [], "номер строки перенесён или потерян")
+        self.assertEqual(sorted(pdf_testing.whole_number(cells) for cells in found), list(range(1, 106)),
+                         "номера строк — не 1…105")
         with_rows = [number for number, page in enumerate(pages, 1) if re.search(r"\(арт\.A-\d{3}\)", page)]
         for number in with_rows:
             self.assertIn(_squeeze("Наименование товара (работы, услуги)"), pages[number - 1],

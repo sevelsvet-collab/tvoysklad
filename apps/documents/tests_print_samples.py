@@ -9,6 +9,17 @@ Django); рабочие и проверочные документы не чит
 число листов и картинок по листам и результаты автоматических проверок. PDF_TEST_ENGINE=weasyprint
 требует WeasyPrint: на другом движке тест падает. Автоматические проверки не заменяют осмотра —
 каждый PDF нужно открыть и посмотреть глазами.
+
+Размещение проверяется по координатам (pdf_testing), а не по фрагментам текста pypdf: WeasyPrint
+отдаёт строку таблицы одним фрагментом, Chromium — по фрагменту на ячейку. Значение ячейки целое,
+если оно — одна строка текста между линиями рамки; номер строки таблицы — единственная строка в
+ячейке слева от наименования; картинка — на листе, где для неё выполнен Do; линия рамки не проходит
+через знаки; картинка не закрывает строки текста.
+
+PRINT_SAMPLES_FROM=<папка> — не собирать PDF, а заново разобрать уже собранные (например, на
+проверочной версии): берутся файлы с теми же именами, HTML для сверки строится здесь. Движок в
+этом режиме не проверяется — он записан в report.json той папки. Границы листов по числу строк в
+этом режиме не ищутся: разбираются только сохранённые там PDF.
 """
 import html as html_lib
 import io
@@ -29,12 +40,14 @@ from apps.catalog.models import Product
 from apps.core.models import Organization
 from apps.sales.models import Invoice
 
+from . import pdf_testing
 from . import views as print_views
 from .tests_sales_receipt import DAY, ReceiptWorld, money, plain
 from .tests_torg12_pages import ENGINE_ENV, SIGNATURES, PdfReader, _png, _squeeze
 from .tests_upd_pages import END_LABELS as UPD_END_LABELS
 
 SAMPLES_ENV = "PRINT_SAMPLES_DIR"
+FROM_ENV = "PRINT_SAMPLES_FROM"
 MONEY = re.compile(r"-?\d{1,3}(?: \d{3})*,\d{2}")
 FORMS = {
     # форма: (адрес печати, подписи и итоги — все на последнем листе)
@@ -58,39 +71,6 @@ def _html_cells(html):
     return [cell for cell in (plain(html_lib.unescape(part)) for part in re.split(r"<[^>]+>", html)) if cell]
 
 
-def _placed(reader, page):
-    """Сколько картинок выведено на листе (оператор Do с /Image) и какие шрифты выбраны (Tf).
-
-    Считаются вызовы, а не ресурсы листа: ресурсы могут быть общими для всех листов документа.
-    Вложенные Form XObject обходятся."""
-    from pypdf.generic import ContentStream
-
-    count, fonts = 0, set()
-
-    def walk(content, resources, depth):
-        nonlocal count
-        resources = resources.get_object() if resources is not None else {}
-        xobjects = resources.get("/XObject")
-        xobjects = xobjects.get_object() if xobjects is not None else {}
-        font_dict = resources.get("/Font")
-        font_dict = font_dict.get_object() if font_dict is not None else {}
-        for operands, operator in ContentStream(content, reader).operations:
-            if operator == b"Tf" and operands and operands[0] in font_dict:
-                base = str(font_dict[operands[0]].get_object().get("/BaseFont", "?"))
-                fonts.add(base.lstrip("/").split("+")[-1])
-            elif operator == b"Do" and operands and operands[0] in xobjects:
-                xobject = xobjects[operands[0]].get_object()
-                if xobject.get("/Subtype") == "/Image":
-                    count += 1
-                elif xobject.get("/Subtype") == "/Form" and depth < 10:
-                    walk(xobject, xobject.get("/Resources", resources), depth + 1)
-
-    contents = page.get_contents()
-    if contents is not None:
-        walk(contents, page.get("/Resources"), 0)
-    return count, fonts
-
-
 class PrintSamples(ReceiptWorld):
     def setUp(self):
         if not os.environ.get(SAMPLES_ENV):
@@ -100,6 +80,14 @@ class PrintSamples(ReceiptWorld):
         super().setUp()
         self.out = pathlib.Path(os.environ[SAMPLES_ENV])
         self.out.mkdir(parents=True, exist_ok=True)
+        self.source, self.source_engines = None, {}
+        if os.environ.get(FROM_ENV):
+            self.source = pathlib.Path(os.environ[FROM_ENV])
+            self.assertNotEqual(self.source.resolve(), self.out.resolve(), f"{FROM_ENV} и {SAMPLES_ENV} — разные папки")
+            report = self.source / "report.json"
+            if report.exists():
+                samples = json.loads(report.read_text(encoding="utf-8")).get("samples", {})
+                self.source_engines = {name: info.get("engine", "?") for name, info in samples.items()}
         media = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, media, ignore_errors=True)
         settings = override_settings(MEDIA_ROOT=media)
@@ -203,8 +191,18 @@ class PrintSamples(ReceiptWorld):
                "итог от 1 000 000,00 и цена от 100 000,00 переносятся", None,
                self.make([(self.products(1)[0], "3", "411522.63", "0", "20")]))
 
-    def render(self, form, shipment):
-        """PDF тем же путём, что при печати из карточки, и HTML той же формы — для сверки ячеек."""
+    def render(self, form, shipment, name):
+        """PDF тем же путём, что при печати из карточки, и HTML той же формы — для сверки ячеек.
+        С PRINT_SAMPLES_FROM PDF берётся из той папки (None — такого файла там нет)."""
+        url = reverse(FORMS[form][0], args=[shipment.pk])
+        html = self.client.get(url, {"fmt": "html"})
+        self.assertEqual(html.status_code, 200)
+        if self.source is not None:
+            path = self.source / f"{name}.pdf"
+            if not path.exists():
+                return None
+            engine = self.source_engines.get(name, "?")
+            return path.read_bytes(), engine, html.content.decode("utf-8")
         engines = []
         render_pdf = print_views.render_pdf
 
@@ -213,7 +211,6 @@ class PrintSamples(ReceiptWorld):
             engines.append(engine)
             return pdf, engine
 
-        url = reverse(FORMS[form][0], args=[shipment.pk])
         with mock.patch.object(print_views, "render_pdf", recording):
             response = self.client.get(url)
         self.assertEqual(response.status_code, 200)
@@ -221,25 +218,16 @@ class PrintSamples(ReceiptWorld):
         required = os.environ.get(ENGINE_ENV)
         if required:
             self.assertEqual(engines[0], required, f"PDF собран движком {engines[0]}, а {ENGINE_ENV} требует {required}")
-        html = self.client.get(url, {"fmt": "html"})
-        self.assertEqual(html.status_code, 200)
         return response.content, engines[0], html.content.decode("utf-8")
 
     def inspect(self, form, shipment, pdf, html, expected_pages):
         reader = PdfReader(io.BytesIO(pdf))
         pages = [_squeeze(page.extract_text()) for page in reader.pages]
         text = "".join(pages)
-        fragments = []
-
-        def visit(fragment, cm, tm, font, size):
-            if fragment.strip():
-                fragments.append(" ".join(fragment.split()))
-
-        for page in reader.pages:
-            page.extract_text(visitor_text=visit)
-        placed = [_placed(reader, page) for page in reader.pages]
-        images = [count for count, _ in placed]
-        fonts = sorted(set().union(*(used for _, used in placed)))
+        sheets = pdf_testing.layout(reader)
+        line_texts = pdf_testing.line_texts(sheets)
+        images = pdf_testing.images_per_page(sheets)
+        fonts = sorted(set().union(*(sheet.fonts for sheet in sheets)))
         remarks, notes = [], []
         if expected_pages and len(pages) != expected_pages:
             remarks.append(f"листов {len(pages)}, ожидалось {expected_pages}")
@@ -274,13 +262,48 @@ class PrintSamples(ReceiptWorld):
         missing = Counter(page_text) - Counter(text)
         if missing:
             remarks.append(f"знаков HTML нет в тексте PDF: {dict(missing)}")
+        # картинки — по вызовам Do на листе (ресурсы WeasyPrint общие для всех листов)
         expected_images = int(bool(shipment.organization.signature)) + int(bool(shipment.organization.stamp))
         if images != [0] * (len(pages) - 1) + [expected_images]:
             remarks.append(f"картинки по листам {images}, ожидалось {expected_images} на последнем")
-        # значение целой ячейки HTML в PDF — один фрагмент текста; перенесённое — два и больше
-        # известные ограничения крупных сумм (в этом пакете не исправляются) — в примечания, не в замечания.
-        # Со шрифтом шире Arial переносятся: в УПД итог «Всего к оплате» от 1 000 000,00 и цена от 100 000,00;
-        # в товарном чеке итог от 1 000 000,00 (найдено при подготовке выпуска)
+        covered = [(sheet.number, line.text) for sheet in sheets for box in sheet.images
+                   for line in sheet.under(box, margin=0.5)]
+        for number, line_text in covered:
+            remarks.append(f"лист {number}: картинка закрывает «{line_text[:50]}»")
+        # линия рамки через знак — текст вылез из ячейки или рамка легла на строку
+        crossings = [(sheet.number, glyph) for sheet in sheets for glyph, _ in sheet.crossings()]
+        for number in sorted({number for number, _ in crossings}):
+            sample = "".join(glyph.text for n, glyph in crossings if n == number)[:30]
+            remarks.append(f"лист {number}: линия рамки проходит через {sum(n == number for n, _ in crossings)} "
+                           f"знаков («{sample}»)")
+        # номер строки таблицы — единственная строка в ячейке слева от наименования, номера — 1…N.
+        # Порядок строк — как в карточке отгрузки: форма строк показывает их по pk
+        ordered = sorted(lines, key=lambda line: line.pk)
+        found = pdf_testing.row_numbers(sheets, [line.product.name for line in ordered])
+        broken = [(line, cells_left) for line, cells_left in zip(ordered, found)
+                  if pdf_testing.whole_number(cells_left) is None]
+        for line, cells_left in broken[:5]:
+            remarks.append(f"номер строки «{line.product.name[:30]}»: " + (
+                "ячейка наименования не найдена или не одна" if cells_left is None
+                else f"слева от наименования {cells_left or 'пусто'} — номер перенесён или потерян"))
+        if len(broken) > 5:
+            remarks.append(f"номера строк: ещё {len(broken) - 5} с тем же замечанием")
+        printed = [pdf_testing.whole_number(cells_left) for cells_left in found]
+        if not broken and sorted(printed) != list(range(1, len(lines) + 1)):
+            counts = Counter(printed)
+            absent = sorted(set(range(1, len(lines) + 1)) - set(printed))
+            remarks.append(f"номера строк не 1…{len(lines)}: нет {absent}, "
+                           f"повторены {sorted(n for n, times in counts.items() if times > 1)}")
+        elif not broken and printed != list(range(1, len(lines) + 1)):
+            moved = [(n, number, line) for n, (number, line) in enumerate(zip(printed, ordered), 1) if number != n]
+            n, number, line = moved[0]
+            remarks.append(f"порядок строк не как в карточке: «{line.product.name[:30]}» напечатана под № {number}, "
+                           f"в карточке — № {n}; не на своём месте строк: {len(moved)}")
+        wrong = broken if broken else [n for n, number in enumerate(printed, 1) if number != n]
+        # значение целой ячейки HTML в PDF — одна строка текста между линиями рамки; перенесённое — две,
+        # вылезшее за рамку — разрезано ею. Известные ограничения крупных сумм (в этом пакете не исправляются) —
+        # в примечания, не в замечания. Со шрифтом шире Arial переносятся: в УПД итог «Всего к оплате»
+        # от 1 000 000,00 и цена от 100 000,00; в товарном чеке итог от 1 000 000,00 (найдено при подготовке выпуска)
         known, known_about = set(), {"upd": "известное ограничение крупных сумм УПД",
                                      "receipt": "ограничение крупных сумм товарного чека"}.get(form)
         if form == "upd":
@@ -290,29 +313,35 @@ class PrintSamples(ReceiptWorld):
         whole_cells, sums_whole = {}, 0
         keys = (total, "03.12.2026") + (("[7]", "Счёт-фактура №") if form == "upd" else ())
         for value in dict.fromkeys(keys + tuple(sorted(set(sums)))):
-            expected, whole = cells.count(value), fragments.count(value)
+            expected, whole = cells.count(value), line_texts.count(value)
             if value in keys:
                 whole_cells[value] = f"{whole} из {expected}"
             if value in sums:
                 sums_whole += min(whole, expected)
             if whole < expected:
-                remark = f"«{value}» целиком {whole} раз из {expected} — перенос в ячейке (по фрагментам текста PDF)"
+                remark = f"«{value}» одной строкой {whole} раз из {expected} — перенесено или разрезано рамкой"
                 if value in known:
                     notes.append(f"{remark}; {known_about}")
                 else:
                     remarks.append(remark)
         whole_cells["сумм целиком"] = f"{sums_whole} из {len(sums)}"
+        whole_cells["номеров строк целых и на месте"] = f"{len(lines) - len(wrong)} из {len(lines)}"
         rows = [sum(_squeeze(line.product.name) in page for line in lines) for page in pages]
         return {"pages": len(pages), "rows_per_page": rows, "images_per_page": images, "fonts": fonts,
-                "requisites_checked": checked,
+                "requisites_checked": checked, "crossings": len(crossings), "covered": len(covered),
                 "sums_checked": len(sums), "whole_cells": whole_cells, "remarks": remarks, "notes": notes}
 
     def test_write_samples(self):
-        report, engines, sweeps = {}, set(), []
+        report, engines, sweeps, absent = {}, set(), [], []
         for name, form, about, expected_pages, shipment in self.cases():
-            pdf, engine, html = self.render(form, shipment)
+            rendered = self.render(form, shipment, name)
+            if rendered is None:
+                absent.append(name)
+                continue
+            pdf, engine, html = rendered
             engines.add(engine)
-            (self.out / f"{name}.pdf").write_bytes(pdf)
+            if self.source is None:
+                (self.out / f"{name}.pdf").write_bytes(pdf)
             report[name] = {"form": form, "check": about, "engine": engine,
                             **self.inspect(form, shipment, pdf, html, expected_pages)}
         # границы листов на этом движке: 1…N строк подряд; PDF по обе стороны каждой границы — в папку
@@ -320,8 +349,18 @@ class PrintSamples(ReceiptWorld):
                                          ("15_receipt", "receipt", 40, "1234.50"), ("26_upd", "upd", 30, "100")):
             layouts, previous = [], None
             for count in range(1, top + 1):
+                # отгрузки создаются при любом режиме — артикулы и номера те же, что в собранных PDF
                 shipment = self.make(self.lines(count, price=price))
-                pdf, engine, html = self.render(form, shipment)
+                if self.source is not None:
+                    for name in (f"{prefix}_boundary_{count:02d}_lines", f"{prefix}_sweep_{count:02d}_lines"):
+                        rendered = self.render(form, shipment, name)
+                        if rendered is not None:
+                            pdf, engine, html = rendered
+                            engines.add(engine)
+                            report[name] = {"form": form, "check": f"{count} строк", "engine": engine,
+                                            **self.inspect(form, shipment, pdf, html, None)}
+                    continue
+                pdf, engine, html = self.render(form, shipment, None)
                 engines.add(engine)
                 info = self.inspect(form, shipment, pdf, html, None)
                 layout = (info["pages"], info["rows_per_page"][-1] == 0)
@@ -336,6 +375,8 @@ class PrintSamples(ReceiptWorld):
                     report[name] = {"form": form, "check": f"{count} строк", "engine": engine, **info}
                 previous = (layout, count, pdf, info)
                 layouts.append((count, layout))
+            if self.source is not None:
+                continue
             ranges = []
             for count, (pages, only_end) in layouts:
                 if ranges and tuple(ranges[-1][2:]) == (pages, only_end):
@@ -350,6 +391,12 @@ class PrintSamples(ReceiptWorld):
             weasy = weasyprint.__version__
         except Exception as error:  # noqa: BLE001 — сведения для отчёта, не условие теста
             weasy = f"не загружается: {type(error).__name__}"
+        if self.source is not None:
+            source_report = self.source / "report.json"
+            if source_report.exists():
+                sweeps = json.loads(source_report.read_text(encoding="utf-8")).get("sweeps", [])
+            weasy = f"не проверялся здесь — PDF разобраны из {self.source}"
+            sweeps = [f"{line} (из report.json разобранной папки)" for line in sweeps]
         head = [f"Движок PDF: {', '.join(sorted(engines))}", f"WeasyPrint: {weasy}",
                 f"Шрифты PDF: {', '.join(sorted({f for r in report.values() for f in r['fonts']}))}",
                 f"Python: {sys.version.split()[0]}", "", "Листы по числу строк (на этом движке):",
@@ -358,8 +405,9 @@ class PrintSamples(ReceiptWorld):
         for name, r in report.items():
             body.append(f"{name}.pdf — {r['check']}")
             body.append(f"    листов {r['pages']}; строк по листам {r['rows_per_page']}; "
-                        f"картинок по листам {r['images_per_page']}; движок {r['engine']}; "
-                        f"реквизитов сверено {r['requisites_checked']}, сумм {r['sums_checked']}")
+                        f"картинок по листам (Do) {r['images_per_page']}; движок {r['engine']}; "
+                        f"реквизитов сверено {r['requisites_checked']}, сумм {r['sums_checked']}; "
+                        f"рамка через знаки: {r['crossings']}; строк под картинками: {r['covered']}")
             body.append("    целых ячеек: " + "; ".join(f"«{k}» {v}" for k, v in r["whole_cells"].items()))
             for item in r["remarks"]:
                 body.append(f"    ЗАМЕЧАНИЕ: {item}")
@@ -367,11 +415,13 @@ class PrintSamples(ReceiptWorld):
                 body.append(f"    примечание: {item}")
         remarks = [f"{name}: {item}" for name, r in report.items() for item in r["remarks"]]
         notes = sum(len(r["notes"]) for r in report.values())
+        if absent:
+            body += ["", f"Нет в разобранной папке: {', '.join(absent)}"]
         body += ["", f"Образцов: {len(report)}; замечаний: {len(remarks)}; примечаний об известных ограничениях: "
                      f"{notes}. Каждый PDF осмотреть глазами."]
         (self.out / "report.txt").write_text("\n".join(head + body) + "\n", encoding="utf-8")
         (self.out / "report.json").write_text(json.dumps({"engines": sorted(engines), "weasyprint": weasy,
-                                                          "sweeps": sweeps, "samples": report},
+                                                          "sweeps": sweeps, "absent": absent, "samples": report},
                                                          ensure_ascii=False, indent=1),
                                               encoding="utf-8")
         sys.stderr.write(f"\nОбразцы PDF: {len(report)} в {self.out}; движок {', '.join(sorted(engines))}; "

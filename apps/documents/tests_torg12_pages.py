@@ -31,6 +31,7 @@ from apps.core.models import Organization, Warehouse
 from apps.partners.models import Counterparty
 from apps.sales.models import Invoice, Shipment
 
+from . import pdf_testing
 from . import views as print_views
 
 try:
@@ -132,15 +133,11 @@ class Torg12PagesTests(TestCase):
         self.assertEqual(last.count("М.П."), 2, "обе строки «М.П.» — на последнем листе")
 
     def signature_block_height(self):
-        """Высота блока «Отпустил» на последнем листе — от заголовка до нижней «М.П.», в pt."""
-        found = {"Отпустил": [], "М.П.": []}
-
-        def visit(text, cm, tm, font, size):
-            for label, ys in found.items():
-                if label in text:
-                    ys.append(tm[4] * cm[1] + tm[5] * cm[3] + cm[5])
-
-        self.reader.pages[-1].extract_text(visitor_text=visit)
+        """Высота блока «Отпустил» на последнем листе — от заголовка до нижней «М.П.», в pt. Базовые
+        линии — по строкам текста на листе (pdf_testing), а не по фрагментам pypdf: WeasyPrint отдаёт
+        одним фрагментом всю строку листа."""
+        lines = pdf_testing.layout(self.reader)[-1].lines()
+        found = {label: [line.y for line in lines if line.text.startswith(label)] for label in ("Отпустил", "М.П.")}
         self.assertTrue(found["Отпустил"] and found["М.П."], "на листе не найдены «Отпустил» и «М.П.»")
         return max(abs(found["Отпустил"][0] - y) for y in found["М.П."])
 
@@ -194,7 +191,9 @@ class Torg12PagesTests(TestCase):
             self.org.save()
             pages = self.pages(shipment)
         self.assertEqual(len(pages), 1, "однострочная ТОРГ-12 с подписью и печатью должна помещаться на один лист")
-        self.assertEqual(len(self.reader.pages[0].images), 2, "на листе — картинка подписи и картинка печати")
+        # нарисованные картинки (Do), а не ресурсы листа: у WeasyPrint ресурсы общие для всех листов
+        self.assertEqual(pdf_testing.images_per_page(pdf_testing.layout(self.reader)), [2],
+                         "на листе — картинка подписи и картинка печати")
         self.assertIn("(арт.A-001)", pages[0])
         self.assert_signatures_on_one_page(pages)
         self.assertAlmostEqual(self.signature_block_height(), plain_height, delta=0.5,
