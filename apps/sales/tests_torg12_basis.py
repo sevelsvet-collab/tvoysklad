@@ -513,9 +513,13 @@ class BlankMigrationTests(TransactionTestCase):
         self.migrate(self.AFTER)
         Shipment.objects.filter(pk=self.old["alone"]).update(torg12_basis_blank=True)
         with self.assertRaisesMessage(RuntimeError, "Откат sales.0011 невозможен: отгрузок с основанием ТОРГ-12 "
-                                                    f"«не печатать» — 1 (id: {self.old['alone']})"):
+                                                    f"«не печатать» — 1 (id: {self.old['alone']})") as refused:
             self.migrate(self.BEFORE)
+        # сообщение не предлагает сбросить признак ради отката — только исправление вперёд
+        self.assertIn("откат запрещён намеренно", str(refused.exception))
+        self.assertIn("исправляйте вперёд", str(refused.exception))
         # ничего не откатилось: поле и выбор на месте, печать прежняя
         self.assertEqual(self.printed()["alone"], ("", "blank"))
+        # условие отказа — только наличие «не печатать»: без таких отгрузок откат проходит
         Shipment.objects.filter(pk=self.old["alone"]).update(torg12_basis_blank=False)
-        self.migrate(self.BEFORE)                                   # после выбора режима откат проходит
+        self.migrate(self.BEFORE)

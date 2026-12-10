@@ -248,7 +248,9 @@ PDF самих тестов в архив не входили. Разбор оп
 
 ### Предусловие теста порядка строк на PostgreSQL — исправлено 10.12.2026 (только тест)
 
-Ветка `fix/print-line-order-precondition` от `main` `e896a50`, локально, не опубликована. Меняются только `apps/documents/tests_print_line_order.py` и `docs/`. Печать (`_card_order` в `apps/documents/views.py`), шаблоны, модели и миграции не менялись.
+Ветка `fix/print-line-order-precondition` от `main` `e896a50`, коммит `6187826`, локально, не опубликована. Меняются только `apps/documents/tests_print_line_order.py` и `docs/`. Печать (`_card_order` в `apps/documents/views.py`), шаблоны, модели и миграции не менялись.
+
+**Включено в `feature/invoice-from-shipment`** (счёт из отгрузки, п. 8) обычным слиянием `a1b20c8` 10.12.2026, без переписывания истории. Проверки объединённой версии — [document-usability-package.md](document-usability-package.md), этап 6, раздел «Проверки объединённой версии». В `main` не включено.
 
 **Что падало.** В длинных прогонах на PostgreSQL тест `test_invoice_prints_and_email_attachments_keep_card_order` иногда падал на предусловии: «база и без сортировки вернула строки как карточка». Модуль отдельно проходил.
 
