@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import views
+from . import views, views_numbering
 
 urlpatterns = [
     path("", views.DashboardView.as_view(), name="dashboard"),
@@ -19,4 +19,9 @@ urlpatterns = [
     path("settings/warehouses/<int:pk>/", views.WarehouseUpdateView.as_view(), name="warehouse_edit"),
 
     path("settings/users/", views.UserListView.as_view(), name="user_list"),
+
+    # Нумерация документов по организациям (apps/core/numbering.py): только администратор
+    path("settings/numbering/", views_numbering.NumberingSettingsView.as_view(), name="numbering_settings"),
+    path("settings/numbering/mode/", views_numbering.numbering_mode, name="numbering_mode"),
+    path("settings/numbering/next/", views_numbering.numbering_next, name="numbering_next"),
 ]

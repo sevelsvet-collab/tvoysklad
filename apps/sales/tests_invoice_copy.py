@@ -467,7 +467,7 @@ class ValidationTests(CopyTestCase):
         taken = self.make_invoice(lines=False, number="55")
         before = self.snapshot()
         url, data = self.open_copy()
-        for changes, said in (({"number": "55"}, "Номер 55 уже есть"), ({"customer": ""}, "Обязательное поле"),
+        for changes, said in (({"number": "55"}, "Номер 55 уже занят"), ({"customer": ""}, "Обязательное поле"),
                               ({"date": "вчера"}, "Дата:"), ({"lines-1-quantity": "много"}, "Количество: "),
                               ({"organization": ""}, "Обязательное поле"), ({"warehouse": ""}, "Обязательное поле")):
             with self.subTest(changes=changes):

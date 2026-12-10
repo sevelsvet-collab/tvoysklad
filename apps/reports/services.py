@@ -312,7 +312,7 @@ def overdue_invoices():
         Invoice.objects.filter(status=Invoice.STATUS_ISSUED, due_date__isnull=False, due_date__lt=today)
         .annotate(calc_total=Coalesce(Sum(_revenue_expr_invoice()), _ZERO, output_field=MONEY))
         .filter(calc_total__gt=F("paid_amount"))
-        .select_related("customer")
+        .select_related("customer", "organization")
         .order_by("due_date")
     )
 

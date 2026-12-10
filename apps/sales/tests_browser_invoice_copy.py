@@ -176,7 +176,7 @@ class CopyBrowserTests(BrowserWorld):
         self.page.locator("[name=comment]").fill("Набрал")
         self.row(1).locator(".line-del").click()
         self.save()
-        self.assertIn("Номер 777 уже есть", self.page.locator("main").inner_text())
+        self.assertIn("Номер 777 уже занят", self.page.locator("main").inner_text())   # нумерация по организациям, п. 13
         self.assertEqual(self.page.locator("[name=comment]").input_value(), "Набрал")
         # удалённая до ошибки строка не вернулась на экран: видны «Кабель» и пустая строка ввода
         self.assertEqual([self.row(i).locator(".line-product").input_value() for i in range(self.rows().count())],
@@ -297,7 +297,7 @@ class CopyBrowserTests(BrowserWorld):
         self.open_card()
         self.page.locator("[name=number]").fill("777")
         self.save()
-        self.assertIn("Номер 777 уже есть", self.page.locator("main").inner_text())
+        self.assertIn("Номер 777 уже занят", self.page.locator("main").inner_text())   # нумерация по организациям, п. 13
         self.assertAsksBeforeCopy()
 
     def test_changed_copy_form_asks_before_closing(self):

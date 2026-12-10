@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% load l10n %}
+{% block title %}Нумерация документов — проверка — Склад{% endblock %}
+{% block page_title %}Нумерация документов — проверка{% endblock %}
+{% block content %}{% localize off %}
+{# Шаг 1 изменения нумерации: последствия без записи. «Применить» повторяет расчёт под блокировкой ряда (apps/core/numbering.py). #}
+{% if action == "mode" %}
+<div class="card" id="numbering-confirm">
+  <div class="card-header bg-white fw-semibold">{{ series.plural }}: «{{ current_label }}» → «{{ target_label }}»</div>
+  <div class="card-body">
+    {% if stale %}
+    <div class="alert alert-warning" id="numbering-stale">Пока страница была открыта, данные изменились (например, создан документ) — ничего не применено. Ниже — расчёт по свежим данным; проверьте и примените ещё раз.</div>
+    {% endif %}
+    <p>Переключение действует на <b>новые</b> номера всех лет. Номера уже сохранённых документов, в том числе черновиков, не меняются — перенумерации нет.</p>
+    {% if shared %}
+    <p class="mb-1" id="numbering-preview-next">Следующий номер в {{ preview.year }} году — <b>{{ preview.shared_next|default:"ряд исчерпан" }}</b> для любой организации: выше всех номеров, использованных организациями, и всех их счётчиков.</p>
+    {% if preview.coincidences %}
+    <div class="alert alert-info mt-2" id="numbering-preview-coincidences">
+      <b>{{ preview.coincidences }}</b> номер(ов) в {{ preview.year }} году уже совпадают у разных организаций и останутся как есть: такие счета по-прежнему сохраняются без изменения номера. Новые номера будут единственными среди всех организаций — вписать вручную номер, который уже есть у другой организации, будет нельзя.
+      <ul class="mb-0 mt-1 small">
+        {% for key, docs in preview.coincidence_examples %}
+        <li>{% for doc in docs %}<a href="{% url series.card_url doc.pk %}">№ {{ doc.number }} от {{ doc.date|date:"d.m.Y" }}</a> — «{{ doc.organization.name }}»{% if not forloop.last %}; {% endif %}{% endfor %}</li>
+        {% endfor %}
+      </ul>
+      {% if preview.coincidences > 20 %}<div class="small">Показаны первые 20.</div>{% endif %}
+    </div>
+    {% else %}
+    <p class="text-muted" id="numbering-preview-coincidences">Совпадений номеров у разных организаций в {{ preview.year }} году нет.</p>
+    {% endif %}
+    {% else %}
+    <p class="mb-1">Каждая организация продолжит свой ряд — с номера выше всех, что у неё использовались (в том числе выданных в общем ряду):</p>
+    <ul id="numbering-preview-next">
+      {% for row in preview.rows %}<li>«{{ row.organization.name }}» — следующий <b>{{ row.next|default:"ряд исчерпан" }}</b></li>{% endfor %}
+    </ul>
+    <div class="alert alert-info" id="numbering-preview-coincidences">Номера разных организаций снова смогут совпадать: например, следующий номер одной организации может уже быть у другой из общего ряда. Внутри одной организации номера не повторятся.</div>
+    {% endif %}
+    {% if preview.duplicates %}
+    <div class="alert alert-warning">Повторов номера внутри одной организации в {{ preview.year }} году: {{ preview.duplicates|length }} — они остаются, исправляются в карточках счетов (см. страницу настройки).</div>
+    {% endif %}
+    <form method="post" action="{% url 'numbering_mode' %}" class="d-flex gap-2 mt-3">{% csrf_token %}
+      <input type="hidden" name="doc_type" value="{{ series.doc_type }}"><input type="hidden" name="year" value="{{ preview.year }}">
+      <input type="hidden" name="mode" value="{{ target }}"><input type="hidden" name="step" value="apply">
+      <input type="hidden" name="digest" value="{{ preview.digest }}">
+      <button type="submit" class="btn btn-primary btn-sm" id="numbering-apply">Применить: «{{ target_label }}»</button>
+      <a href="{% url 'numbering_settings' %}?year={{ preview.year }}" class="btn btn-outline-secondary btn-sm">Отмена</a>
+    </form>
+  </div>
+</div>
+{% else %}
+<div class="card" id="numbering-confirm">
+  <div class="card-header bg-white fw-semibold">{{ series.title }} — {{ label }}: следующий автоматический номер</div>
+  <div class="card-body">
+    {% if error %}
+    <div class="alert alert-danger" id="numbering-error">{{ error }}</div>
+    {% else %}
+    <p id="numbering-preview-next">Сейчас следующий — <b>{{ current }}</b>, станет — <b>{{ value_text }}</b>.</p>
+    <p>Номера с {{ current }} по {{ skipped_to }} автоматически выдаваться не будут. Понизить следующий номер потом нельзя. Вписать вручную свободный номер из этого промежутка в карточке документа можно.</p>
+    <p class="small text-muted">Это изменение автоматической нумерации. Номер отдельного документа меняется в его карточке.</p>
+    {% endif %}
+    <form method="post" action="{% url 'numbering_next' %}" class="d-flex gap-2 mt-3">{% csrf_token %}
+      <input type="hidden" name="doc_type" value="{{ series.doc_type }}"><input type="hidden" name="year" value="{{ year }}">
+      <input type="hidden" name="organization" value="{% if organization %}{{ organization.pk }}{% endif %}">
+      <input type="hidden" name="value" value="{{ value_text }}"><input type="hidden" name="step" value="apply">
+      {% if not error %}<button type="submit" class="btn btn-primary btn-sm" id="numbering-apply">Применить: следующий {{ value_text }}</button>{% endif %}
+      <a href="{% url 'numbering_settings' %}?year={{ year }}" class="btn btn-outline-secondary btn-sm">{% if error %}Вернуться{% else %}Отмена{% endif %}</a>
+    </form>
+  </div>
+</div>
+{% endif %}
+{% endlocalize %}{% endblock %}

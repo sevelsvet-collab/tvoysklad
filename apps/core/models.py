@@ -156,16 +156,24 @@ class DocumentNumber(models.Model):
     @classmethod
     def register_manual(cls, organization, doc_type, number):
         """Номер введён вручную. Если он числовой и больше счётчика — двигаем
-        счётчик, чтобы автонумерация не выдала этот номер повторно."""
-        if not str(number).isdigit():
+        счётчик, чтобы автонумерация не выдала этот номер повторно.
+
+        Числом считаются только цифры 0–9 и не больше девяти значащих
+        (apps/core/numbering.py, number_key): «²», арабские цифры и слишком
+        длинные числа — текст, счётчик не трогают (раньше — ошибка сервера
+        или переполнение поля счётчика)."""
+        from .numbering import number_key
+
+        value = number_key(number)[1]
+        if value is None:
             return
         year = timezone.localdate().year
         with transaction.atomic():
             counter, _ = cls.objects.select_for_update().get_or_create(
                 organization=organization, doc_type=doc_type, year=year,
             )
-            if int(number) > counter.last_number:
-                counter.last_number = int(number)
+            if value > counter.last_number:
+                counter.last_number = value
                 counter.save(update_fields=["last_number"])
 
     @classmethod
@@ -179,6 +187,129 @@ class DocumentNumber(models.Model):
             counter.last_number += 1
             counter.save(update_fields=["last_number"])
             return f"{counter.last_number:05d}"
+
+
+class NumberingSetting(models.Model):
+    """Режим нумерации вида документа (apps/core/numbering.py, docs/organization-numbering-plan.md).
+
+    Строка вида — ещё и блокировка его ряда номеров: выдача, проверка и запись номера,
+    переключение режима и повышение следующего номера берут её SELECT … FOR UPDATE.
+    Пока по новым правилам нумеруются только счета покупателям; остальные виды — как раньше."""
+
+    MODE_ORGANIZATION = "organization"
+    MODE_SHARED = "shared"
+    MODE_CHOICES = [
+        (MODE_ORGANIZATION, "Раздельная: свой ряд у каждой организации"),
+        (MODE_SHARED, "Общая для всех организаций"),
+    ]
+
+    doc_type = models.CharField("Вид документа", max_length=32, unique=True)
+    mode = models.CharField("Режим", max_length=16, choices=MODE_CHOICES, default=MODE_ORGANIZATION)
+    changed_at = models.DateTimeField("Изменён", null=True, blank=True)
+    changed_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name="+",
+                                   verbose_name="Кем изменён")
+
+    class Meta:
+        verbose_name = "Режим нумерации"
+        verbose_name_plural = "Режимы нумерации"
+        constraints = [
+            models.CheckConstraint(condition=models.Q(mode__in=["organization", "shared"]),
+                                   name="numbering_setting_mode_valid"),
+        ]
+
+    def __str__(self):
+        return f"{self.doc_type}: {self.get_mode_display()}"
+
+
+class SharedDocumentNumber(models.Model):
+    """Общий счётчик вида документа за год — для общего режима (NumberingSetting.MODE_SHARED).
+
+    Счётчики организаций — DocumentNumber, как раньше; их таблица не менялась, поэтому прежняя
+    версия программы работает с ними как раньше. Значение здесь меняют выдача номера в общем
+    режиме и повышение следующего номера; уменьшается оно только откатом транзакции."""
+
+    doc_type = models.CharField("Вид документа", max_length=32)
+    year = models.PositiveIntegerField("Год")
+    last_number = models.PositiveIntegerField("Последний номер", default=0)
+
+    class Meta:
+        verbose_name = "Общий нумератор документов"
+        verbose_name_plural = "Общие нумераторы документов"
+        constraints = [
+            models.UniqueConstraint(fields=["doc_type", "year"], name="uniq_shared_doc_number"),
+        ]
+
+    def __str__(self):
+        return f"все организации / {self.doc_type} / {self.year}: {self.last_number}"
+
+
+class UsedNumber(models.Model):
+    """Учёт использованных номеров: номер, который был у сохранённого документа, остаётся
+    занятым и после удаления документа или смены его номера, организации или года.
+
+    Строка — «в ряду организации за год этот номер использован» (key — номер для сравнения:
+    «120» и «00120» — один номер, apps/core/numbering.py, number_key). doc_id — документ,
+    который получил номер; его повторное сохранение со своим номером не конфликтует. Связи
+    с документом нет намеренно: удаление документа не удаляет запись. Записи номеров,
+    выданных до учёта (до миграции), восстановлены только по существующим документам —
+    номера удалённых раньше документов здесь не появятся (ограничение, docs).
+
+    Уникальность (вид, год, организация, номер) — защита на уровне базы внутри организации:
+    в обоих режимах один номер в ряду организации записывается один раз."""
+
+    doc_type = models.CharField("Вид документа", max_length=32)
+    year = models.PositiveIntegerField("Год")
+    organization = models.ForeignKey(Organization, on_delete=models.PROTECT, related_name="+",
+                                     verbose_name="Организация")
+    key = models.CharField("Номер для сравнения", max_length=40)
+    value = models.PositiveIntegerField("Числовое значение", null=True, blank=True)
+    number = models.CharField("Номер", max_length=64)
+    doc_id = models.PositiveBigIntegerField("Документ (id)")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "Использованный номер"
+        verbose_name_plural = "Использованные номера"
+        constraints = [
+            models.UniqueConstraint(fields=["doc_type", "year", "organization", "key"], name="uniq_used_number"),
+        ]
+        indexes = [
+            models.Index(fields=["doc_type", "year", "key"], name="used_number_shared"),
+            models.Index(fields=["doc_type", "doc_id"], name="used_number_doc"),
+        ]
+
+    def __str__(self):
+        return f"{self.organization_id} / {self.doc_type} / {self.year}: {self.number}"
+
+
+class NumberingChange(models.Model):
+    """Журнал настройки нумерации: переключения режима и повышения следующего номера.
+    Только добавление: записи не меняются и не удаляются программой."""
+
+    ACTION_MODE = "mode"
+    ACTION_NEXT = "next"
+    ACTION_CHOICES = [(ACTION_MODE, "Режим"), (ACTION_NEXT, "Следующий номер")]
+
+    doc_type = models.CharField("Вид документа", max_length=32)
+    action = models.CharField("Действие", max_length=8, choices=ACTION_CHOICES)
+    year = models.PositiveIntegerField("Год", null=True, blank=True)
+    organization = models.ForeignKey(Organization, on_delete=models.SET_NULL, null=True, blank=True,
+                                     related_name="+", verbose_name="Организация")
+    scope = models.CharField("Область", max_length=300, blank=True)
+    old_value = models.CharField("Было", max_length=100, blank=True)
+    new_value = models.CharField("Стало", max_length=100, blank=True)
+    coincidences = models.PositiveIntegerField("Совпадений у разных организаций", null=True, blank=True)
+    user = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name="+",
+                             verbose_name="Пользователь")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "Изменение нумерации"
+        verbose_name_plural = "Журнал нумерации"
+        ordering = ["-created_at", "-id"]
+
+    def __str__(self):
+        return f"{self.doc_type} {self.get_action_display()}: {self.old_value} → {self.new_value}"
 
 
 def current_time():

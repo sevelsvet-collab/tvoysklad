@@ -2,6 +2,8 @@ from decimal import Decimal
 
 from django.core.exceptions import ValidationError
 from django.db import connection, models, transaction
+from django.db.models.signals import pre_delete
+from django.dispatch import receiver
 from django.utils import timezone
 
 from apps.core.constants import (
@@ -125,12 +127,21 @@ class Invoice(models.Model):
             raise ValidationError(errors)
 
     def save(self, *args, **kwargs):
-        assign_document_number(self, self.DOC_TYPE)
+        """Номер — по правилам нумерации по организациям (apps/core/numbering.py): проверяется
+        или выдаётся в той же транзакции, что запись счёта, только при создании и при смене
+        номера, организации или года даты. Порядок блокировок: строка счёта → ряд счетов →
+        счётчики → учёт номеров. Занятый номер — numbering.NumberTaken, ничего не записано."""
+        from apps.core import numbering
+
         with transaction.atomic():
             fields = kwargs.get("update_fields")
+            stored = numbering.stored_for_update(self, fields)
             errors = self._linked_payments_error(lock=True, fields=fields) or self._linked_order_error(fields=fields)
             if errors:
                 raise ValidationError(errors)
+            pending = numbering.before_save(self, stored, fields)
+            if pending is not None and pending.extra_fields:
+                kwargs["update_fields"] = list(fields) + pending.extra_fields
             if self.pk and not self._state.adding and kwargs.get("update_fields") is None:
                 # «Оплачено» ведёт только модуль платежей (finance.services): обычное
                 # сохранение счёта не должно затирать его значением, прочитанным раньше.
@@ -138,6 +149,7 @@ class Invoice(models.Model):
                     f.name for f in self._meta.concrete_fields if not f.primary_key and f.name != "paid_amount"
                 ]
             super().save(*args, **kwargs)
+            numbering.after_save(pending)
 
     # Совместимость с LineDocumentMixin/тулбаром (duck-typing вместо PostableMixin — остатки не трогаем)
     @property
@@ -606,3 +618,13 @@ class CustomerReturnLine(DocumentLineMixin, models.Model):
     @property
     def vat_total(self):
         return vat_amount(self.total, self.vat_rate)
+
+
+@receiver(pre_delete, sender=Invoice)
+def keep_deleted_invoice_number(sender, instance, **kwargs):
+    """Номер удалённого счёта остаётся использованным (apps/core/numbering.py): автоматически
+    и вручную он повторно не выдаётся. Запись — в той же транзакции, что удаление: если удаление
+    откатится (счёт защищён связями), откатится и она."""
+    from apps.core import numbering
+
+    numbering.remember_deleted(instance)

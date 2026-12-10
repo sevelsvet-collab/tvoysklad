@@ -128,6 +128,7 @@ def navigation(request):
             ("Организации", "organization_list", ["organization_"]),
             ("Склады", "warehouse_list", ["warehouse_"]),
             ("Пользователи", "user_list", ["user_list"]),
+            ("Нумерация документов", "numbering_settings", ["numbering_"]),
         ], admin_only=True),
     ]
 

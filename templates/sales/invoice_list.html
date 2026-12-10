@@ -43,7 +43,7 @@
             <td class="ps-2 list-check-col">
               <input type="checkbox" name="ids" value="{{ inv.pk|unlocalize }}" class="form-check-input list-check" aria-label="Выбрать">
             </td>
-            <td data-col="number" class="fw-semibold text-primary">{{ inv.number }}</td>
+            <td data-col="number" class="fw-semibold text-primary" title="{{ inv.organization.name }}">{{ inv.number }}</td>
             <td data-col="time" class="text-muted">
               {{ inv.date|date:"d.m" }}<br>
               <span style="font-size:11px;">{{ inv.time|time:"H:i" }}</span>

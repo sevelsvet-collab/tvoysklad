@@ -1,0 +1,8 @@
+{% load l10n %}{# «Повысить следующий номер» области: шаг 1 — проверка (core/numbering_confirm.html). Ожидает series, year, organization (None — общий ряд), current. #}
+<form method="post" action="{% url 'numbering_next' %}" class="d-flex gap-1 m-0 numbering-next-form">{% csrf_token %}
+  <input type="hidden" name="doc_type" value="{{ series.doc_type }}"><input type="hidden" name="year" value="{{ year }}">
+  <input type="hidden" name="organization" value="{% if organization %}{{ organization.pk|unlocalize }}{% endif %}"><input type="hidden" name="step" value="preview">
+  <input type="text" name="value" inputmode="numeric" autocomplete="off" class="form-control form-control-sm" style="max-width:9rem"
+         placeholder="не меньше {{ current }}" aria-label="Следующий номер{% if organization %} — {{ organization.name }}{% endif %}" required>
+  <button type="submit" class="btn btn-sm btn-outline-secondary">Проверить…</button>
+</form>

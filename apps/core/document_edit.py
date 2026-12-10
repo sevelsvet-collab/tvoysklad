@@ -13,7 +13,7 @@ from django.shortcuts import redirect
 from apps.inventory.posting import PostableMixin
 from apps.inventory.services import StockError
 
-from . import submit_once
+from . import numbering, submit_once
 
 
 class LineDocumentMixin:
@@ -78,6 +78,7 @@ class LineDocumentMixin:
                 # удалить и печать строят адрес по id — без него была ошибка 500)
                 self.object = None
             return self.render_to_response(self.get_context_data(form=form, formset=formset))
+        creating = self.object.pk is None
         try:
             with transaction.atomic():
                 return self._save_document(form, formset)
@@ -87,6 +88,26 @@ class LineDocumentMixin:
             messages.error(self.request, f"Изменения не сохранены: {exc}")
             self.object = self.get_object()
             return self.render_to_response(self.get_context_data(form=form, formset=formset))
+        except (numbering.NumberTaken, numbering.NumberingError) as exc:
+            # Номер занят (проверка при сохранении — под блокировкой ряда; форма проверяла без
+            # неё) или не выдан. Откатилось всё; ошибка — у поля номера, введённое остаётся.
+            return self._number_refused(form, formset, exc, creating)
+
+    def _number_refused(self, form, formset, exc, creating):
+        if creating:
+            form.instance.pk = None
+            form.instance._state.adding = True
+            self.object = None
+        else:
+            self.object = self.get_object()
+        organization, date = form.cleaned_data.get("organization"), form.cleaned_data.get("date")
+        form.add_error("number", exc.text)
+        if isinstance(exc, numbering.NumberTaken) and exc.area is not None:
+            form.number_conflict = numbering.FormProblem(
+                exc.text, numbering.preview_next(exc.area.doc_type, organization.pk if organization else None,
+                                                 date.year if date else exc.area.year),
+                numbering.area_label(exc.area, organization.name if organization else None))
+        return self.render_to_response(self.get_context_data(form=form, formset=formset))
 
     def _save_document(self, form, formset):
         """Сохраняет шапку и строки. Проведённый складской документ сразу
@@ -122,6 +143,9 @@ class LineDocumentMixin:
                 messages.error(self.request, f"Сохранено, но не проведено: {exc}")
         else:
             messages.success(self.request, f"{self.object} — сохранён")
+        note = getattr(self.object, "numbering_note", None)
+        if note:
+            messages.info(self.request, note)
         url = self.get_edit_url()
         if creating:
             self.remember_submit(url)

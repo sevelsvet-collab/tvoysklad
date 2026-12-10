@@ -1,5 +1,7 @@
+from django import forms
 from django.contrib import admin
 
+from apps.core import numbering
 from apps.inventory.admin_guard import StockDocumentAdmin
 
 from .models import (
@@ -17,10 +19,35 @@ class InvoiceLineInline(admin.TabularInline):
     extra = 0
 
 
+class InvoiceAdminForm(forms.ModelForm):
+    """Форма счёта в админке. Номер здесь не вводится (только просмотр): новый счёт получает
+    следующий номер ряда, вписать или сменить номер можно в карточке счёта. Смена организации
+    или даты на другой год оставляет номер — он проверяется в новом ряду (apps/core/numbering.py).
+    Админка проверяет и сохраняет форму в одной транзакции, поэтому проверка здесь берёт
+    блокировки в общем порядке (строка счёта → ряд) и держит их до записи: одновременно занять
+    этот номер никто не успеет, ошибка показывается у поля, а не ошибкой сервера."""
+
+    class Meta:
+        model = Invoice
+        exclude = ("number",)
+
+    def clean(self):
+        cleaned = super().clean()
+        organization, date = cleaned.get("organization"), cleaned.get("date")
+        problem = numbering.check(self.instance, self.instance.number, organization, date, lock=True)
+        if problem is not None:
+            target = "organization" if "organization" in self.changed_data else "date"
+            self.add_error(target, f"{problem.text} В админке номер не меняется: смените номер в карточке "
+                                   "счёта или верните прежнюю организацию и год даты.")
+        return cleaned
+
+
 @admin.register(Invoice)
 class InvoiceAdmin(admin.ModelAdmin):
-    list_display = ("number", "date", "customer", "status", "paid_amount")
-    list_filter = ("status",)
+    form = InvoiceAdminForm
+    list_display = ("number", "date", "organization", "customer", "status", "paid_amount")
+    list_filter = ("status", "organization")
+    readonly_fields = ("number",)
     inlines = [InvoiceLineInline]
 
 
