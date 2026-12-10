@@ -1,7 +1,8 @@
 from decimal import Decimal
 
 from django.contrib import messages
-from django.db import IntegrityError, transaction
+from django.core.exceptions import ValidationError
+from django.db import DatabaseError, IntegrityError, transaction
 from django.db.models import ProtectedError, Q
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import Resolver404, resolve, reverse
@@ -19,7 +20,7 @@ from apps.core.permissions import RoleRequiredMixin, role_required
 from apps.core.protection import concurrent_reason, protected_reason
 from apps.inventory.services import StockError
 
-from . import invoice_copy
+from . import invoice_copy, invoice_from_shipment
 from .forms import (
     CustomerReturnForm,
     CustomerReturnLineFormSet,
@@ -478,7 +479,21 @@ class ShipmentUpdateView(ShipmentEditBase, UpdateView):
         if "basis_form" not in ctx:
             # основание не входит в форму документа: у объекта оно всегда как в базе
             ctx["basis_form"] = Torg12BasisForm(shipment=self.object)
+        ctx["invoice_menu"] = self.invoice_menu()
         return ctx
+
+    def invoice_menu(self):
+        """«Создать → Счёт» карточки: только тем, кто создаёт и открывает счета. Уже связан со
+        счётом — вместо создания ссылка на него (с цепочкой «Закрыть» через эту отгрузку)."""
+        user, shipment = self.request.user, self.object
+        if not (user.has_role(*SALES_ROLES) and return_to.card_opens(user, "invoice")):
+            return None
+        if shipment.invoice_id is None:
+            return {"create": reverse("shipment_to_invoice", args=[shipment.pk]) + self.return_to.query}
+        invoice = shipment.invoice
+        back = return_to.nest("shipment", shipment.pk, self.return_to.value)
+        return {"open": reverse("invoice_edit", args=[invoice.pk]) + return_to.query_for(back),
+                "label": f"Счёт № {invoice.number} от {invoice.date:%d.%m.%Y}"}
 
 
 @require_POST
@@ -522,6 +537,47 @@ def shipment_delete(request, pk):
         return redirect(back.card_url("shipment_edit", pk))
     messages.info(request, "Отгрузка удалена")
     return redirect(back.url)                # туда, откуда открыта отгрузка (или в список)
+
+
+@require_POST
+@role_required(*SHIP_ROLES)          # видит отгрузку
+@role_required(*SALES_ROLES)         # создаёт счета
+def shipment_to_invoice(request, pk):
+    """«Создать → Счёт» в карточке отгрузки: черновик счёта по сохранённым данным отгрузки,
+    связанный с ней (apps/sales/invoice_from_shipment.py). Отгрузка уже связана со счётом —
+    новый не создаётся, открывается связанный. Кнопка несёт место возврата отгрузки (?back=…):
+    «Закрыть» счёта ведёт в отгрузку, её «Закрыть» — туда, куда вело до создания счёта."""
+    back = shipment_return_to(request, pk)
+    card = back.card_url("shipment_edit", pk)
+    try:
+        invoice, created, notices = invoice_from_shipment.create(pk)
+    except invoice_from_shipment.Refused as exc:
+        messages.error(request, str(exc))
+        return redirect(card)
+    except (DatabaseError, ValidationError):
+        messages.error(request, "Счёт не создан: не удалось записать данные. Отгрузка не изменилась — "
+                                "попробуйте ещё раз")
+        return redirect(card)
+    if invoice is None:
+        if not Shipment.objects.filter(pk=pk).exists():
+            messages.error(request, "Счёт не создан: отгрузка не найдена — возможно, она удалена")
+            return redirect(back.url)
+        messages.error(request, "Счёт не создан: связь отгрузки со счётом только что изменилась. "
+                                "Откройте отгрузку заново и повторите")
+        return redirect(card)
+    target = (reverse("invoice_edit", args=[invoice.pk])
+              + return_to.query_for(return_to.created_from(request, "shipment", pk)))
+    title = f"№ {invoice.number} от {invoice.date:%d.%m.%Y}"
+    if not created:
+        if not return_to.card_opens(request.user, "invoice"):
+            messages.warning(request, "Отгрузка уже связана со счётом. Новый счёт не создан")
+            return redirect(card)
+        messages.info(request, f"Отгрузка уже связана со счётом {title}. Новый счёт не создан — открыт существующий")
+        return redirect(target)
+    messages.success(request, f"Создан счёт {title} — черновик по данным отгрузки. Проверьте и выставьте счёт")
+    for text in notices:
+        messages.warning(request, text)
+    return redirect(target)
 
 
 # ---------- Возвраты покупателей ----------

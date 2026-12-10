@@ -21,6 +21,7 @@ urlpatterns = [
     path("sales/shipments/<int:pk>/unpost/", views.shipment_unpost, name="shipment_unpost"),
     path("sales/shipments/<int:pk>/delete/", views.shipment_delete, name="shipment_delete"),
     path("sales/shipments/<int:pk>/return/", views.shipment_to_return, name="shipment_to_return"),
+    path("sales/shipments/<int:pk>/invoice/", views.shipment_to_invoice, name="shipment_to_invoice"),
 
     path("sales/returns/", views.CustomerReturnListView.as_view(), name="customer_return_list"),
     path("sales/returns/new/", views.CustomerReturnCreateView.as_view(), name="customer_return_create"),

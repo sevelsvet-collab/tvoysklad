@@ -657,6 +657,42 @@ class ListNavigationBrowserTests(BrowserWorld):
         self.assertBackAt(before, pk, y)
         self.assertNoPageProblems()
 
+    def test_invoice_from_shipment_closes_to_shipment_and_original_list(self):
+        """«Создать → Счёт» в отгрузке: новый счёт → «Закрыть» → та же отгрузка → «Закрыть» → тот же
+        список отгрузок (фильтр, обратная сортировка, страница, прокрутка, строка)."""
+        mine = self.make_shipments(45)
+        self.make_shipments(5, self.other, start=100)
+        self.open("shipment_list")
+        self.filter_by(partner="Контраг", status="draft")
+        self.sort_by("№")
+        self.sort_by("№")
+        self.go_page(2)
+        before = self.state()
+        self.assertEqual(before["query"], {"partner": "Контраг", "status": "draft", "sort": "-number",
+                                           "per_page": "20", "page": "2"})
+        self.assertEqual(before["rows"], list(reversed(self.by_number(mine)))[20:40])
+        pk, y = self.scroll_and_pick()
+        product = Product.objects.create(name="Товар", unit=self.unit)
+        Shipment.objects.get(pk=pk).lines.create(product=product, quantity=2, price="150.50", vat_rate="none")
+        self.open_row(pk)
+        self.page.get_by_role("button", name="Создать").click()
+        self.click(self.page.locator("#shipment-create-menu").get_by_role("button", name="Счёт"))
+        invoice = Invoice.objects.get()
+        self.assertEqual(Shipment.objects.get(pk=pk).invoice, invoice)
+        self.assertEqual(self.path(), reverse("invoice_edit", args=[invoice.pk]))
+        self.assertEqual(self.page.locator('[name="lines-0-price"]').input_value(), "150.50")
+        self.close()
+        self.assertEqual(self.path(), reverse("shipment_edit", args=[pk]))
+        # повторно — уже не создание, а переход в связанный счёт с той же цепочкой
+        self.page.get_by_role("button", name="Создать").click()
+        self.click(self.page.locator("#shipment-create-menu").get_by_role("link", name="Открыть счёт:"))
+        self.assertEqual(self.path(), reverse("invoice_edit", args=[invoice.pk]))
+        self.close()
+        self.close()
+        self.assertBackAt(before, pk, y)
+        self.assertEqual(Invoice.objects.count(), 1)
+        self.assertNoPageProblems()
+
     def test_shipment_from_invoice_with_long_filters_closes_to_original_list(self):
         name = ("Общество с ограниченной ответственностью «Северо-Западная торгово-промышленная компания "
                 "по поставкам строительных, отделочных и кровельных материалов» (филиал)")

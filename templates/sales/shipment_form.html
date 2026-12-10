@@ -15,6 +15,19 @@
     {% include "documents/_doc_toolbar.html" with post_url_name="shipment_post" unpost_url_name="shipment_unpost" delete_url_name="shipment_delete" list_url=close_url action_query=return_query %}
     {% if object %}
       <button type="submit" form="doc-action" formaction="{% url 'shipment_to_return' object.pk %}" class="btn btn-outline-warning btn-sm"><i class="bi bi-arrow-return-left me-1"></i>Возврат покупателя</button>
+      {% if invoice_menu %}
+      {# «Создать → Счёт»: черновик счёта по сохранённым данным отгрузки (apps/sales/invoice_from_shipment.py); уже связана — открыть связанный #}
+      <div class="dropdown d-inline-block" id="shipment-create-menu">
+        <button class="btn btn-outline-success btn-sm dropdown-toggle" type="button" data-bs-toggle="dropdown"><i class="bi bi-plus-lg me-1"></i>Создать</button>
+        <ul class="dropdown-menu">
+          {% if invoice_menu.open %}
+            <li><a class="dropdown-item" href="{{ invoice_menu.open }}" title="Отгрузка уже связана с этим счётом — новый не создаётся"><i class="bi bi-file-text me-1"></i>Открыть счёт: {{ invoice_menu.label }}</a></li>
+          {% else %}
+            <li><button type="submit" form="doc-action" formaction="{{ invoice_menu.create }}" class="dropdown-item" title="Черновик счёта по сохранённым данным отгрузки. Несохранённые изменения отгрузки в счёт не попадут"><i class="bi bi-file-text me-1"></i>Счёт</button></li>
+          {% endif %}
+        </ul>
+      </div>
+      {% endif %}
       <div class="dropdown d-inline-block">
         <button class="btn btn-outline-secondary btn-sm dropdown-toggle" type="button" data-bs-toggle="dropdown"><i class="bi bi-printer me-1"></i>Печать</button>
         <ul class="dropdown-menu">
