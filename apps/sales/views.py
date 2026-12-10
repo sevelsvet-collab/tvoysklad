@@ -438,8 +438,8 @@ class ShipmentCreateView(ShipmentEditBase, CreateView):
 
 class ShipmentUpdateView(ShipmentEditBase, UpdateView):
     """Карточка отгрузки. Основание в ТОРГ-12 — отдельная форма карточки (окно «Основание в
-    ТОРГ-12», шаблон sales/shipment_form.html): записывается одно поле Shipment.torg12_basis,
-    без перепроведения, и у проведённой отгрузки тоже. Строки, суммы, связь со счётом,
+    ТОРГ-12», шаблон sales/shipment_form.html): записываются только поля основания
+    (Shipment.torg12_basis, torg12_basis_blank), без перепроведения, и у проведённой отгрузки тоже. Строки, суммы, связь со счётом,
     проведение и движения не меняются. Права — те же, что у карточки (SHIP_ROLES)."""
 
     BASIS_FORM = "torg12_basis"
@@ -454,7 +454,7 @@ class ShipmentUpdateView(ShipmentEditBase, UpdateView):
     def save_torg12_basis(self):
         shipment = self.object
         if self.request.POST.get("action") == self.BASIS_AUTO:
-            value = None
+            values = {"torg12_basis": None, "torg12_basis_blank": False}
         else:
             form = Torg12BasisForm(self.request.POST, shipment=shipment)
             if not form.is_valid():
@@ -463,13 +463,18 @@ class ShipmentUpdateView(ShipmentEditBase, UpdateView):
                 header = self.get_form_class()(initial=self.get_initial(), prefix=self.get_prefix(), instance=shipment)
                 return self.render_to_response(self.get_context_data(
                     form=header, formset=self.get_formset(None), basis_form=form))
-            value = form.basis()
-        shipment.torg12_basis = value
-        shipment.save(update_fields=["torg12_basis"])       # только это поле: без нумерации и перепроведения
-        if value is None:
+            values = form.basis()
+        for name, value in values.items():
+            setattr(shipment, name, value)
+        shipment.save(update_fields=list(values))     # только основание: без нумерации и перепроведения
+        mode = shipment.torg12_basis_mode
+        if mode == Shipment.TORG12_AUTO:
             auto = shipment.torg12_basis_auto
             messages.success(self.request, f"Основание в ТОРГ-12 — снова автоматическое: «{auto}»" if auto else
                              "Основание в ТОРГ-12 — снова автоматическое: отгрузка без счёта, строка не печатается")
+        elif mode == Shipment.TORG12_BLANK:
+            messages.success(self.request, "Основание в ТОРГ-12 не печатается, даже если у отгрузки есть счёт. "
+                                           "Документ не перепроводился")
         else:
             messages.success(self.request, "Основание в ТОРГ-12 сохранено. Документ не перепроводился")
         return redirect(self.get_edit_url())
@@ -550,7 +555,7 @@ def shipment_to_invoice(request, pk):
     back = shipment_return_to(request, pk)
     card = back.card_url("shipment_edit", pk)
     try:
-        invoice, created, notices = invoice_from_shipment.create(pk)
+        invoice, created, notices, basis_kept = invoice_from_shipment.create(pk)
     except invoice_from_shipment.Refused as exc:
         messages.error(request, str(exc))
         return redirect(card)
@@ -562,8 +567,8 @@ def shipment_to_invoice(request, pk):
         if not Shipment.objects.filter(pk=pk).exists():
             messages.error(request, "Счёт не создан: отгрузка не найдена — возможно, она удалена")
             return redirect(back.url)
-        messages.error(request, "Счёт не создан: связь отгрузки со счётом только что изменилась. "
-                                "Откройте отгрузку заново и повторите")
+        messages.error(request, "Счёт не создан: отгрузка только что изменилась (связь со счётом или основание "
+                                "ТОРГ-12). Откройте отгрузку заново и повторите")
         return redirect(card)
     target = (reverse("invoice_edit", args=[invoice.pk])
               + return_to.query_for(return_to.created_from(request, "shipment", pk)))
@@ -577,6 +582,10 @@ def shipment_to_invoice(request, pk):
     messages.success(request, f"Создан счёт {title} — черновик по данным отгрузки. Проверьте и выставьте счёт")
     for text in notices:
         messages.warning(request, text)
+    if basis_kept is not None:
+        messages.info(request, f"Основание в ТОРГ-12 отгрузки не изменилось: «{basis_kept}»." if basis_kept else
+                      "Основание в ТОРГ-12 отгрузки не изменилось: строка «Основание» не печатается. "
+                      "Изменить — в карточке отгрузки")
     return redirect(target)
 
 

@@ -141,14 +141,29 @@ class World:
     def invoices(self):
         return list(Invoice.objects.order_by("pk"))
 
-    def state(self):
-        """Всё учётное, кроме счетов и счётчика номеров; у отгрузок — без связи со счётом."""
+    def state(self, without_link=False):
+        """Всё учётное, кроме счетов и счётчика номеров. without_link — у отгрузок без связи со счётом
+        и полей основания ТОРГ-12: их меняет создание счёта, они проверяются отдельно (printed_basis)."""
         state = accounting_state()
         for label in ("sales.Invoice", "sales.InvoiceLine", "core.DocumentNumber"):
             state.pop(label)
-        for row in state["sales.Shipment"]:
-            row.pop("invoice_id")
+        if without_link:
+            for row in state["sales.Shipment"]:
+                for name in ("invoice_id", "torg12_basis", "torg12_basis_blank"):
+                    row.pop(name)
         return state
+
+    def printed_basis(self, shipment, client=None):
+        """Строка «Основание» печатной формы ТОРГ-12 (HTML той же печати, что и PDF), None — строки нет."""
+        page = (client or self.client).get(reverse("print_shipment_torg12", args=[shipment.pk]), {"fmt": "html"})
+        assert page.status_code == 200, page.status_code
+        text = html(page)
+        if "Основание:" not in text:
+            return None
+        return text.split("Основание:</td>", 1)[1].split("</td>", 1)[0].split(">", 1)[1]
+
+    def basis_fields(self, shipment):
+        return Shipment.objects.filter(pk=shipment.pk).values_list("torg12_basis", "torg12_basis_blank").get()
 
     def invoice_numbers(self):
         return list(DocumentNumber.objects.filter(doc_type="invoice").order_by("pk").values())
@@ -225,9 +240,10 @@ class SourceStatesTests(CreateTestCase):
         cash = Account.objects.create(organization=self.org, name="Касса", kind=Account.KIND_CASH, is_default=True)
         Payment.objects.create(kind=Payment.KIND_IN, organization=self.org, account=cash, counterparty=self.customer,
                                amount=100, settlement_purpose=Payment.PURPOSE_CUSTOMER_PAYMENT).post()
-        before, debts = self.state(), settlements.totals(settlements.settlement_pairs())
+        before, debts = self.state(without_link=True), settlements.totals(settlements.settlement_pairs())
         self.press(shipment)
-        self.assertEqual(self.state(), before)          # строки, проведение, остатки, движения, платежи
+        self.assertEqual(self.state(without_link=True), before)     # строки, проведение, остатки, движения, платежи
+        self.assertIsNone(self.printed_basis(shipment))             # основание печатается как до операции
         self.assertEqual(settlements.totals(settlements.settlement_pairs()), debts)
         shipment.refresh_from_db()
         invoice = Invoice.objects.get()
@@ -237,9 +253,9 @@ class SourceStatesTests(CreateTestCase):
 
     def test_draft_shipment_stays_draft(self):
         shipment = self.make_shipment()
-        before = self.state()
+        before = self.state(without_link=True)
         self.press(shipment)
-        self.assertEqual(self.state(), before)
+        self.assertEqual(self.state(without_link=True), before)
         shipment.refresh_from_db()
         self.assertEqual(shipment.status, "draft")
         self.assertEqual(Invoice.objects.get().shipped_amount, 0)        # черновик отгрузки не «отгружен»
@@ -257,16 +273,109 @@ class SourceStatesTests(CreateTestCase):
         pair, = [p for p in settlements.settlement_pairs() if p.counterparty == self.customer]
         self.assertEqual((pair.invoiced, pair.invoice_shipped), (shipment.total, shipment.total))
 
-    def test_torg12_automatic_basis_becomes_the_invoice(self):
-        """Существующее правило: автоматическое основание ТОРГ-12 — связанный счёт; ручное не меняется."""
-        auto, manual = self.make_shipment(), self.make_shipment(torg12_basis="Договор № 5")
-        self.assertEqual(auto.torg12_basis_print, "")
-        self.press(auto)
-        self.press(manual)
-        auto.refresh_from_db()
-        manual.refresh_from_db()
-        self.assertEqual(auto.torg12_basis_print, f"Счёт № {auto.invoice.number} от {auto.invoice.date:%d.%m.%Y}")
-        self.assertEqual(manual.torg12_basis_print, "Договор № 5")
+
+
+class Torg12BasisTests(CreateTestCase):
+    """Создание счёта не меняет печатаемое основание ТОРГ-12 отгрузки (по печатной форме, а не по полю)."""
+
+    def test_no_basis_stays_no_basis(self):
+        """До исправления: после создания счёта печаталось «Счёт № … от …» новой, более поздней даты."""
+        self.stock_in()
+        shipment = self.make_shipment()
+        shipment.post()
+        self.assertIsNone(self.printed_basis(shipment))
+        response = self.press(shipment)
+        shipment.refresh_from_db()
+        self.assertIsNotNone(shipment.invoice)                      # связь работает
+        self.assertIsNone(self.printed_basis(shipment))             # строки «Основание» по-прежнему нет
+        self.assertEqual((shipment.torg12_basis_mode, self.basis_fields(shipment)), ("blank", (None, True)))
+        self.assertIn("Основание в ТОРГ-12 отгрузки не изменилось: строка «Основание» не печатается", texts(response))
+        self.assertContains(self.card(shipment), "задано: не печатать")
+        self.assertEqual(shipment.status, "posted")
+
+    def test_manual_basis_is_kept_exactly(self):
+        text = "Договор поставки № 12/П\nот 01.11.2026"
+        shipment = self.make_shipment(torg12_basis=text)
+        before = self.printed_basis(shipment)
+        self.assertEqual(before, "Договор поставки № 12/П<br>от 01.11.2026")
+        response = self.press(shipment)
+        self.assertEqual(Shipment.objects.get(pk=shipment.pk).invoice, Invoice.objects.get())   # счёт создан и связан
+        self.assertEqual(self.printed_basis(shipment), before)
+        self.assertEqual(self.basis_fields(shipment), (text, False))
+        self.assertNotIn("Основание в ТОРГ-12", texts(response))       # ничего не менялось — сообщать нечего
+
+    def test_blank_basis_stays_blank(self):
+        shipment = self.make_shipment(torg12_basis_blank=True)
+        self.press(shipment)
+        self.assertEqual(Shipment.objects.get(pk=shipment.pk).invoice, Invoice.objects.get())
+        self.assertIsNone(self.printed_basis(shipment))
+        self.assertEqual(self.basis_fields(shipment), (None, True))
+
+    def test_later_number_and_date_of_invoice_do_not_change_basis(self):
+        shipment = self.make_shipment()
+        location = self.press(shipment)["Location"]
+        data = PageForm(html(self.client.get(location))).values
+        data.update({"number": "777", "date": "2026-12-31"})
+        self.assertEqual(self.client.post(location, {**data, "action": "save"}).status_code, 302)
+        self.assertEqual(Invoice.objects.get().number, "777")
+        self.assertIsNone(self.printed_basis(shipment))
+
+    def test_repeat_does_not_recompute_basis(self):
+        shipment = self.make_shipment()
+        action = self.create_action(shipment)
+        self.client.post(action)
+        # пользователь затем выбрал автоматическое основание — теперь печатается счёт
+        self.client.post(reverse("shipment_edit", args=[shipment.pk]),
+                         {"form_name": "torg12_basis", "action": "torg12_basis_auto"})
+        invoice = Invoice.objects.get()
+        self.assertEqual(self.printed_basis(shipment), f"Счёт № {invoice.number} от {invoice.date:%d.%m.%Y}")
+        repeat = self.client.post(action)                           # повтор того же запроса
+        self.assertIn("Новый счёт не создан", texts(repeat))
+        self.assertEqual(self.printed_basis(shipment), f"Счёт № {invoice.number} от {invoice.date:%d.%m.%Y}")
+        self.assertEqual(self.basis_fields(shipment), (None, False))
+
+    def test_deleting_invoice_keeps_saved_basis(self):
+        shipment = self.make_shipment()
+        location = self.press(shipment)["Location"]
+        invoice = Invoice.objects.get()
+        self.client.post(reverse("invoice_delete", args=[invoice.pk]) + "?" + urlsplit(location).query)
+        shipment.refresh_from_db()
+        self.assertIsNone(shipment.invoice)
+        self.assertEqual(self.basis_fields(shipment), (None, True))
+        self.assertIsNone(self.printed_basis(shipment))
+        self.press(shipment)                                        # новый счёт — основание всё то же
+        self.assertIsNone(self.printed_basis(shipment))
+
+    def test_basis_can_be_edited_after_creation(self):
+        shipment = self.make_shipment()
+        self.press(shipment)
+        card = reverse("shipment_edit", args=[shipment.pk])
+        self.client.post(card, {"form_name": "torg12_basis", "action": "torg12_basis",
+                                "basis-mode": "manual", "basis-text": "Договор № 9"})
+        self.assertEqual(self.printed_basis(shipment), "Договор № 9")
+        self.client.post(card, {"form_name": "torg12_basis", "action": "torg12_basis", "basis-mode": "blank",
+                                "basis-text": "Договор № 9"})
+        self.assertEqual((self.printed_basis(shipment), self.basis_fields(shipment)), (None, (None, True)))
+        self.client.post(card, {"form_name": "torg12_basis", "action": "torg12_basis_auto"})
+        invoice = Invoice.objects.get()
+        self.assertEqual(self.printed_basis(shipment), f"Счёт № {invoice.number} от {invoice.date:%d.%m.%Y}")
+
+    def test_shipment_from_invoice_keeps_automatic_basis(self):
+        """Обычная отгрузка из счёта, как и раньше, печатает свой счёт автоматически."""
+        invoice = Invoice.objects.create(organization=self.org, warehouse=self.wh, customer=self.customer)
+        invoice.lines.create(product=self.cable, quantity=1, price=10, vat_rate="20")
+        self.client.post(reverse("invoice_to_shipment", args=[invoice.pk]))
+        shipment = Shipment.objects.get(invoice=invoice)
+        self.assertEqual(self.basis_fields(shipment), (None, False))
+        self.assertEqual(self.printed_basis(shipment), f"Счёт № {invoice.number} от {invoice.date:%d.%m.%Y}")
+        self.client.post(reverse("shipment_to_invoice", args=[shipment.pk]))    # «Открыть счёт» — ничего не меняет
+        self.assertEqual(self.printed_basis(shipment), f"Счёт № {invoice.number} от {invoice.date:%d.%m.%Y}")
+        self.assertEqual(self.basis_fields(shipment), (None, False))
+
+    def test_refusal_leaves_basis_automatic(self):
+        shipment = self.make_shipment(organization=self.org_free)
+        self.press(shipment)
+        self.assertEqual((self.invoices(), self.basis_fields(shipment)), ([], (None, False)))
 
 
 class ReferenceProblemsTests(CreateTestCase):
@@ -310,16 +419,63 @@ class ReferenceProblemsTests(CreateTestCase):
         self.assertEqual(saved.status_code, 302, texts(saved))
         self.assertEqual(self.rows_of(Invoice.objects.get()), self.expected_rows())
 
-    def test_organization_without_vat_gets_rates_without_vat(self):
-        """Ставки — как при сохранении любого счёта неплательщика: «Без НДС»; суммы строк те же."""
-        shipment = self.make_shipment(organization=self.org_free)
-        self.assertEqual(ShipmentLine.objects.filter(shipment=shipment, vat_rate="none").count(), 1)
-        response = self.press(shipment)
+    def test_historical_vat_of_organization_that_stopped_charging_vat_is_refused(self):
+        """Отгрузку оформили со ставками 10%, 20%, 0%, потом организация перестала платить НДС.
+        До исправления счёт создавался «Без НДС» — ставки молча менялись. Теперь отказ без записи."""
+        shipment = self.make_shipment()
+        Organization.objects.filter(pk=self.org.pk).update(vat_payer=False)
+        lines = list(ShipmentLine.objects.filter(shipment=shipment).order_by("pk").values())
+        self.assertRefused(shipment, "Организация «Вторая» сейчас не выставляет НДС, а в строках отгрузки есть "
+                                     "ставки НДС (10%, 20%, 0%) — счёт не создан")
+        self.assertEqual(list(ShipmentLine.objects.filter(shipment=shipment).order_by("pk").values()), lines)
+        self.assertEqual(self.basis_fields(shipment), (None, False))
+
+    def test_organization_with_default_rate_without_vat_is_refused_too(self):
+        """Плательщик НДС со ставкой организации «Без НДС» тоже не выставляет НДС (Organization.charges_vat)."""
+        shipment = self.make_shipment()
+        Organization.objects.filter(pk=self.org.pk).update(default_vat_rate="none")
+        self.assertRefused(shipment, "сейчас не выставляет НДС")
+
+    def test_why_refused_invoice_of_such_organization_loses_vat_on_save(self):
+        """Причина отказа — действующее правило счёта: сохранение счёта неплательщика переводит
+        все строки в «Без НДС». Счёт с ставкой 20% (записан напрямую) после обычного сохранения — «Без НДС»."""
+        invoice = Invoice.objects.create(organization=self.org_free, warehouse=self.wh, customer=self.customer)
+        invoice.lines.create(product=self.cable, quantity=1, price=100, vat_rate="20")
+        url = reverse("invoice_edit", args=[invoice.pk])
+        data = PageForm(html(self.client.get(url))).values
+        self.assertEqual(data["lines-0-vat_rate"], "20")                    # форма показывает 20%
+        self.assertEqual(self.client.post(url, {**data, "action": "save"}).status_code, 302)
+        self.assertEqual(invoice.lines.get().vat_rate, "none")              # а сохранение молча меняет
+
+    def test_without_vat_lines_of_such_organization_are_copied(self):
+        shipment = self.make_shipment(organization=self.org_free, lines=False)
+        shipment.lines.create(product=self.cable, quantity=2, price="150.50", discount="5", vat_rate="none")
+        shipment.lines.create(product=self.work, quantity=1, price="0.00", vat_rate="none")
+        location = self.press(shipment)["Location"]
         invoice = Invoice.objects.get()
-        self.assertEqual(self.rows_of(invoice), self.expected_rows(vat="none"))
-        self.assertEqual((invoice.total, invoice.vat_total), (shipment.total, 0))
-        self.assertIn("сейчас не выставляет НДС", texts(response))
-        self.assertEqual(ShipmentLine.objects.filter(shipment=shipment, vat_rate="none").count(), 1)   # отгрузка та же
+        rows = [(str(self.cable.pk), "2.000", "150.50", "5.000", "none", ""), (str(self.work.pk), "1.000", "0.00",
+                                                                                "0.000", "none", "")]
+        self.assertEqual(self.rows_of(invoice), rows)
+        data = PageForm(html(self.client.get(location))).values          # следующее открытие и сохранение
+        self.assertEqual(self.client.post(location, {**data, "action": "save"}).status_code, 302)
+        self.assertEqual(self.rows_of(invoice), rows)
+
+    def test_current_rates_are_copied_and_kept_on_save(self):
+        """Плательщик НДС: 10%, «Без НДС», 20%, 0% — как в отгрузке, и после открытия и сохранения счёта."""
+        shipment = self.make_shipment()
+        location = self.press(shipment)["Location"]
+        invoice = Invoice.objects.get()
+        self.assertEqual(self.rows_of(invoice), self.expected_rows())
+        self.assertEqual((invoice.total, invoice.vat_total),
+                         (shipment.total, sum(line.vat_total for line in shipment.lines.all())))
+        data = PageForm(html(self.client.get(location))).values
+        self.assertEqual(self.client.post(location, {**data, "action": "save"}).status_code, 302)
+        self.assertEqual(self.rows_of(invoice), self.expected_rows())
+
+    def test_rate_unknown_to_invoice_is_refused(self):
+        shipment = self.make_shipment()
+        ShipmentLine.objects.filter(shipment=shipment, product=self.work).update(vat_rate="18")
+        self.assertRefused(shipment, "ставки НДС, которых нет среди ставок счёта: 18 — счёт не создан")
 
     def test_no_notices_for_clean_source(self):
         response = self.press(self.make_shipment())
@@ -351,8 +507,9 @@ class ExistingLinkTests(CreateTestCase):
         проверки нового счёта к существующему не относятся."""
         invoice = Invoice.objects.create(organization=self.org, warehouse=self.wh, customer=self.customer)
         archived, empty = self.make_shipment(invoice=invoice), self.make_shipment(lines=False, invoice=invoice)
+        vat = self.make_shipment(invoice=invoice, organization=self.org_free)      # ставки НДС у неплательщика
         Counterparty.objects.filter(pk=self.customer.pk).update(is_active=False)
-        for shipment in (archived, empty):
+        for shipment in (archived, empty, vat):
             with self.subTest(shipment=shipment.pk):
                 response = self.client.post(reverse("shipment_to_invoice", args=[shipment.pk]))
                 self.assertEqual(urlsplit(response["Location"]).path, reverse("invoice_edit", args=[invoice.pk]))
@@ -408,12 +565,13 @@ class LaterChangesTests(CreateTestCase):
         shipment = self.make_shipment()
         location = self.press(shipment)["Location"]
         invoice = Invoice.objects.get()
-        before = self.state()
+        before = self.state(without_link=True)
         response = self.client.post(reverse("invoice_delete", args=[invoice.pk]) + "?" + urlsplit(location).query)
         self.assertEqual(urlsplit(response["Location"]).path, reverse("shipment_edit", args=[shipment.pk]))
         shipment.refresh_from_db()
         self.assertIsNone(shipment.invoice)
-        self.assertEqual(self.state(), before)
+        self.assertEqual(self.state(without_link=True), before)
+        self.assertEqual(self.basis_fields(shipment), (None, True))           # закреплённое основание не стёрто
         self.assertEqual(self.invoices(), [])
         self.press(shipment)                                         # снова доступно: новый счёт с новым номером
         shipment.refresh_from_db()
@@ -525,13 +683,13 @@ class RightsTests(CreateTestCase):
         self.assertEqual(self.invoices(), [])
 
     def test_link_changed_again_during_request(self):
-        """Связь появилась и тут же исчезла (связанный счёт удалён) — ничего не создано, просьба повторить."""
+        """Связь или основание изменились во время запроса, а связанного счёта нет — ничего не создано."""
         shipment = self.make_shipment()
         action = self.create_action(shipment)
-        with mock.patch.object(invoice_from_shipment, "create", return_value=(None, False, [])):
+        with mock.patch.object(invoice_from_shipment, "create", return_value=invoice_from_shipment.Result(None, False, [])):
             response = self.client.post(action)
         self.assertEqual(urlsplit(response["Location"]).path, reverse("shipment_edit", args=[shipment.pk]))
-        self.assertIn("связь отгрузки со счётом только что изменилась", texts(response))
+        self.assertIn("отгрузка только что изменилась (связь со счётом или основание ТОРГ-12)", texts(response))
         self.assertEqual(self.invoices(), [])
 
     def test_missing_shipment(self):
@@ -579,6 +737,7 @@ class RollbackTests(World, TransactionTestCase):
         self.client = self.as_user("manager", raise_request_exception=False)
 
     def assertNothingWritten(self, before, numbers):
+        """Ни счёта, ни строк, ни номера; связь и основание ТОРГ-12 отгрузки — как были."""
         self.assertEqual((self.invoices(), self.state(), self.invoice_numbers()), ([], before, numbers))
         self.assertIsNone(Shipment.objects.get(pk=self.shipment.pk).invoice_id)
 
@@ -608,9 +767,11 @@ class RollbackTests(World, TransactionTestCase):
         self.assertIn("Счёт не создан: не удалось записать данные", texts(response))
         self.assertNothingWritten(before, numbers)
 
+        self.assertEqual((self.basis_fields(self.shipment), self.printed_basis(self.shipment)), ((None, False), None))
         self.client.post(action)                                    # после сбоев — один счёт с первым номером
         invoice, = self.invoices()
         self.assertEqual((invoice.number, self.rows_of(invoice)), ("00001", self.expected_rows()))
+        self.assertEqual((self.basis_fields(self.shipment), self.printed_basis(self.shipment)), ((None, True), None))
 
     def test_unexpected_error_is_500_and_leaves_nothing(self):
         self.shipment = self.make_shipment()
@@ -635,6 +796,21 @@ class RollbackTests(World, TransactionTestCase):
         self.assertIn("Новый счёт не создан", texts(response))
         self.assertEqual(self.invoices(), [other])
         self.assertEqual(self.invoice_numbers(), numbers)
+
+
+    def test_basis_changed_between_read_and_write(self):
+        """Без блокировки строки (SQLite) основание могли задать после чтения отгрузки: счёт не создаётся,
+        заданное основание не затирается."""
+        self.shipment = self.make_shipment()
+        stale = Shipment.objects.select_related("organization", "warehouse", "customer").get(pk=self.shipment.pk)
+        action = self.create_action(self.shipment)
+        Shipment.objects.filter(pk=self.shipment.pk).update(torg12_basis="Договор № 1")   # «другой запрос»
+        before, numbers = self.state(), self.invoice_numbers()
+        with mock.patch.object(invoice_from_shipment, "locked_shipment", return_value=stale):
+            response = self.client.post(action)
+        self.assertIn("отгрузка только что изменилась", texts(response))
+        self.assertNothingWritten(before, numbers)
+        self.assertEqual(self.printed_basis(self.shipment), "Договор № 1")
 
 
 @skipUnless(POSTGRES, "одновременные запросы проверяются только на PostgreSQL")
@@ -669,6 +845,8 @@ class ConcurrentTests(World, ConcurrencyMixin, TransactionTestCase):
         invoice, = self.invoices()
         self.assertEqual(self.rows_of(invoice), self.expected_rows())
         self.assertEqual(Shipment.objects.get(pk=self.shipment.pk).invoice_id, invoice.pk)
+        # основание закреплено один раз и печатается как до операции
+        self.assertEqual((self.basis_fields(self.shipment), self.printed_basis(self.shipment)), ((None, True), None))
         return invoice
 
     def test_second_waits_for_lock_and_gets_first_invoice(self):

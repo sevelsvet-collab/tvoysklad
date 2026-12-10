@@ -62,9 +62,12 @@
         {# Основание в ТОРГ-12 меняется в своём окне и записывается отдельно от документа (ShipmentUpdateView) #}
         <div class="col-12 small" data-torg12-basis>
           <span class="text-muted">Основание в ТОРГ-12:</span>
-          {% if object.torg12_basis_is_manual %}
+          {% if object.torg12_basis_mode == "manual" %}
             <span data-torg12-basis-value style="white-space:pre-line">{{ object.torg12_basis }}</span>
             <span class="badge text-bg-info">вручную</span>
+          {% elif object.torg12_basis_mode == "blank" %}
+            <span class="text-muted" data-torg12-basis-value>не печатается</span>
+            <span class="badge text-bg-info" title="Строка «Основание» не печатается, даже если у отгрузки есть счёт. Так сохраняется прежнее основание при создании счёта из отгрузки">задано: не печатать</span>
           {% elif object.torg12_basis_auto %}
             <span data-torg12-basis-value>{{ object.torg12_basis_auto }}</span>
             <span class="badge text-bg-light border">автоматически, по счёту</span>
@@ -150,7 +153,7 @@
           </div>
           {% with mode=basis_form.mode.value %}
           <div class="form-check">
-            <input class="form-check-input" type="radio" name="{{ basis_form.mode.html_name }}" id="basis-mode-auto" value="auto"{% if mode != "manual" %} checked{% endif %}>
+            <input class="form-check-input" type="radio" name="{{ basis_form.mode.html_name }}" id="basis-mode-auto" value="auto"{% if mode != "manual" and mode != "blank" %} checked{% endif %}>
             <label class="form-check-label" for="basis-mode-auto">Автоматически:
               {% if object.torg12_basis_auto %}<b>{{ object.torg12_basis_auto }}</b>{% else %}<span class="text-muted">отгрузка без счёта — строка «Основание» не печатается</span>{% endif %}
             </label>
@@ -165,15 +168,20 @@
                     aria-describedby="basis-text-help"{% if basis_form.text.errors %} autofocus{% endif %}>
 {{ basis_form.text.value|default_if_none:"" }}</textarea>
           {% if basis_form.text.errors %}<div class="invalid-feedback d-block" data-basis-error>{{ basis_form.text.errors|join:" " }}</div>{% endif %}
+          <div class="form-check mt-2">
+            <input class="form-check-input" type="radio" name="{{ basis_form.mode.html_name }}" id="basis-mode-blank" value="blank"{% if basis_form.mode.value == "blank" %} checked{% endif %}>
+            <label class="form-check-label" for="basis-mode-blank">Не печатать — строки «Основание» нет, даже если у отгрузки есть счёт</label>
+          </div>
           <div class="form-text" id="basis-text-help">
             До {{ basis_form.MAX_LENGTH }} знаков и {{ basis_form.MAX_LINES }} строк. Сохраняется отдельно от документа: строки,
             суммы, связь со счётом, проведение и движения не меняются. Акт и УПД печатают счёт, как и раньше.
+            При создании счёта из отгрузки прежнее основание сохраняется: если его не было — «Не печатать».
           </div>
         </div>
         <div class="modal-footer">
           {# первая кнопка формы — «Сохранить»: её нажимает Enter; на экране она справа #}
           <button type="submit" name="action" value="torg12_basis" class="btn btn-primary order-last"><i class="bi bi-check-lg me-1"></i>Сохранить</button>
-          {% if object.torg12_basis_is_manual %}
+          {% if object.torg12_basis_mode != "auto" %}
           <button type="submit" name="action" value="torg12_basis_auto" class="btn btn-outline-secondary me-auto order-first">Вернуть автоматическое</button>
           {% endif %}
           <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Отмена</button>

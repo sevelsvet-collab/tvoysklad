@@ -33,8 +33,8 @@ class ShipmentLineInline(admin.TabularInline):
 class ShipmentAdmin(StockDocumentAdmin):
     list_display = ("number", "date", "customer", "warehouse", "status")
     list_filter = ("status", "warehouse")
-    # основание в ТОРГ-12 меняется в карточке отгрузки — с проверкой пустого текста
-    readonly_fields = ("torg12_basis",)
+    # основание в ТОРГ-12 меняется в карточке отгрузки — с проверкой пустого текста и режима
+    readonly_fields = ("torg12_basis", "torg12_basis_blank")
     inlines = [ShipmentLineInline]
 
 

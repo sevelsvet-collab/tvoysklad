@@ -10,9 +10,17 @@
       меняется; «Оплачено» счёта ведут только платежи — у нового счёта 0;
     * заказ покупателя (apps/orders) связан со счетами отдельно (OrderInvoice) — новый
       счёт ни к какому заказу не привязывается;
-    * автоматическое основание ТОРГ-12 этой отгрузки — связанный счёт
-      (Shipment.torg12_basis_auto): после создания печатается «Счёт № … от …», если
-      основание не задано вручную.
+    * автоматическое основание ТОРГ-12 — связанный счёт (Shipment.torg12_basis_auto).
+      Чтобы создание счёта не меняло печать отгрузки, прежнее основание закрепляется той же
+      записью, что и связь (Shipment.torg12_basis_kept): у отгрузки без счёта — «не печатать»;
+      текст вручную и «не печатать» не трогаются. Отгрузки, созданные из счёта, печатают свой
+      счёт автоматически, как и раньше.
+
+Ставки НДС переносятся как есть. Если организация сейчас не выставляет НДС, а в строках
+отгрузки есть ставки НДС (отгрузку оформили, когда выставляла), счёт не создаётся: любое
+сохранение счёта такой организации переводит все строки в «Без НДС»
+(LineDocumentMixin._apply_organization_vat), и исторические ставки незаметно пропали бы.
+Ставка, которой нет среди ставок счёта (VAT_CHOICES), — тоже отказ.
 
 Счёт создаётся сразу черновиком одной транзакцией вместе со связью: строка отгрузки
 блокируется, связь записывается условно (только если её ещё нет), при любой ошибке
@@ -28,9 +36,12 @@
 с моделями). Номер, дата и время — по правилам нового счёта (assign_document_number,
 значения модели по умолчанию).
 """
+from typing import NamedTuple
+
 from django.db import transaction
 
 from apps.core.based_on import LINE_FIELDS, create_based_on
+from apps.core.constants import VAT_CHOICES, VAT_NONE
 
 from .forms import customers
 from .models import Invoice, InvoiceLine, Shipment
@@ -40,7 +51,7 @@ HEADER_SKIPPED = (
     "id", "number", "date", "time",     # у счёта свои: номер по правилам нового счёта, дата и время — текущие
     "comment",                          # комментарий о выдаче товара; счёт → отгрузка его тоже не переносит
     "invoice",                          # сама связь — в неё записывается созданный счёт
-    "torg12_basis",                     # реквизит печати ТОРГ-12
+    "torg12_basis", "torg12_basis_blank",   # основание ТОРГ-12 — остаётся у отгрузки (закрепляется прежним)
     "status", "created_at",             # проведение и служебное
 )
 LINE_COPIED = LINE_FIELDS             # те же поля, что переносит счёт → отгрузка
@@ -60,8 +71,16 @@ class Refused(Exception):
     """Счёт не создан, ничего не записано; текст — для пользователя."""
 
 
-class _AlreadyLinked(Exception):
-    """Связь появилась между чтением отгрузки и записью — созданный счёт откатывается."""
+class _Changed(Exception):
+    """Связь или основание ТОРГ-12 изменились между чтением отгрузки и записью — созданный счёт
+    откатывается."""
+
+
+class Result(NamedTuple):
+    invoice: object             # созданный или уже связанный счёт; None — отгрузки нет или она только что изменилась
+    created: bool
+    notices: list               # что проверить в созданном счёте
+    basis_kept: str | None = None   # основание ТОРГ-12 закреплено прежним: что печатается ("" — ничего)
 
 
 def problems_before(shipment, lines):
@@ -75,7 +94,24 @@ def problems_before(shipment, lines):
     elif not customers().filter(pk=shipment.customer_id).exists():
         found.append(f"Контрагент «{shipment.customer}» больше не отмечен как покупатель — счёт не создан. "
                      "Отметьте его покупателем в карточке контрагента и повторите.")
+    found.extend(vat_conflicts(shipment, lines))
     return found
+
+
+def vat_conflicts(shipment, lines):
+    """Ставки строк, которые счёт этой организации сохранить не может (см. описание модуля)."""
+    known = dict(VAT_CHOICES)
+    unknown = list(dict.fromkeys(line.vat_rate for line in lines if line.vat_rate not in known))
+    if unknown:
+        return [f"В строках отгрузки ставки НДС, которых нет среди ставок счёта: {', '.join(unknown)} — "
+                "счёт не создан."]
+    taxed = list(dict.fromkeys(known[line.vat_rate] for line in lines if line.vat_rate != VAT_NONE))
+    if taxed and not shipment.organization.charges_vat:
+        return [f"Организация «{shipment.organization}» сейчас не выставляет НДС, а в строках отгрузки есть "
+                f"ставки НДС ({', '.join(taxed)}) — счёт не создан. Счёт этой организации сохраняется только "
+                "«Без НДС», ставки отгрузки в нём не сохранились бы. Отгрузка не изменилась; если нужен счёт "
+                "без НДС, создайте его вручную."]
+    return []
 
 
 def notices_after(shipment, lines):
@@ -89,9 +125,6 @@ def notices_after(shipment, lines):
     if archived:
         names = ", ".join(f"«{name}»" for name in dict.fromkeys(archived))
         found.append(f"Товары в архиве: {names} — перенесены в счёт, как в отгрузке.")
-    if not shipment.organization.charges_vat and any(line.vat_rate != "none" for line in lines):
-        found.append(f"Организация «{shipment.organization}» сейчас не выставляет НДС — "
-                     "ставки в строках счёта «Без НДС».")
     return found
 
 
@@ -108,35 +141,37 @@ def source_lines(shipment):
 
 
 def create(shipment_pk):
-    """Создаёт черновик счёта по отгрузке и связывает их.
+    """Создаёт черновик счёта по отгрузке, связывает их и закрепляет прежнее основание ТОРГ-12.
 
-    Возвращает (счёт, создан ли, замечания). Отгрузка уже связана со счётом —
-    (этот счёт, False, []): новый не создаётся. Отгрузки нет — (None, False, []).
+    Возвращает Result. Отгрузка уже связана со счётом — Result(этот счёт, False, []):
+    новый не создаётся, основание не трогается. Отгрузки нет — Result(None, False, []).
     Refused — счёт создать нельзя (problems_before). Любая другая ошибка откатывает
-    всё, что успело записаться, и уходит вызывающему.
+    всё, что успело записаться (счёт, строки, номер, связь, основание), и уходит вызывающему.
     """
     try:
         with transaction.atomic():
             shipment = locked_shipment(shipment_pk)
             if shipment is None:
-                return None, False, []
+                return Result(None, False, [])
             if shipment.invoice_id is not None:
-                return Invoice.objects.filter(pk=shipment.invoice_id).first(), False, []
+                return Result(Invoice.objects.filter(pk=shipment.invoice_id).first(), False, [])
             lines = source_lines(shipment)
             refused = problems_before(shipment, lines)
             if refused:
                 raise Refused(" ".join(refused))
             rows = [{name: getattr(line, name) for name in LINE_COPIED} for line in lines]
-            if not shipment.organization.charges_vat:
-                for row in rows:
-                    row["vat_rate"] = "none"            # как при сохранении любого счёта такой организации
             invoice = create_based_on(shipment, Invoice, InvoiceLine, "invoice",
                                       {name: getattr(shipment, name) for name in HEADER_COPIED}, rows=rows)
-            # Условная запись: связь появилась между чтением и записью (SQLite без блокировки строки) —
-            # этот счёт откатывается, ведём к уже связанному.
-            if not Shipment.objects.filter(pk=shipment.pk, invoice__isnull=True).update(invoice=invoice):
-                raise _AlreadyLinked
-            return invoice, True, notices_after(shipment, lines)
-    except _AlreadyLinked:
+            kept = shipment.torg12_basis_kept()
+            # Условная запись связи и основания одним UPDATE: только если связи всё ещё нет, а основание
+            # всё ещё автоматическое (SQLite без блокировки строки). Иначе этот счёт откатывается.
+            unchanged = {"pk": shipment.pk, "invoice__isnull": True}
+            if kept:
+                unchanged.update(torg12_basis__isnull=True, torg12_basis_blank=False)
+            if not Shipment.objects.filter(**unchanged).update(invoice=invoice, **kept):
+                raise _Changed
+            basis = (kept.get("torg12_basis") or "") if kept else None
+            return Result(invoice, True, notices_after(shipment, lines), basis)
+    except _Changed:
         linked = Shipment.objects.filter(pk=shipment_pk).values_list("invoice_id", flat=True).first()
-        return (Invoice.objects.filter(pk=linked).first() if linked else None), False, []
+        return Result(Invoice.objects.filter(pk=linked).first() if linked else None, False, [])

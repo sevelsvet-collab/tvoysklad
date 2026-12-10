@@ -683,6 +683,7 @@ class ListNavigationBrowserTests(BrowserWorld):
         self.assertEqual(self.page.locator('[name="lines-0-price"]').input_value(), "150.50")
         self.close()
         self.assertEqual(self.path(), reverse("shipment_edit", args=[pk]))
+        self.assertIn("не печатается", self.page.locator("[data-torg12-basis]").inner_text())   # основание прежнее
         # повторно — уже не создание, а переход в связанный счёт с той же цепочкой
         self.page.get_by_role("button", name="Создать").click()
         self.click(self.page.locator("#shipment-create-menu").get_by_role("link", name="Открыть счёт:"))

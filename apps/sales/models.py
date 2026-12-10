@@ -240,11 +240,19 @@ class Shipment(PostableMixin, models.Model):
         Invoice, on_delete=models.SET_NULL, null=True, blank=True, verbose_name="Счёт-основание", related_name="shipments",
     )
     comment = models.TextField("Комментарий", blank=True)
-    # Основание в ТОРГ-12, введённое вручную. None — автоматическое: счёт-основание, как
-    # печаталось всегда (torg12_basis_auto). Пустой строки не бывает: ручной режим требует текст.
-    # Только реквизит печати — связь со счётом, строки, суммы, проведение и движения не меняет;
-    # записывается отдельно от документа (ShipmentUpdateView.save_torg12_basis), без перепроведения.
+    # Основание в ТОРГ-12 — три режима (torg12_basis_mode):
+    #   * автоматическое (torg12_basis = None, torg12_basis_blank = False) — счёт-основание, как
+    #     печаталось всегда (torg12_basis_auto); без счёта строка «Основание» не печатается;
+    #   * вручную — torg12_basis: текст; пустой строки не бывает, ручной режим требует текст;
+    #   * не печатать (torg12_basis_blank = True, текста нет) — строки «Основание» нет, даже если
+    #     у отгрузки есть счёт. Ставится в окне основания и при создании счёта из отгрузки, у
+    #     которой основания не было (torg12_basis_kept): печать от создания счёта не меняется.
+    # Только реквизиты печати — связь со счётом, строки, суммы, проведение и движения не меняют;
+    # записываются отдельно от документа (ShipmentUpdateView.save_torg12_basis), без перепроведения.
     torg12_basis = models.TextField("Основание в ТОРГ-12 (вручную)", null=True, blank=True)
+    # db_default: отгрузки, записанные без этого поля (прежняя версия программы между миграцией и
+    # перезапуском или после отката кода), — «не печатать» нет, как раньше.
+    torg12_basis_blank = models.BooleanField("Основание в ТОРГ-12 не печатать", default=False, db_default=False)
     status = models.CharField("Статус", max_length=16, choices=DOC_STATUS_CHOICES, default=DOC_DRAFT)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -257,6 +265,9 @@ class Shipment(PostableMixin, models.Model):
         constraints = [
             # ручное основание — непустой текст; автоматическое — NULL
             models.CheckConstraint(condition=~models.Q(torg12_basis=""), name="shipment_torg12_basis_not_empty"),
+            # «не печатать» — без текста: режим основания всегда один
+            models.CheckConstraint(condition=models.Q(torg12_basis_blank=False) | models.Q(torg12_basis__isnull=True),
+                                   name="shipment_torg12_basis_blank_without_text"),
         ]
 
     def __str__(self):
@@ -270,14 +281,35 @@ class Shipment(PostableMixin, models.Model):
         invoice = self.invoice
         return f"Счёт № {invoice.number} от {invoice.date:%d.%m.%Y}"
 
+    TORG12_AUTO, TORG12_MANUAL, TORG12_BLANK = "auto", "manual", "blank"
+
+    @property
+    def torg12_basis_mode(self):
+        """Режим основания ТОРГ-12: auto — счёт-основание, manual — текст, blank — не печатать."""
+        if self.torg12_basis_blank:
+            return self.TORG12_BLANK
+        return self.TORG12_MANUAL if self.torg12_basis is not None else self.TORG12_AUTO
+
     @property
     def torg12_basis_is_manual(self):
-        return self.torg12_basis is not None
+        return self.torg12_basis_mode == self.TORG12_MANUAL
 
     @property
     def torg12_basis_print(self):
-        """Основание, которое печатается в ТОРГ-12: ручное, если задано, иначе автоматическое."""
-        return self.torg12_basis if self.torg12_basis_is_manual else self.torg12_basis_auto
+        """Основание, которое печатается в ТОРГ-12: текст, «не печатать» — пусто, иначе автоматическое."""
+        mode = self.torg12_basis_mode
+        if mode == self.TORG12_BLANK:
+            return ""
+        return self.torg12_basis if mode == self.TORG12_MANUAL else self.torg12_basis_auto
+
+    def torg12_basis_kept(self):
+        """Поля, которые закрепляют печатаемое сейчас основание, — для операции, меняющей связь
+        со счётом (счёт из отгрузки). Заданное (текст или «не печатать») не трогается: {}.
+        Автоматическое закрепляется прежним результатом: текстом, а пустое — «не печатать»."""
+        if self.torg12_basis_mode != self.TORG12_AUTO:
+            return {}
+        current = self.torg12_basis_auto
+        return {"torg12_basis": current} if current else {"torg12_basis_blank": True}
 
     def assign_number(self):
         assign_document_number(self, self.DOC_TYPE)
