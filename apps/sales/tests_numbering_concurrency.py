@@ -8,7 +8,7 @@
 from datetime import date
 from unittest import mock, skipUnless
 
-from django.db import connection
+from django.db import IntegrityError, connection, transaction
 from django.test import TransactionTestCase
 from django.utils import timezone
 
@@ -70,6 +70,27 @@ class ConcurrentNumberingTests(NumberingWorld, ConcurrencyMixin, TransactionTest
         results = self.run_overlapping(self.make(self.beta), self.make(self.alfa), pause_on=AFTER_WRITE)
         self.assertEqual(results, [None, None])
         self.assertEqual((self.numbers(self.alfa), self.numbers(self.beta)), (["00007", "00009"], ["00008"]))
+
+    def test_shared_big_manual_and_auto_of_other_organization(self):
+        """Ручной номер поднимает общий счётчик; автоматический номер другой организации ждёт
+        и выдаётся после него — точно, без потери разрядов."""
+        self.set_mode(SHARED)
+        results = self.run_overlapping(self.make(self.alfa, "123456789012345678"), self.make(self.beta),
+                                       pause_on=AFTER_WRITE)
+        self.assertEqual(results, [None, None])
+        self.assertEqual(self.numbers(self.beta), ["123456789012345679"])
+
+    def test_two_autos_at_range_end(self):
+        """Последний номер ряда получает одна операция; вторая — понятный отказ без записи,
+        а не переполнение и не повтор."""
+        numbering.raise_next(SERIES, self.alfa, 2026, numbering.MAX_VALUE, self.people["admin"])
+        results = self.run_overlapping(self.make(self.alfa), self.make(self.alfa), pause_on=AFTER_WRITE)
+        self.assertIsNone(results[0])
+        self.assertIsInstance(results[1], numbering.NumberingError)
+        self.assertIn("исчерпан", results[1].text)
+        self.assertIn("повторное сохранение не поможет", results[1].text)
+        self.assertEqual(self.numbers(self.alfa), ["999999999999999999"])
+        self.assertEqual(Invoice.objects.filter(organization=self.alfa).count(), 1)
 
     def test_many_at_once_including_first_setting_row(self):
         NumberingSetting.objects.all().delete()                # строку режима создаёт первый же счёт
@@ -173,3 +194,17 @@ class ConcurrentNumberingTests(NumberingWorld, ConcurrencyMixin, TransactionTest
         self.assertIn("сохранён одновременно", results[1].text)
         self.assertEqual(self.numbers(self.alfa), ["Б-42"])          # текст: счётчики не участвуют
         self.assertEqual(UsedNumber.objects.filter(organization=self.alfa).count(), 1)
+
+    def test_index_guards_one_organization_only(self):
+        """Граница гарантий (план, «Защита общего режима»): уникальный индекс учёта — внутри
+        организации и года. В общем режиме одинаковый номер у двух организаций не пускают только
+        блокировка ряда и проверка сервиса; запись в обход сервиса индекс не остановит."""
+        self.set_mode(SHARED)
+        first = self.invoice(self.alfa, "00042")
+        key = UsedNumber.objects.get(doc_id=first.pk).key
+        row = {"doc_type": "invoice", "year": 2026, "key": key, "value": 42, "doc_id": first.pk + 1000}
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            UsedNumber.objects.create(organization=self.alfa, number="42", **row)
+        UsedNumber.objects.create(organization=self.beta, number="00042", **row)     # обход: индекс пропускает
+        with self.assertRaises(numbering.NumberTaken):                              # сервис — нет
+            self.invoice(self.beta, "42")

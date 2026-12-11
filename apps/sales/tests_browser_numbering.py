@@ -2,7 +2,8 @@
 
 Настройка «Нумерация документов» (проверка → применение, устаревший предпросмотр, повышение
 следующего номера), ручной номер в карточке и разрешение конфликта номера кнопкой «Получить
-новый номер». Пропуски — только без Playwright, Chromium или CDN (tag browser).
+новый номер», подсказка до сохранения о следующем автоматическом номере — 18 цифр без потери
+точности. Пропуски — только без Playwright, Chromium или CDN (tag browser).
 """
 import re
 
@@ -90,17 +91,20 @@ class NumberingBrowserTests(BrowserWorld):
         # меньший свободный номер вручную — счётчик назад не двигается
         self.open("invoice_edit", invoice.pk)
         self.page.locator(number).fill("3")
+        self.assertIn("Счётчик не изменится", self.preview("останется 00007")[2])
         self.click(self.page.locator('button[name=action][value="save"]'))
         invoice.refresh_from_db()
         self.assertEqual(invoice.number, "3")
 
         # «1» и «00001» — один номер; введённое остаётся; Enter — «Сохранить», не «Получить новый номер»
         self.page.locator(number).fill("1")
+        self.assertEqual(self.preview("уже занят")[0], "taken")
         self.click(self.page.locator('button[name=action][value="save"]'))
         self.assertIn("«1» и «00001» — один номер", self.page.locator("body").inner_text())
         self.assertEqual(self.page.locator(number).input_value(), "1")
         self.assertTrue(self.page.locator("#number-renew").is_visible())
         self.page.locator(number).fill("4")
+        self.preview("останется 00007")
         with self.page.expect_navigation():
             self.page.locator(number).press("Enter")
         self.page.wait_for_load_state("load")
@@ -110,6 +114,7 @@ class NumberingBrowserTests(BrowserWorld):
         # смена организации: номер занят у новой — понятное сообщение и явное действие
         self.page.locator('select[name="organization"]').select_option(label="Вторая")
         self.page.locator('textarea[name="comment"]').fill("Перенос во вторую организацию")
+        self.assertEqual(self.preview("Номер 4 уже занят")[0], "taken")      # до сохранения — в новом ряду
         self.click(self.page.locator('button[name=action][value="save"]'))
         self.assertIn("Номер 4 уже занят", self.page.locator("body").inner_text())
         self.assertIn("«Вторая»", self.page.locator("body").inner_text())
@@ -129,4 +134,66 @@ class NumberingBrowserTests(BrowserWorld):
         # прежние номера остались использованными: автоматически дальше, а не назад
         self.assertEqual(self.make_invoice(self.org).number, "00007")
         self.assertEqual(self.make_invoice(self.second).number, "00006")
+        self.assertEqual(self.js_errors, [])
+
+    def preview(self, contains):
+        """Дождаться подсказки с текстом contains; вернуть (вид, следующий номер, текст)."""
+        self.page.wait_for_function(
+            "text => { const box = document.getElementById('number-preview');"
+            " return box && box.dataset.state === 'idle' && !box.hidden && box.textContent.includes(text); }",
+            arg=contains)
+        box = self.page.locator("#number-preview")
+        return box.get_attribute("data-kind"), box.get_attribute("data-next"), self.text("#number-preview")
+
+    def test_manual_number_preview_keeps_eighteen_digits(self):
+        self.make_invoice(self.org)                             # 00001
+        invoice = self.make_invoice(self.org)                   # 00002
+        self.make_invoice(self.second, "00007")
+        number = 'input[name="number"]'
+        self.open("invoice_edit", invoice.pk)
+        self.assertTrue(self.page.locator("#number-preview").is_hidden())      # свой номер — подсказки нет
+
+        # в Number это стало бы 123456789012345680 — подсказка приходит с сервера строкой
+        self.page.locator(number).fill("123456789012345678")
+        kind, upcoming, text = self.preview("станет 123456789012345679")
+        self.assertEqual((kind, upcoming), ("raise", "123456789012345679"))
+        self.assertIn(f"в ряду «Плательщик НДС», {self.year} год", text)
+        self.assertIn("(сейчас — 00003)", text)
+        self.assertIn("номер не резервируется", text)
+
+        # организация и год даты — другой ряд
+        self.page.locator('select[name="organization"]').select_option(label="Вторая")
+        kind, upcoming, text = self.preview("(сейчас — 00008)")
+        self.assertEqual((kind, upcoming), ("raise", "123456789012345679"))
+        self.assertIn(f"«Вторая», {self.year} год", text)
+        self.page.locator('input[name="date"]').fill(f"{self.year - 1}-06-01")
+        kind, _, text = self.preview(f"«Вторая», {self.year - 1} год")
+        self.assertIn("(сейчас — 00001)", text)
+        self.page.locator('input[name="date"]').fill(invoice.date.isoformat())
+        self.page.locator('select[name="organization"]').select_option(label="Плательщик НДС")
+
+        self.page.locator(number).fill("0999999999999999999")                 # ведущий ноль не считается
+        kind, upcoming, text = self.preview("наибольший допустимый")
+        self.assertEqual((kind, upcoming), ("exhaust", ""))
+        self.page.locator(number).fill("1000000000000000000")
+        kind, _, text = self.preview("не больше 18 значащих цифр")
+        self.assertEqual(kind, "invalid")
+        self.page.locator(number).fill("1")
+        kind, _, text = self.preview("уже занят")
+        self.assertEqual(kind, "taken")
+        self.page.locator(number).fill(" 00002 ")                              # свой номер другим написанием
+        self.number_preview_settled()
+        self.assertTrue(self.page.locator("#number-preview").is_hidden())
+
+        # сохранение: сервер проверяет заново и сообщает фактический результат
+        self.page.locator(number).fill("123456789012345678")
+        self.preview("станет 123456789012345679")
+        self.click(self.page.locator('button[name=action][value="save"]'))
+        body = re.sub(r"\s+", " ", self.page.locator("body").inner_text())
+        self.assertIn("Номер 123456789012345678 сохранён. Номер больше прежнего счётчика: следующий автоматический "
+                      f"номер в ряду «Плательщик НДС», {self.year} год — 123456789012345679", body)
+        invoice.refresh_from_db()
+        self.assertEqual(invoice.number, "123456789012345678")
+        self.assertTrue(self.page.locator("#number-preview").is_hidden())
+        self.assertEqual(self.make_invoice(self.org).number, "123456789012345679")
         self.assertEqual(self.js_errors, [])

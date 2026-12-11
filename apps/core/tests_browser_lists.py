@@ -173,6 +173,7 @@ class ListSelectionBrowserTests(BrowserWorld):
     def test_entered_data_after_error_asks(self):
         self.open_invoice()
         self.page.locator("[name=number]").fill(Invoice.objects.exclude(pk=self.invoice.pk).first().number)
+        self.number_preview_settled()
         with self.page.expect_navigation():
             self.page.locator('button[name=action][value="save"]').click()
         self.assertAsks()

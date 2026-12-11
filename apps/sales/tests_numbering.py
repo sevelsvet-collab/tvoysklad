@@ -3,6 +3,8 @@
 Счета создаются и меняются теми же путями, что у пользователя: карточка (поля — из разметки
 страницы, PageForm), копия, «Создать → Счёт» из отгрузки, админка, код. Конкурентные
 сценарии — tests_numbering_concurrency.py (PostgreSQL), браузер — tests_browser_numbering.py.
+Диапазон чисел, старые значения вне диапазона и подсказка карточки — tests_numbering_range.py;
+исторические повторы — tests_numbering_history.py; миграции и откат — tests_numbering_migrations.py.
 """
 import io
 import re
@@ -12,8 +14,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.core.management import call_command
 from django.db import connection, transaction
-from django.db.migrations.executor import MigrationExecutor
-from django.test import Client, SimpleTestCase, TestCase, TransactionTestCase
+from django.test import Client, SimpleTestCase, TestCase
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
@@ -63,10 +64,16 @@ class NumberKeyTests(SimpleTestCase):
         self.assertNotEqual(numbering.number_key("Б-7"), numbering.number_key("б-7"))   # регистр учитывается
         self.assertEqual(numbering.number_key(" Б-7 "), numbering.number_key("Б-7"))   # пробелы по краям — нет
 
-    def test_large_numbers_compare_but_do_not_count(self):
-        self.assertEqual(numbering.number_key("3000000000"), ("n:3000000000", None))
+    def test_numbers_up_to_eighteen_significant_digits(self):
+        self.assertEqual(numbering.MAX_VALUE, 999_999_999_999_999_999)
+        self.assertEqual(numbering.number_key("3000000000"), ("n:3000000000", 3_000_000_000))
         self.assertEqual(numbering.number_key("03000000000"), numbering.number_key("3000000000"))
-        self.assertEqual(numbering.number_key("999999999"), ("n:999999999", numbering.MAX_VALUE))
+        self.assertEqual(numbering.number_key("999999999999999999"), ("n:999999999999999999", numbering.MAX_VALUE))
+        # ведущие нули значащих цифр не добавляют
+        self.assertEqual(numbering.number_key("000999999999999999999"), ("n:999999999999999999", numbering.MAX_VALUE))
+        # 19 значащих цифр — вне диапазона, но число (не текст): «0…01» и «1…» — один номер
+        self.assertEqual(numbering.number_key("1000000000000000000"), ("n:1000000000000000000", None))
+        self.assertEqual(numbering.number_key(" 01000000000000000000 ")[0], "n:1000000000000000000")
 
     def test_format(self):
         self.assertEqual(numbering.format_number(7), "00007")
@@ -110,19 +117,19 @@ class NumberingWorld:
         data.update(extra)
         return data
 
-    def create_via_form(self, org, number="", day="2026-12-01", **extra):
-        return self.client.post(reverse("invoice_create"), self.create_data(org, number, day, **extra))
+    def create_via_form(self, org, number="", day="2026-12-01", follow=False, **extra):
+        return self.client.post(reverse("invoice_create"), self.create_data(org, number, day, **extra), follow=follow)
 
     def card_data(self, invoice, client=None):
         page = (client or self.client).get(reverse("invoice_edit", args=[invoice.pk]))
         return PageForm(html(page)).values
 
-    def edit(self, invoice, client=None, **changes):
+    def edit(self, invoice, client=None, follow=False, **changes):
         """Сохранить карточку счёта с изменёнными полями (как браузер: поля — из страницы)."""
         data = self.card_data(invoice, client)
         data.update({name: (value.pk if hasattr(value, "pk") else value) for name, value in changes.items()})
         data.setdefault("action", "save")
-        return (client or self.client).post(reverse("invoice_edit", args=[invoice.pk]), data)
+        return (client or self.client).post(reverse("invoice_edit", args=[invoice.pk]), data, follow=follow)
 
     def switch(self, mode, year=2026, client=None):
         """Переключение режима в настройке: «Проверить» → «Применить» с тем, что показано."""
@@ -260,10 +267,12 @@ class SeparateModeTests(NumberingTestCase):
                                                                   ("00002", second.pk)])
 
     def test_unusual_numbers_save_without_errors(self):
-        for number in ("²", "١٢", "3000000000", "Б-7", "2026/15"):
+        for number in ("²", "١٢", "Б-7", "2026/15"):
             response = self.create_via_form(self.alfa, number)
             self.assertEqual(response.status_code, 302, number)
-        self.assertEqual(self.invoice(self.alfa).number, "00001")             # счётчики не сдвинулись
+        self.assertEqual(self.invoice(self.alfa).number, "00001")             # текст счётчики не двигает
+        self.assertEqual(self.create_via_form(self.alfa, "3000000000").status_code, 302)
+        self.assertEqual(self.invoice(self.alfa).number, "3000000001")        # большее число — двигает
         self.assertEqual(self.create_via_form(self.alfa, "03000000000").status_code, 200)   # то же число
         self.assertEqual(self.create_via_form(self.alfa, "б-7").status_code, 302)           # другой регистр
         self.assertEqual(self.create_via_form(self.alfa, "Б-7").status_code, 200)
@@ -401,7 +410,7 @@ class SharedModeTests(NumberingTestCase):
         admin.post(reverse("numbering_next"), {"doc_type": "invoice", "year": 2026, "organization": self.alfa.pk,
                                                 "value": "00100", "step": "apply"})
         self.assertEqual(self.next_for(self.alfa), "00100")
-        for value in ("00050", "00100", "abc", "1000000000", "0"):
+        for value in ("00050", "00100", "abc", "1000000000000000000", "0"):
             page = admin.post(reverse("numbering_next"), {"doc_type": "invoice", "year": 2026,
                                                            "organization": self.alfa.pk, "value": value,
                                                            "step": "apply"}, follow=True)
@@ -607,14 +616,22 @@ class CreationPathTests(NumberingTestCase):
                          before)
 
     def test_other_documents_keep_old_rules_without_crash(self):
-        """Остальные виды — как раньше; общее исправление: «²» и большие числа не роняют сохранение."""
-        for number in ("²", "١٢", "3000000000"):
+        """Остальные виды — как раньше (свой счётчик организации, год сохранения); общее исправление:
+        «²» и большие числа не роняют сохранение. Счётчик — bigint: число до 18 цифр двигает его, как
+        делала прежняя версия на SQLite (на PostgreSQL она падала на числах больше 2 147 483 647);
+        длиннее — счётчик не трогает."""
+        for number in ("²", "١٢", "1234567890123456789012"):
             shipment = Shipment.objects.create(organization=self.alfa, warehouse=self.wh, customer=self.customer,
                                                number=number)
             self.assertEqual(shipment.number, number)
         self.assertEqual(Shipment.objects.create(organization=self.alfa, warehouse=self.wh,
                                                  customer=self.customer).number, "00001")
+        Shipment.objects.create(organization=self.alfa, warehouse=self.wh, customer=self.customer,
+                                number="3000000000")
+        self.assertEqual(Shipment.objects.create(organization=self.alfa, warehouse=self.wh,
+                                                 customer=self.customer).number, "3000000001")
         self.assertFalse(UsedNumber.objects.exclude(doc_type="invoice").exists())
+        self.assertFalse(NumberingSetting.objects.exclude(doc_type="invoice").exists())
 
 
 # ---------- различимость одинаковых номеров
@@ -683,21 +700,26 @@ class ReportTests(NumberingTestCase):
         self.invoice(self.alfa, "00007")
         extra = self.invoice(self.alfa, "00008")
         Invoice.objects.filter(pk=extra.pk).update(number="7")
-        self.invoice(self.alfa, "00011")
+        first = self.invoice(self.alfa, "00011")
         twin = self.invoice(self.alfa, "00012")
-        Invoice.objects.filter(pk=twin.pk).update(number="00011")
+        Invoice.objects.filter(pk=twin.pk).update(number=" 00011")                # пробел по краю — тот же номер
         self.invoice(self.alfa, "²")
-        self.invoice(self.alfa, "3000000000")
+        big = self.invoice(self.alfa, "3000000000")
+        Invoice.objects.filter(pk=big.pk).update(number="1234567890123456789")    # записан раньше, вне диапазона
         self.invoice(self.beta, "00007")
         out = io.StringIO()
         with CaptureQueriesContext(connection) as queries:
             call_command("numbering_report", "--doc-type", "invoice", stdout=out)
         text = out.getvalue()
-        self.assertIn("Точные повторы внутри организации и года: 1", text)
-        self.assertIn("Числовые совпадения внутри организации и года («7» и «00007»): 1", text)
+        self.assertIn(f"Точные повторы внутри организации и года (конфликт): 1\n    2026, организация id {self.alfa.pk}: "
+                      f"id {first.pk} «00011» от 01.12.2026; id {twin.pk} « 00011»", text)   # как записан
+        self.assertIn("Числовые совпадения внутри организации и года («7» и «00007», конфликт): 1", text)
         self.assertIn("Нестандартные номера (не из цифр 0–9): сравниваются как текст: 1", text)
-        self.assertIn("Числа больше 9 значащих цифр: счётчики не двигают: 1", text)
-        self.assertIn("Совпадения номеров у разных организаций (допустимы): 2026 — 1", text)
+        self.assertIn(f"Числа больше 18 значащих цифр (вне диапазона, больше 999 999 999 999 999 999): заняты, счётчики "
+                      f"не двигают; автоматическая выдача их ряда остановлена до решения администратора: 1 — id {big.pk} "
+                      "«1234567890123456789»", text)
+        self.assertIn("Совпадения номеров у разных организаций (в раздельном режиме не конфликт): 2026 — 1", text)
+        self.assertIn("Значений больше 999 999 999 999 999 999: 1", text)
         self.assertIn("Ничего не исправлялось", text)
         writes = [q["sql"] for q in queries if re.match(r"\s*(INSERT|UPDATE|DELETE)", q["sql"], re.I)]
         self.assertEqual(writes, [])
@@ -706,79 +728,3 @@ class ReportTests(NumberingTestCase):
         out = io.StringIO()
         call_command("numbering_report", stdout=out)
         self.assertEqual(out.getvalue().count("\n== "), 14)
-
-
-# ---------- миграция и откат
-
-BEFORE = [("core", "0007_return_context"), ("sales", "0011_shipment_torg12_basis_blank")]
-AFTER = [("sales", "0012_invoice_numbering")]
-NEW_TABLES = {"core_numberingsetting", "core_shareddocumentnumber", "core_usednumber", "core_numberingchange"}
-
-
-def migrate(target):
-    MigrationExecutor(connection).migrate(target)
-    return MigrationExecutor(connection).loader.project_state(target).apps
-
-
-class MigrationTests(NumberingWorld, TransactionTestCase):
-    def setUp(self):
-        self.make_world()
-        self.addCleanup(lambda: migrate(MigrationExecutor(connection).loader.graph.leaf_nodes()))
-
-    def tables(self):
-        return {name for name in connection.introspection.table_names() if name in NEW_TABLES}
-
-    def old_data(self):
-        """Счета и счётчики, записанные прежней версией (схема до нумерации по организациям)."""
-        old_apps = migrate(BEFORE)
-        OldInvoice = old_apps.get_model("sales", "Invoice")
-        OldCounter = old_apps.get_model("core", "DocumentNumber")
-        values = {"warehouse_id": self.wh.pk, "customer_id": self.customer.pk}
-        for org, number, day in ((self.alfa, "00001", D), (self.alfa, "00007", D), (self.alfa, "7", D),
-                                 (self.alfa, "²", D), (self.beta, "00001", D), (self.alfa, "00003", date(2025, 2, 2))):
-            OldInvoice.objects.create(organization_id=org.pk, number=number, date=day, **values)
-        OldCounter.objects.create(organization_id=self.alfa.pk, doc_type="invoice", year=2026, last_number=40)
-        return list(Invoice.objects.order_by("pk").values_list("pk", "number", "date", "organization_id"))
-
-    def test_forward_keeps_numbers_and_counters(self):
-        before = self.old_data()
-        self.assertEqual(self.tables(), set())
-        migrate(AFTER)
-        self.assertEqual(list(Invoice.objects.order_by("pk").values_list("pk", "number", "date", "organization_id")),
-                         before)
-        self.assertEqual(list(DocumentNumber.objects.values_list("organization_id", "year", "last_number")),
-                         [(self.alfa.pk, 2026, 40)])
-        self.assertEqual(NumberingSetting.objects.get(doc_type="invoice").mode, SEPARATE)
-        used = sorted(UsedNumber.objects.values_list("organization_id", "year", "key"))
-        self.assertEqual(used, sorted([(self.alfa.pk, 2026, "n:1"), (self.alfa.pk, 2026, "n:7"),
-                                       (self.alfa.pk, 2026, "t:²"), (self.beta.pk, 2026, "n:1"),
-                                       (self.alfa.pk, 2025, "n:3")]))       # «7» и «00007» — одна запись
-        self.assertEqual(self.invoice(self.alfa).number, "00041")            # счётчик удалённых сохранился
-        # прежняя версия двигала счётчик только текущего года: у 2025 года счётчика нет, а номер
-        # удалённого после установки счёта всё равно не выдаётся — он в учёте
-        Invoice.objects.get(number="00003").delete()
-        self.assertEqual(self.invoice(self.alfa, day=date(2025, 3, 3)).number, "00004")
-        twin = Invoice.objects.get(number="7")
-        self.assertEqual(self.edit(twin, comment="исторический повтор сохраняется").status_code, 302)
-
-    def test_rollback_allowed_only_without_losses(self):
-        self.old_data()
-        migrate(AFTER)
-        migrate(BEFORE)                                                      # сразу после установки — можно
-        self.assertEqual(self.tables(), set())
-        migrate(AFTER)
-        doc = self.invoice(self.alfa)
-        doc_pk = doc.pk
-        doc.delete()                                                          # в учёте — номер удалённого
-        with self.assertRaisesRegex(RuntimeError, "номеров удалённых или перенумерованных счетов"):
-            migrate(BEFORE)
-        self.assertEqual(self.tables(), NEW_TABLES)
-        UsedNumber.objects.filter(doc_id=doc_pk).delete()
-        NumberingSetting.objects.filter(doc_type="invoice").update(mode=SHARED)
-        with self.assertRaisesRegex(RuntimeError, "действует общая нумерация"):
-            migrate(BEFORE)
-        NumberingSetting.objects.filter(doc_type="invoice").update(mode=SEPARATE)
-        NumberingChange.objects.create(doc_type="invoice", action="next", old_value="1", new_value="5")
-        with self.assertRaisesRegex(RuntimeError, "в журнале нумерации 1 изменений"):
-            migrate(BEFORE)
-        self.assertEqual(self.tables(), NEW_TABLES)
