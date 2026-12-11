@@ -136,12 +136,15 @@ class Warehouse(models.Model):
 
 
 class DocumentNumber(models.Model):
-    """Счётчик номеров документов: свой ряд на организацию, тип документа и год."""
+    """Счётчик номеров документов: свой ряд на организацию, тип документа и год.
+
+    last_number — bigint (core.0008): номера до 18 значащих цифр (apps/core/numbering.py,
+    MAX_VALUE) и следующий за ними помещаются на PostgreSQL и SQLite без переполнения."""
 
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
     doc_type = models.CharField("Тип документа", max_length=32)
     year = models.PositiveIntegerField("Год")
-    last_number = models.PositiveIntegerField("Последний номер", default=0)
+    last_number = models.PositiveBigIntegerField("Последний номер", default=0)
 
     class Meta:
         verbose_name = "Нумератор документов"
@@ -158,10 +161,12 @@ class DocumentNumber(models.Model):
         """Номер введён вручную. Если он числовой и больше счётчика — двигаем
         счётчик, чтобы автонумерация не выдала этот номер повторно.
 
-        Числом считаются только цифры 0–9 и не больше девяти значащих
-        (apps/core/numbering.py, number_key): «²», арабские цифры и слишком
-        длинные числа — текст, счётчик не трогают (раньше — ошибка сервера
-        или переполнение поля счётчика)."""
+        Числом считаются только цифры 0–9 и не больше 18 значащих
+        (apps/core/numbering.py, number_key, MAX_DIGITS): «²» и арабские цифры —
+        текст, числа длиннее 18 цифр счётчик не трогают — у видов, которые
+        нумеруются по-прежнему (раньше — ошибка сервера или переполнение поля
+        счётчика). Счета покупателям так не нумеруются: там такой номер
+        отклоняется до записи."""
         from .numbering import number_key
 
         value = number_key(number)[1]
@@ -224,13 +229,13 @@ class NumberingSetting(models.Model):
 class SharedDocumentNumber(models.Model):
     """Общий счётчик вида документа за год — для общего режима (NumberingSetting.MODE_SHARED).
 
-    Счётчики организаций — DocumentNumber, как раньше; их таблица не менялась, поэтому прежняя
-    версия программы работает с ними как раньше. Значение здесь меняют выдача номера в общем
-    режиме и повышение следующего номера; уменьшается оно только откатом транзакции."""
+    Счётчики организаций — DocumentNumber, как раньше (поле значения расширено до bigint).
+    Значение здесь меняют выдача номера в общем режиме и повышение следующего номера; уменьшается
+    оно только откатом транзакции."""
 
     doc_type = models.CharField("Вид документа", max_length=32)
     year = models.PositiveIntegerField("Год")
-    last_number = models.PositiveIntegerField("Последний номер", default=0)
+    last_number = models.PositiveBigIntegerField("Последний номер", default=0)
 
     class Meta:
         verbose_name = "Общий нумератор документов"
@@ -262,7 +267,7 @@ class UsedNumber(models.Model):
     organization = models.ForeignKey(Organization, on_delete=models.PROTECT, related_name="+",
                                      verbose_name="Организация")
     key = models.CharField("Номер для сравнения", max_length=40)
-    value = models.PositiveIntegerField("Числовое значение", null=True, blank=True)
+    value = models.PositiveBigIntegerField("Числовое значение", null=True, blank=True)   # None — текст или число больше MAX_VALUE
     number = models.CharField("Номер", max_length=64)
     doc_id = models.PositiveBigIntegerField("Документ (id)")
     created_at = models.DateTimeField(auto_now_add=True)

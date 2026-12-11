@@ -7,6 +7,7 @@ urlpatterns = [
     path("sales/invoices/bulk-delete/", views.invoice_bulk_delete, name="invoice_bulk_delete"),
     path("sales/invoices/new/", views.InvoiceCreateView.as_view(), name="invoice_create"),
     path("sales/invoices/copy/", views.invoice_copy_selected, name="invoice_copy_selected"),
+    path("sales/invoices/number-preview/", views.invoice_number_preview, name="invoice_number_preview"),
     path("sales/invoices/<int:pk>/", views.InvoiceUpdateView.as_view(), name="invoice_edit"),
     path("sales/invoices/<int:source_pk>/copy/", views.InvoiceCopyView.as_view(), name="invoice_copy"),
     path("sales/invoices/<int:pk>/post/", views.invoice_post, name="invoice_post"),

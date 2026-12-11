@@ -7,11 +7,20 @@
     * Ряд номеров — вид документа + год ДАТЫ документа + область. Область — организация
       в раздельном режиме или все организации в общем (NumberingSetting.mode). Документ
       прошлого года нумеруется в ряду прошлого года и счётчик текущего года не двигает.
-    * Номер для сравнения (number_key). Номер из одних цифр 0–9 — число: ведущие нули не
-      различаются, «120» и «00120» — один номер. Остальное — текст как есть после обрезки
-      пробелов по краям, регистр учитывается: «А-15», «²», «١٢». Число из более чем девяти
-      значащих цифр сравнивается как число, но счётчики не двигает (value = None) — автоматическая
-      выдача до него не доходит (не больше MAX_VALUE). Хранимый номер не переписывается.
+    * Номер для сравнения (number_key). Номер из одних цифр 0–9 — число: ведущие нули и пробелы
+      по краям не различаются, «120», «00120» и « 120 » — один номер. Остальное — текст как есть
+      после обрезки пробелов по краям, регистр учитывается: «А-15», «²», «١٢». Хранимый номер
+      не переписывается: «00120» остаётся «00120».
+    * Диапазон чисел — до MAX_DIGITS (18) значащих цифр, то есть до MAX_VALUE
+      (999 999 999 999 999 999); ведущие нули цифр не добавляют. Счётчики и учёт — bigint на
+      PostgreSQL и SQLite (до 9 223 372 036 854 775 807): MAX_VALUE + 1 тоже помещается, переполнения
+      нет. НОВЫЙ числовой номер больше MAX_VALUE отклоняется до записи (NumberingError) — текстом
+      он не становится. Номер длиннее поля документа — тоже отказ до записи.
+    * Значения вне диапазона, записанные раньше (прежней версией или в обход): номер документа
+      больше MAX_VALUE, такой же номер в учёте, счётчик больше MAX_VALUE. Они остаются как есть,
+      заняты и сравниваются как числа, но автоматическую выдачу их ряда останавливают
+      (beyond_range → NumberingError) до решения администратора; общий режим при них не
+      включается. Ручной свободный номер в таком ряду можно. Отчёт — manage.py numbering_report.
     * Занятость. Номер занят в ряду, если в области за год есть ДРУГОЙ документ этого вида
       с тем же номером для сравнения или номер записан в учёте использованных (UsedNumber)
       за другим документом: удалённым или сменившим номер, организацию или год.
@@ -21,13 +30,18 @@
       учитываются общий счётчик и счётчики всех организаций. Счётчики не уменьшаются.
     * Ручной номер: любой свободный в ряду, в том числе меньше следующего автоматического —
       счётчик назад не двигается. Число выше счётчика поднимает счётчик организации (и общий
-      в общем режиме), поэтому автоматическая выдача продолжится после него.
+      в общем режиме), поэтому автоматическая выдача продолжится после него; ручной MAX_VALUE
+      исчерпывает ряд (дальше — только вручную). Порога «слишком большой» нет: карточка заранее
+      показывает, каким станет следующий автоматический номер (manual_preview, без резерва),
+      после сохранения — фактический (numbering_note).
 
 Когда номер проверяется и записывается
-    Создание документа; изменение номера, организации или года даты сохранённого документа
-    (пустой номер — выдать следующий). Сохранение без этих изменений нумерацию не трогает и
-    блокировку ряда не берёт: документ с историческим совпадением сохраняется как есть.
-    Прежний номер документа при изменении остаётся в учёте — повторно не выдаётся.
+    Создание документа; изменение номера для сравнения, организации или года даты сохранённого
+    документа (пустой номер — выдать следующий). Номер прежний, если совпадают организация,
+    год и номер для сравнения (same_number): « 13» → «13» и «7» → «00007» у того же документа —
+    только другое написание, нумерацию не трогает. Сохранение без этих изменений блокировку ряда
+    не берёт: документ с историческим повтором сохраняется как есть, чужую запись учёта не
+    получает. Прежний номер документа при изменении остаётся в учёте — повторно не выдаётся.
 
 Блокировки — один порядок для всех путей:
     строка самого документа (если он уже сохранён) → строка режима вида (NumberingSetting,
@@ -36,14 +50,19 @@
     отгрузки» нет. Проверка, расчёт, запись документа и учёта — в одной транзакции:
     откат транзакции откатывает и номер (он достанется следующему документу).
 
-Защита базы: уникальный индекс учёта (вид, год, организация, номер). Номер документа
-записывается в учёт в той же транзакции; строка с тем же номером за ДРУГИМ документом —
-отказ (after_save), даже если блокировка ряда была обойдена: одновременная вставка того же
-ключа ждёт на индексе завершения первой транзакции. Так повтор внутри организации
-невозможен в обоих режимах. Уникальность по всем организациям в общем режиме — только
-проверкой под блокировкой ряда (индекс по всем организациям невозможен: исторические
-совпадения сохраняются). Запись мимо save() (QuerySet.update, прежняя версия программы)
-учёт не ведёт — см. план, «Откат».
+Гарантии (docs/organization-numbering-plan.md, «Защита»):
+    * База: уникальный индекс учёта (вид, год, организация, номер). Номер документа
+      записывается в учёт в той же транзакции; строка с тем же номером за ДРУГИМ документом —
+      отказ (after_save), даже если блокировка ряда была обойдена: одновременная вставка того же
+      ключа ждёт на индексе завершения первой транзакции. Так новый повтор внутри организации
+      и года не записывается через save() в обоих режимах.
+    * Сервис под блокировкой ряда: уникальность по всем организациям в общем режиме, следующий
+      номер, счётчики, переключение режима и повышение следующего номера. Этого ограничение базы
+      не гарантирует: уникального индекса по всем организациям сейчас нет (исторические
+      совпадения разных организаций сохраняются; возможное усиление — отдельный реестр новых
+      назначений, план, «Защита»).
+    * Мимо обеих гарантий: запись без Invoice.save() — QuerySet.update/bulk_create, загрузка
+      фикстур, SQL, прежняя версия программы. Учёт не ведётся, общий режим не проверяется.
 
 На SQLite (локальная разработка) SELECT … FOR UPDATE не блокирует; запись в файл базы
 последовательна — одновременная запись получает «database is locked», а не дубль.
@@ -59,9 +78,14 @@ from django.db.models import BigIntegerField, Count, Max, Q
 from django.db.models.functions import Cast, Trim
 from django.utils import timezone
 
-MAX_DIGITS = 9
-MAX_VALUE = 10 ** MAX_DIGITS - 1          # 999 999 999: помещается в поле счётчика на любой базе
+MAX_DIGITS = 18
+MAX_VALUE = 10 ** MAX_DIGITS - 1          # 999 999 999 999 999 999; bigint на обеих базах — до 9,22·10^18
 NUMBERING_FIELDS = ("number", "organization", "date")
+
+
+def spaced(value):
+    """Число с пробелами между разрядами — для сообщений: «999 999 999 999 999 999»."""
+    return f"{value:,}".replace(",", " ")
 
 
 # ---------- номер для сравнения
@@ -70,7 +94,8 @@ def number_key(number):
     """(ключ сравнения, числовое значение или None).
 
     Только цифры 0–9 — число: «n:» + цифры без ведущих нулей; значение — если значащих цифр не
-    больше девяти. Иначе текст: «t:» + номер без пробелов по краям."""
+    больше MAX_DIGITS (иначе None: число вне диапазона, но ключ остаётся числовым — «0…05» и «5»
+    по-прежнему один номер). Иначе текст: «t:» + номер без пробелов по краям."""
     text = (number or "").strip()
     if text and text.isascii() and text.isdigit():
         digits = text.lstrip("0") or "0"
@@ -92,7 +117,29 @@ def _number_q(key):
     return Q(number=key[2:])
 
 
-NUMERIC_NUMBER = r"^\s*0*[0-9]{1,9}\s*$"      # число со значением не больше MAX_VALUE
+NUMERIC_NUMBER = rf"^\s*0*[0-9]{{1,{MAX_DIGITS}}}\s*$"          # число со значением не больше MAX_VALUE
+OVERSIZED_NUMBER = rf"^\s*0*[1-9][0-9]{{{MAX_DIGITS},}}\s*$"   # число больше MAX_VALUE
+
+
+def same_number(stored, number, organization_id, year):
+    """Номер документа прежний: та же организация, год и номер для сравнения — « 13» и «13»,
+    «7» и «00007» у одного документа отличаются только написанием."""
+    return ((organization_id, year) == (stored.organization_id, stored.date.year)
+            and number_key(number)[0] == number_key(stored.number)[0])
+
+
+def invalid_number(series, number):
+    """Почему новый номер нельзя записать (текст) или None. Проверяется до записи: в базу не
+    попадает ни документ, ни учёт, счётчики не меняются."""
+    limit = series.model._meta.get_field("number").max_length
+    if len(number) > limit:
+        return f"Номер длиннее {limit} знаков — укажите номер короче. Документ не сохранён"
+    key, value = number_key(number)
+    if key.startswith("n:") and value is None:
+        return (f"Номер {number} не принят: числовой номер — не больше {MAX_DIGITS} значащих цифр "
+                f"(наибольший {spaced(MAX_VALUE)}; ведущие нули не считаются). Текстом такой номер не "
+                "сохраняется — укажите меньшее число. Документ не сохранён")
+    return None
 
 
 # ---------- виды документов по новым правилам
@@ -256,13 +303,49 @@ def last_used(area):
     return max(counters_max(area), used_max(area), documents_max(area))
 
 
+def beyond_range(area, limit=3):
+    """Значения области больше MAX_VALUE, записанные раньше (прежней версией или в обход): номера
+    документов, номера в учёте, счётчики. Список описаний; пусто — таких нет. Новая версия такие
+    значения не записывает (invalid_number, MAX_VALUE в счётчиках)."""
+    found = []
+    counters = _model("DocumentNumber").objects.filter(doc_type=area.doc_type, year=area.year,
+                                                        last_number__gt=MAX_VALUE).select_related("organization")
+    if not area.shared:
+        counters = counters.filter(organization_id=area.organization_id)
+    found += [f"счётчик «{row.organization.name}» — {row.last_number}" for row in counters.order_by("pk")[:limit]]
+    if area.shared:
+        found += [f"общий счётчик — {value}" for value in _model("SharedDocumentNumber").objects.filter(
+            doc_type=area.doc_type, year=area.year, last_number__gt=MAX_VALUE).values_list("last_number", flat=True)]
+    found += [f"{area.series.noun} id {pk} № {number.strip()}" for pk, number in _documents(area).filter(
+        number__regex=OVERSIZED_NUMBER).order_by("pk").values_list("pk", "number")[:limit]]
+    used = _model("UsedNumber").objects.filter(doc_type=area.doc_type, year=area.year, key__startswith="n:",
+                                               value__isnull=True)
+    if not area.shared:
+        used = used.filter(organization_id=area.organization_id)
+    found += [f"использованный номер {number} (документ id {doc_id})"
+              for number, doc_id in used.order_by("pk").values_list("number", "doc_id")[:limit]]
+    return found
+
+
+def stopped_text(area, found):
+    return (f"Автоматическая выдача в ряду {area_label(area)} остановлена: есть значения больше "
+            f"{spaced(MAX_VALUE)}, записанные раньше ({'; '.join(found)}). Они не изменены и остаются занятыми; "
+            "выдача возобновится после решения администратора (отчёт: manage.py numbering_report). "
+            "Свободный номер можно вписать вручную")
+
+
 def next_value(area):
     """Следующий автоматический номер области. Под блокировкой ряда — решение; без неё —
-    только подсказка (не резервирует номер)."""
+    только подсказка (не резервирует номер). NumberingError — выдача невозможна: ряд исчерпан
+    или в нём есть значения вне диапазона (beyond_range). Повтор этого не меняет."""
+    found = beyond_range(area)
+    if found:
+        raise NumberingError(stopped_text(area, found))
     value = last_used(area) + 1
     if value > MAX_VALUE:
-        raise NumberingError(f"Ряд номеров {area_label(area)} исчерпан: автоматический номер больше "
-                             f"{MAX_VALUE}. Впишите номер вручную")
+        raise NumberingError(f"Ряд номеров {area_label(area)} исчерпан: следующий автоматический номер был бы "
+                             f"больше {spaced(MAX_VALUE)} ({MAX_DIGITS} цифр). Автоматическая выдача в этом ряду "
+                             "невозможна — повторное сохранение не поможет. Впишите свободный номер вручную")
     return value
 
 
@@ -382,9 +465,12 @@ def before_save(doc, stored, fields=None):
     date = _effective(doc, stored, fields, "date") or timezone.localdate()
     if organization_id is None:
         return None             # без организации документ не запишется (поле обязательно)
-    if stored is not None and (number, organization_id, date.year) == (
-            stored.number, stored.organization_id, stored.date.year):
-        return None             # номер, организация и год прежние — проверять нечего
+    if stored is not None and same_number(stored, number, organization_id, date.year):
+        return None             # номер (для сравнения), организация и год прежние — проверять нечего
+    if number:
+        problem = invalid_number(series, number)
+        if problem:
+            raise NumberingError(problem)       # до блокировок и записи: ничего не изменено
     setting = lock_series(series.doc_type)
     area = area_for(series.doc_type, setting.mode, organization_id, date.year)
     renew = getattr(doc, "numbering_renew", False)
@@ -394,10 +480,17 @@ def before_save(doc, stored, fields=None):
         conflict = find_conflict(area, key, exclude_pk=doc.pk if stored is not None else None)
         if conflict is not None:
             raise NumberTaken(conflict_text(area, number, conflict), conflict, area)
-        if stored is not None and (organization_id != stored.organization_id or date.year != stored.date.year) \
-                and number == stored.number:
-            doc.numbering_note = (f"Номер {number} сохранён: ряд — {area_label(area)}. В прежнем ряду он "
-                                  "остаётся использованным и повторно не выдаётся")
+        effect = _counter_effect(area, value)
+        notes = []
+        if stored is not None and key == number_key(stored.number)[0]:
+            notes.append(f"Номер {number} сохранён: ряд — {area_label(area)}. В прежнем ряду он остаётся "
+                         "использованным и повторно не выдаётся")
+        elif effect:
+            notes.append(f"Номер {number} сохранён")
+        if effect:
+            notes.append(effect)
+        if notes:
+            doc.numbering_note = ". ".join(notes)
     else:
         value = next_value(area)
         number = format_number(value)
@@ -412,6 +505,25 @@ def before_save(doc, stored, fields=None):
     doc.number = number
     _raise_counters(area, organization_id, value)
     return Pending(series, doc, key, value, stored, organization_id, date, extra)
+
+
+def _counter_effect(area, value, organization_name=None):
+    """Как ручной номер value изменит автоматическую выдачу ряда; считается до подъёма счётчиков
+    (под блокировкой ряда — фактически, без неё — предварительно). None — не изменит: текст или
+    меньший свободный номер (счётчик назад не двигается)."""
+    if value is None:
+        return None
+    found = beyond_range(area)
+    if found:
+        return stopped_text(area, found)
+    if value <= last_used(area):
+        return None
+    label = area_label(area, organization_name)
+    if value >= MAX_VALUE:
+        return (f"Номер — наибольший допустимый: ряд {label} исчерпан, автоматическая выдача в нём невозможна, "
+                "следующие номера — только вручную")
+    return (f"Номер больше прежнего счётчика: следующий автоматический номер в ряду {label} — "
+            f"{format_number(value + 1)}")
 
 
 def _raise_counters(area, organization_id, value):
@@ -474,12 +586,15 @@ class FormProblem:
     text: str
     next_number: str | None
     area_label: str
+    kind: str = "taken"         # taken — номер занят («Получить новый номер»); refused — номер не принят или не выдан
 
 
 def check(doc, number, organization, date, lock=False):
     """Ошибка номера для формы или None. Без блокировки — предварительная проверка (при
     сохранении повторяется под блокировкой ряда). lock=True — внутри транзакции: сначала
-    строка документа, затем ряд (порядок блокировок) — блокировки держатся до записи."""
+    строка документа, затем ряд (порядок блокировок) — блокировки держатся до записи.
+    Пустой номер, который будет выдан, тоже проверяется: ряд исчерпан или остановлен — ошибка
+    формы, а не ошибка при записи."""
     series = series_for(doc)
     if series is None or organization is None or date is None:
         return None
@@ -487,21 +602,73 @@ def check(doc, number, organization, date, lock=False):
     stored = None
     if doc.pk and not doc._state.adding:
         stored = stored_for_update(doc) if lock else Stored(doc.number, doc.organization_id, doc.date)
-        if stored is not None and (number, organization.pk, date.year) == (
-                stored.number, stored.organization_id, stored.date.year):
+        if stored is not None and same_number(stored, number, organization.pk, date.year):
             return None
-    if not number:
-        return None
+    if number:
+        problem = invalid_number(series, number)
+        if problem:
+            return FormProblem(problem, None, "", kind="refused")
     mode = lock_series(series.doc_type).mode if lock else current_mode(series.doc_type)
     area = area_for(series.doc_type, mode, organization.pk, date.year)
+    label = area_label(area, organization.name)
+    if not number:
+        try:
+            next_value(area)
+        except NumberingError as exc:
+            return FormProblem(exc.text, None, label, kind="refused")
+        return None
     conflict = find_conflict(area, number_key(number)[0], exclude_pk=doc.pk if stored is not None else None)
     if conflict is None:
         return None
+    return FormProblem(conflict_text(area, number, conflict), safe_next(area), label)
+
+
+def manual_preview(doc, number, organization, date):
+    """Подсказка карточки до сохранения: как введённый номер повлияет на автоматическую выдачу.
+
+    Без блокировки и без записи — номер не резервируется. Учитывает организацию, год даты
+    и действующий режим. Значения — строки (номер в 18 цифр в JavaScript Number не помещается).
+    None — подсказывать нечего: номер пустой или прежний. Иначе {"kind", "text", "next"}:
+    raise — номер поднимет счётчик; keep — меньший свободный, счётчик не изменится; exhaust —
+    наибольший допустимый; stopped — выдача ряда остановлена или исчерпана; taken — занят;
+    invalid — не будет принят."""
+    series = series_for(doc)
+    number = (number or "").strip()
+    if series is None or organization is None or date is None or not number:
+        return None
+    stored = None
+    if doc.pk and not doc._state.adding:
+        stored = Stored(doc.number, doc.organization_id, doc.date)
+        if same_number(stored, number, organization.pk, date.year):
+            return None
+    problem = invalid_number(series, number)
+    if problem:
+        return {"kind": "invalid", "text": problem, "next": ""}
+    area = area_for(series.doc_type, current_mode(series.doc_type), organization.pk, date.year)
+    key, value = number_key(number)
+    conflict = find_conflict(area, key, exclude_pk=doc.pk if stored is not None else None)
+    if conflict is not None:
+        return {"kind": "taken", "text": conflict_text(area, number, conflict), "next": ""}
+    if value is None:
+        return None             # текст: счётчик не меняется
+    label = area_label(area, organization.name)
+    unreserved = (" Это предварительный расчёт: номер не резервируется и может измениться, если другие "
+                  "документы ряда будут сохранены раньше.")
     try:
-        upcoming = format_number(next_value(area))
-    except NumberingError:
-        upcoming = None
-    return FormProblem(conflict_text(area, number, conflict), upcoming, area_label(area, organization.name))
+        upcoming = next_value(area)
+    except NumberingError as exc:
+        return {"kind": "stopped", "text": f"{exc.text}. Введённый номер {number} сохранить можно.", "next": ""}
+    if value < upcoming:
+        return {"kind": "keep", "text": f"Счётчик не изменится: следующий автоматический номер в ряду {label} "
+                                        f"останется {format_number(upcoming)}." + unreserved,
+                "next": format_number(upcoming)}
+    if value >= MAX_VALUE:
+        return {"kind": "exhaust", "text": f"Номер {number} — наибольший допустимый: после сохранения ряд {label} "
+                                           "будет исчерпан, автоматическая выдача в нём станет невозможной, "
+                                           "следующие номера — только вручную." + unreserved, "next": ""}
+    return {"kind": "raise", "text": f"Номер больше текущего счётчика: после сохранения следующий автоматический "
+                                     f"номер в ряду {label} станет {format_number(value + 1)} (сейчас — "
+                                     f"{format_number(upcoming)})." + unreserved, "next": format_number(value + 1)}
 
 
 # ---------- обзор, совпадения, отчёт
@@ -574,20 +741,46 @@ def overview(series, year, mode=None):
     for organization in organizations_for(series, year):
         area = Area(series.doc_type, year, organization.pk, False)
         counter, used = counters_max(area), max(used_max(area), documents_max(area))
+        upcoming, stop = next_or_reason(area)
         rows.append({"organization": organization, "documents": counts.get(organization.pk, 0),
-                     "counter": counter, "used": used, "last": max(counter, used), "next": safe_next(area)})
+                     "counter": counter, "used": used, "last": max(counter, used), "next": upcoming,
+                     "stopped": stop or ""})
     shared_area = Area(series.doc_type, year, None, True)
-    return {"year": year, "mode": mode, "shared": mode == _model("NumberingSetting").MODE_SHARED,
-            "rows": rows, "shared_next": safe_next(shared_area),
+    shared_next, shared_stopped = next_or_reason(shared_area)
+    shared = mode == _model("NumberingSetting").MODE_SHARED
+    stopped = [shared_stopped] if shared and shared_stopped else [row["stopped"] for row in rows if row["stopped"]]
+    return {"year": year, "mode": mode, "shared": shared, "stopped": stopped,
+            "rows": rows, "shared_next": shared_next, "shared_stopped": shared_stopped or "",
             "shared_counter": counters_max(shared_area),
             "documents": sum(counts.values())}
 
 
 def safe_next(area):
+    return next_or_reason(area)[0]
+
+
+def next_or_reason(area):
+    """(следующий номер строкой, None) или (None, почему выдачи нет) — без блокировки."""
     try:
-        return format_number(next_value(area))
-    except NumberingError:
-        return None
+        return format_number(next_value(area)), None
+    except NumberingError as exc:
+        return None, exc.text
+
+
+def beyond_range_any(series, limit=5):
+    """Значения вида больше MAX_VALUE за все годы (см. beyond_range) — описания; пусто — нет.
+    Пока они есть, общий режим не включается: остановилась бы выдача всех организаций их года."""
+    found = [f"{row.year}: счётчик «{row.organization.name}» — {row.last_number}" for row in
+             _model("DocumentNumber").objects.filter(doc_type=series.doc_type, last_number__gt=MAX_VALUE)
+             .select_related("organization").order_by("year", "pk")[:limit]]
+    found += [f"{year}: общий счётчик — {value}" for year, value in _model("SharedDocumentNumber").objects.filter(
+        doc_type=series.doc_type, last_number__gt=MAX_VALUE).order_by("year").values_list("year", "last_number")[:limit]]
+    found += [f"{day.year}: {series.noun} id {pk} № {number.strip()}" for pk, number, day in series.model.objects.filter(
+        number__regex=OVERSIZED_NUMBER).order_by("pk").values_list("pk", "number", "date")[:limit]]
+    found += [f"{year}: использованный номер {number} (документ id {doc_id})" for year, number, doc_id in
+              _model("UsedNumber").objects.filter(doc_type=series.doc_type, key__startswith="n:", value__isnull=True)
+              .order_by("pk").values_list("year", "number", "doc_id")[:limit]]
+    return found[:limit]
 
 
 # ---------- переключение режима и следующий номер (настройка)
@@ -605,7 +798,8 @@ def mode_preview(series, target_mode, year):
     info = overview(series, year, mode=target_mode)
     found = coincidences(series, year)
     info.update(target_mode=target_mode, coincidences=len(found), coincidence_examples=found[:20],
-                duplicates=duplicates(series, year))
+                duplicates=duplicates(series, year),
+                beyond=beyond_range_any(series) if target_mode == _model("NumberingSetting").MODE_SHARED else [])
     info["digest"] = _digest(series, target_mode, info)
     return info
 
@@ -631,6 +825,11 @@ def switch_mode(series, target_mode, year, digest, user):
         if setting.mode == target_mode:
             raise Refused("Этот режим уже действует — ничего не изменено")
         preview = mode_preview(series, target_mode, year)
+        if preview["beyond"]:
+            raise Refused(f"Общая нумерация не включена: есть номера или счётчики больше {spaced(MAX_VALUE)}, "
+                          f"записанные раньше ({'; '.join(preview['beyond'])}). В общем режиме они остановили бы "
+                          "автоматическую выдачу всех организаций своего года. Значения не изменены; нужно отдельное "
+                          "решение (отчёт: manage.py numbering_report)")
         if preview["digest"] != digest:
             raise Stale(preview)
         old = setting.mode
@@ -653,14 +852,17 @@ def raise_next(series, organization, year, value, user):
     проверяется: не меньше следующего по данным (счётчики, учёт, документы) — Refused
     с объяснением. Понижения нет: иначе снова выдались бы номера удалённых документов."""
     if not isinstance(value, int) or value < 1 or value > MAX_VALUE:
-        raise Refused(f"Следующий номер — целое число от 1 до {MAX_VALUE}")
+        raise Refused(f"Следующий номер — целое число от 1 до {spaced(MAX_VALUE)}")
     with transaction.atomic():
         setting = lock_series(series.doc_type)
         shared = setting.mode == _model("NumberingSetting").MODE_SHARED
         if shared != (organization is None):
             raise Refused("Режим нумерации изменился — обновите страницу настройки")
         area = Area(series.doc_type, year, None if shared else organization.pk, shared)
-        current = next_value(area)
+        try:
+            current = next_value(area)
+        except NumberingError as exc:
+            raise Refused(f"{series.title}: {exc.text}. Следующий номер не изменён")
         label = area_label(area, organization.name if organization else None)
         if value < current:
             raise Refused(f"{series.title} — {label}: следующий номер не может быть меньше "

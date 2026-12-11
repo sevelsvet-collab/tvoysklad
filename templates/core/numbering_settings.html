@@ -11,6 +11,7 @@
       <li><b>Раздельная нумерация</b> — у каждой организации свой ряд: одинаковые номера у разных организаций допустимы, внутри организации — нет.</li>
       <li><b>Общая</b> — один ряд на все организации: новый номер должен быть свободен у всех. Совпадения, которые были до включения, остаются как есть.</li>
       <li><b>Следующий номер</b> здесь — номер для новых документов без вписанного номера. Его можно только повысить. Номер отдельного документа меняется в его карточке: туда можно вписать и меньший свободный номер — счётчик от этого назад не сдвигается.</li>
+      <li><b>Ручной номер</b> из цифр — до 18 значащих цифр (наибольший 999 999 999 999 999 999; ведущие нули не считаются, «120» и «00120» — один номер). Номер больше счётчика поднимает его — карточка счёта до сохранения показывает следующий автоматический номер после него. Больший номер не принимается — текстом он не становится.</li>
       <li>Номер, который был у сохранённого документа, остаётся использованным и после удаления документа или смены его номера, организации или года — повторно он не выдаётся. Учёт ведётся с установки этой версии: номера документов, удалённых раньше, известны только по счётчикам.</li>
     </ul>
   </div>
@@ -47,7 +48,7 @@
           <td class="fw-semibold">Все организации (общий ряд)</td>
           <td class="text-end">{{ info.documents }}</td>
           <td class="text-end">—</td>
-          <td class="text-end fw-semibold" data-next>{{ info.shared_next|default:"исчерпан" }}</td>
+          <td class="text-end fw-semibold" data-next>{% if info.shared_next %}{{ info.shared_next }}{% else %}<span title="{{ info.shared_stopped }}">{% if "исчерпан" in info.shared_stopped %}исчерпан{% else %}остановлен{% endif %}</span>{% endif %}</td>
           <td>{% include "core/_numbering_next_form.html" with organization=None current=info.shared_next %}</td>
         </tr>
         {% endif %}
@@ -56,7 +57,7 @@
           <td>{{ row.organization.name }}{% if not row.organization.is_active %} <span class="badge bg-secondary">архив</span>{% endif %}</td>
           <td class="text-end">{{ row.documents }}</td>
           <td class="text-end">{% if row.last %}{{ row.last|stringformat:"05d" }}{% else %}—{% endif %}</td>
-          <td class="text-end{% if info.shared %} text-muted{% else %} fw-semibold{% endif %}" data-next>{% if info.shared %}<span title="Действует общий ряд">в общем ряду</span>{% else %}{{ row.next|default:"исчерпан" }}{% endif %}</td>
+          <td class="text-end{% if info.shared %} text-muted{% else %} fw-semibold{% endif %}" data-next>{% if info.shared %}<span title="Действует общий ряд">в общем ряду</span>{% elif row.next %}{{ row.next }}{% else %}<span title="{{ row.stopped }}">{% if "исчерпан" in row.stopped %}исчерпан{% else %}остановлен{% endif %}</span>{% endif %}</td>
           <td>{% if not info.shared %}{% include "core/_numbering_next_form.html" with organization=row.organization current=row.next %}{% endif %}</td>
         </tr>
         {% empty %}
@@ -66,6 +67,12 @@
     </table>
   </div>
   <div class="card-body small border-top">
+    {% if info.stopped %}
+    <div class="alert alert-warning mb-2" id="numbering-stopped">
+      <div class="fw-semibold">Автоматическая выдача номеров не работает в {{ info.stopped|length }} ряд(ах) {{ year }} года</div>
+      <ul class="mb-0">{% for text in info.stopped %}<li>{{ text }}</li>{% endfor %}</ul>
+    </div>
+    {% endif %}
     {% if coincidences %}
     <div id="numbering-coincidences">Номера, совпадающие у разных организаций в {{ year }} году: <b>{{ coincidences }}</b>. Они допустимы и остаются как есть; в списках счёт различается по организации.</div>
     {% else %}

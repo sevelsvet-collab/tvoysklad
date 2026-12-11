@@ -1,16 +1,18 @@
+from datetime import date
 from decimal import Decimal
 
 from django.contrib import messages
 from django.core.exceptions import ValidationError
 from django.db import DatabaseError, IntegrityError, transaction
 from django.db.models import ProtectedError, Q
+from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import Resolver404, resolve, reverse
 from django.utils.functional import cached_property
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_GET, require_POST
 from django.views.generic import CreateView, ListView, UpdateView
 
-from apps.core import return_to, roles, submit_once
+from apps.core import numbering, return_to, roles, submit_once
 from apps.core.based_on import create_based_on, create_return
 from apps.core.bulk import InvalidIds, bulk_delete_view, parse_ids, refuse_ids, selected_ids
 from apps.core.document_edit import LineDocumentMixin
@@ -133,6 +135,26 @@ class InvoiceEditBase(RoleRequiredMixin, ReturnToMixin, LineDocumentMixin):
 
     def get_success_url(self):
         return reverse("invoice_list")
+
+    def get_context_data(self, **kwargs):
+        ctx = super().get_context_data(**kwargs)
+        ctx["number_preview"] = self.number_preview(ctx.get("form"))
+        return ctx
+
+    def number_preview(self, form):
+        """Подсказка о номере на странице после неудачного сохранения — сразу в разметке, без фонового
+        запроса (static/js/number-preview.js запрашивает её только после правки поля). Не выводится,
+        если причина у самого номера уже показана: номер занят или не принят."""
+        if form is None or not form.is_bound or getattr(form, "number_conflict", None) or form.has_error("number"):
+            return None
+        data = getattr(form, "cleaned_data", {})
+        pk = self.object.pk if self.object is not None else None
+        stored = Invoice.objects.filter(pk=pk).first() if pk else None     # форма уже переписала self.object
+        result = numbering.manual_preview(stored or Invoice(), data.get("number", ""), data.get("organization"),
+                                          data.get("date"))
+        if result:
+            result["css"] = NUMBER_PREVIEW_CLASS.get(result["kind"], "text-muted")
+        return result
 
 
 class InvoiceCreateView(InvoiceEditBase, CreateView):
@@ -316,6 +338,34 @@ def invoice_copy_selected(request):
         messages.error(request, "Копировать нечего: отмеченный счёт не найден — возможно, он удалён")
         return redirect(back.url)
     return redirect(reverse("invoice_copy", args=[source.pk]) + return_to.query_for(back.value or return_to.LIST))
+
+
+# оформление подсказки — как в static/js/number-preview.js (STYLE)
+NUMBER_PREVIEW_CLASS = {"raise": "alert alert-warning py-2", "exhaust": "alert alert-warning py-2",
+                        "stopped": "alert alert-warning py-2", "taken": "text-danger", "invalid": "text-danger",
+                        "keep": "text-muted"}
+
+
+@require_GET
+@role_required(*SALES_ROLES)
+def invoice_number_preview(request):
+    """Подсказка карточки счёта до сохранения: как введённый номер изменит автоматическую выдачу
+    (apps/core/numbering.py, manual_preview). Учитывает организацию, год даты и режим; только
+    чтение — номер не резервируется, при сохранении всё проверяется заново под блокировкой ряда.
+    Значения в ответе — строки: 18-значный номер в JavaScript Number теряет точность."""
+    from apps.core.models import Organization
+
+    params = request.GET
+    raw_doc, raw_org = params.get("doc", ""), params.get("organization", "")
+    doc = (Invoice.objects.filter(pk=raw_doc).first() if raw_doc.isascii() and raw_doc.isdigit() else None) or Invoice()
+    organization = (Organization.objects.filter(pk=raw_org).first()
+                    if raw_org.isascii() and raw_org.isdigit() else None)
+    try:
+        day = date.fromisoformat(params.get("date", ""))
+    except ValueError:
+        day = None
+    result = numbering.manual_preview(doc, params.get("number", ""), organization, day)
+    return JsonResponse(result or {"kind": "", "text": "", "next": ""})
 
 
 @require_POST
@@ -558,6 +608,10 @@ def shipment_to_invoice(request, pk):
         invoice, created, notices, basis_kept = invoice_from_shipment.create(pk)
     except invoice_from_shipment.Refused as exc:
         messages.error(request, str(exc))
+        return redirect(card)
+    except numbering.NumberingError as exc:
+        # номер не выдан: ряд исчерпан или остановлен — повтор не поможет; откатилось всё
+        messages.error(request, f"Счёт не создан: {exc.text}. Отгрузка не изменилась")
         return redirect(card)
     except (DatabaseError, ValidationError):
         messages.error(request, "Счёт не создан: не удалось записать данные. Отгрузка не изменилась — "

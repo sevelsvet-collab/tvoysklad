@@ -34,6 +34,11 @@
     </ul>
     <div class="alert alert-info" id="numbering-preview-coincidences">Номера разных организаций снова смогут совпадать: например, следующий номер одной организации может уже быть у другой из общего ряда. Внутри одной организации номера не повторятся.</div>
     {% endif %}
+    {% if preview.beyond %}
+    <div class="alert alert-danger" id="numbering-beyond">Общая нумерация не включится: есть номера или счётчики больше 999 999 999 999 999 999, записанные раньше. В общем ряду они остановили бы автоматическую выдачу всех организаций своего года. Значения не изменены; нужно отдельное решение (отчёт: manage.py numbering_report).
+      <ul class="mb-0 mt-1 small">{% for text in preview.beyond %}<li>{{ text }}</li>{% endfor %}</ul>
+    </div>
+    {% endif %}
     {% if preview.duplicates %}
     <div class="alert alert-warning">Повторов номера внутри одной организации в {{ preview.year }} году: {{ preview.duplicates|length }} — они остаются, исправляются в карточках счетов (см. страницу настройки).</div>
     {% endif %}
@@ -41,7 +46,7 @@
       <input type="hidden" name="doc_type" value="{{ series.doc_type }}"><input type="hidden" name="year" value="{{ preview.year }}">
       <input type="hidden" name="mode" value="{{ target }}"><input type="hidden" name="step" value="apply">
       <input type="hidden" name="digest" value="{{ preview.digest }}">
-      <button type="submit" class="btn btn-primary btn-sm" id="numbering-apply">Применить: «{{ target_label }}»</button>
+      {% if not preview.beyond %}<button type="submit" class="btn btn-primary btn-sm" id="numbering-apply">Применить: «{{ target_label }}»</button>{% endif %}
       <a href="{% url 'numbering_settings' %}?year={{ preview.year }}" class="btn btn-outline-secondary btn-sm">Отмена</a>
     </form>
   </div>

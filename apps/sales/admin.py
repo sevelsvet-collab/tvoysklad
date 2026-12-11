@@ -35,7 +35,11 @@ class InvoiceAdminForm(forms.ModelForm):
         cleaned = super().clean()
         organization, date = cleaned.get("organization"), cleaned.get("date")
         problem = numbering.check(self.instance, self.instance.number, organization, date, lock=True)
-        if problem is not None:
+        if problem is not None and self.instance.pk is None:
+            # новый счёт: номер не выдаётся (ряд исчерпан или остановлен) — ошибка формы, не ошибка сервера
+            self.add_error(None, f"{problem.text}. В админке номер не вводится: создайте счёт в разделе «Счета "
+                                 "покупателям» и впишите свободный номер вручную.")
+        elif problem is not None:
             target = "organization" if "organization" in self.changed_data else "date"
             self.add_error(target, f"{problem.text} В админке номер не меняется: смените номер в карточке "
                                    "счёта или верните прежнюю организацию и год даты.")

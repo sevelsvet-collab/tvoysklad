@@ -3,6 +3,7 @@
 {% load humanize %}
 {% load tasks %}
 {% load orders %}
+{% load l10n %}
 {% block title %}Счёт покупателю — Склад{% endblock %}
 {% block page_title %}{% include "documents/_doc_heading.html" with title="Счёт покупателю" %}{% endblock %}
 {% block content %}
@@ -43,6 +44,8 @@
   </div>
   {% if form.non_field_errors %}<div class="alert alert-danger">{{ form.non_field_errors }}</div>{% endif %}
   {% include "documents/_number_conflict.html" %}
+  {# До сохранения: как введённый номер изменит автоматическую выдачу (static/js/number-preview.js, apps/core/numbering.py: manual_preview). Номер не резервируется; при сохранении сервер проверяет заново. После неудачного сохранения подсказка — сразу в разметке (InvoiceEditBase.number_preview) #}
+  <div id="number-preview" class="small mb-2{% if number_preview %} {{ number_preview.css }}{% endif %}"{% if not number_preview %} hidden{% endif %} aria-live="polite" data-url="{% url 'invoice_number_preview' %}" data-doc="{% if object.pk %}{{ object.pk|unlocalize }}{% endif %}"{% if number_preview %} data-kind="{{ number_preview.kind }}" data-next="{{ number_preview.next }}"{% endif %}>{% if number_preview %}{{ number_preview.text }}{% endif %}</div>
   {% if formset.total_error_count %}<div class="alert alert-danger py-2" id="lines-error">Счёт не сохранён: исправьте строки — причина указана под каждой из них.</div>{% endif %}
   {% invoice_order object as linked_order %}{% if linked_order %}
   <div class="small mb-2" id="invoice-order"><i class="bi bi-clipboard-check me-1 text-muted"></i>Заказ: <a href="{% url 'order_detail' linked_order.pk %}">{{ linked_order }} — {{ linked_order.title }}</a></div>
@@ -120,4 +123,5 @@
 {# Точка монтирования модалки отправки (вне основной формы — чтобы не было вложенных form) #}
 <div id="modal-mount"></div>
 {% endblock %}
-{% block scripts %}<script src="{% static 'js/doc-lines.js' %}{% if asset_version %}?v={{ asset_version }}{% endif %}"></script>{% endblock %}
+{% block scripts %}<script src="{% static 'js/doc-lines.js' %}{% if asset_version %}?v={{ asset_version }}{% endif %}"></script>
+<script src="{% static 'js/number-preview.js' %}{% if asset_version %}?v={{ asset_version }}{% endif %}"></script>{% endblock %}

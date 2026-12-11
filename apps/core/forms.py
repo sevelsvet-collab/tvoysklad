@@ -101,7 +101,8 @@ class DocumentHeaderMixin:
                 self.instance.numbering_renew = True
             problem = numbering.check(self.instance, number, org, date)
             if problem is not None:
-                self.number_conflict = problem
+                if problem.kind == "taken":
+                    self.number_conflict = problem      # «Получить новый номер» — только для занятого
                 self.add_error("number", problem.text)
             return cleaned
         if number and org and date:

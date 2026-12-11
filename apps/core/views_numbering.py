@@ -119,8 +119,8 @@ def numbering_next(request):
     raw = (request.POST.get("value") or "").strip()
     value = numbering.number_key(raw)[1] if raw else None
     if value is None or value < 1:
-        messages.error(request, f"Следующий номер — целое число от 1 до {numbering.MAX_VALUE} (например, 00100); "
-                                "ничего не изменено")
+        messages.error(request, f"Следующий номер — целое число от 1 до {numbering.spaced(numbering.MAX_VALUE)} "
+                                "(например, 00100); ничего не изменено")
         return redirect(_settings_url(year))
     mode = numbering.current_mode(series.doc_type)
     shared = mode == NumberingSetting.MODE_SHARED
@@ -141,8 +141,10 @@ def numbering_next(request):
 
 
 def _next_confirm(request, series, area, label, organization, value, error=None):
-    current = numbering.safe_next(area)
-    if error is None and current is not None and value < int(current):
+    current, stopped = numbering.next_or_reason(area)
+    if error is None and current is None:
+        error = f"{series.title}: {stopped}. Следующий номер не изменён"
+    elif error is None and value < int(current):
         error = (f"{series.title} — {label}: следующий номер не может быть меньше {current}: номера до него уже "
                  "использовались или выдавались. Счётчик не понижается — иначе повторно выдались бы номера "
                  "удалённых документов. Меньший свободный номер можно вписать вручную в карточке документа")
