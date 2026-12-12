@@ -23,7 +23,7 @@ from django.test import override_settings
 
 from . import archive
 from . import views as print_views
-from .tests_archive import INVOICES, SHIPMENT_FORMS, SHIPMENTS, ArchiveWorld
+from .tests_archive import INVOICES, SHIPMENT_FORMS, SHIPMENTS, ArchiveWorld, close
 from .tests_torg12_pages import ENGINE_ENV, _png
 
 LOAD_ENV, LINES_ENV = "ARCHIVE_LOAD_DIR", "ARCHIVE_LOAD_LINES"
@@ -99,7 +99,7 @@ class ArchiveLoad(ArchiveWorld):
                     response = self.ask(url_name, form, documents)
                     body = b"".join(response.streaming_content)
                     total = time.perf_counter() - started
-                    response.close()
+                    close(response)
                     self.assertEqual(len(spent), archive.MAX_DOCUMENTS)
                     (self.out / f"{form}_{count}_lines.zip").write_bytes(body)
                     used = memory()

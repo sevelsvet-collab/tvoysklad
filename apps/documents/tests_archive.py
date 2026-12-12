@@ -18,7 +18,8 @@ from urllib.parse import unquote
 
 from django.apps import apps as django_apps
 from django.contrib.sessions.models import Session
-from django.db import connection
+from django.core.signals import request_finished
+from django.db import close_old_connections, connection
 from django.http import QueryDict
 from django.test import Client, RequestFactory, SimpleTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
@@ -46,6 +47,17 @@ SHIPMENT_FORMS = ["torg12", "upd", "act", "sales_receipt"]
 
 def fake_pdf(html, base_url=None):
     return b"%PDF-fake " + (base_url or "").encode() + b"\n" + html.encode("utf-8"), "fake"
+
+
+def close(response):
+    """Закрыть ответ, как это делает сервер. Закрытие завершает запрос, и Django закрывает соединение с
+    базой; в тесте оно общее с транзакцией теста, поэтому на это время обработчик отключён — так же
+    поступает тестовый клиент Django."""
+    request_finished.disconnect(close_old_connections)
+    try:
+        response.close()
+    finally:
+        request_finished.connect(close_old_connections)
 
 
 class ArchiveWorld(ReceiptWorld):
@@ -88,7 +100,7 @@ class ArchiveWorld(ReceiptWorld):
         self.assertEqual(response.status_code, 200, "" if response.streaming else response.content[:500].decode())
         self.assertEqual(response["Content-Type"], "application/zip")
         body = b"".join(response.streaming_content)
-        response.close()
+        close(response)
         self.assertEqual(len(body), int(response["Content-Length"]))
         pack = zipfile.ZipFile(io.BytesIO(body))
         self.assertIsNone(pack.testzip())
@@ -456,10 +468,10 @@ class ResourceTests(ArchiveWorld):
         response = self.respond(self.make_shipment())
         next(iter(response.streaming_content))
         self.assertEqual(self.ask(SHIPMENTS, "upd", [self.make_shipment("2")]).status_code, 429)
-        response.close()
+        close(response)
         self.assertTrue(response.file_to_stream.closed)
         self.assertClean()
-        response.close()                                        # повторное закрытие безвредно
+        close(response)                                         # повторное закрытие безвредно
         self.assertClean()
 
     def test_killed_while_forming_cleans_up(self):
