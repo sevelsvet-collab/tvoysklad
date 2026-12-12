@@ -32,12 +32,18 @@ list_search, reset_query — «Очистить» сбрасывает филь�
       <ul class="dropdown-menu">
         {% for a in bulk_actions %}
         <li>
+          {% if a.dialog %}
+          <button type="button" class="dropdown-item" data-bs-toggle="modal" data-bs-target="#{{ a.dialog }}">
+            {% if a.icon %}<i class="bi {{ a.icon }} me-1"></i>{% endif %}{{ a.label }}
+          </button>
+          {% else %}
           <button type="submit" form="bulk-form" formaction="{{ a.url }}"
                   class="dropdown-item{% if a.danger %} text-danger{% endif %}{% if a.single %} list-bulk-single{% endif %}"
                   {% if a.single %}disabled title="Отметьте одну строку"{% endif %}
                   {% if a.confirm %}data-confirm="{{ a.confirm }}" data-confirm-ok="{{ a.ok|default:a.label }}"{% endif %}>
             {% if a.icon %}<i class="bi {{ a.icon }} me-1"></i>{% endif %}{{ a.label }}
           </button>
+          {% endif %}
         </li>
         {% endfor %}
       </ul>

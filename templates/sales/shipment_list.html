@@ -2,6 +2,7 @@
 {% load humanize %}
 {% load l10n %}
 {% load list_nav %}
+{% load static %}
 {% block title %}Отгрузки — Склад{% endblock %}
 {% block page_title %}Отгрузки{% endblock %}
 {% block page_actions %}
@@ -33,4 +34,6 @@
   </div>
 </form>
 {% include "partials/_pagination.html" %}
+{% include "documents/_archive_dialog.html" %}
 {% endblock %}
+{% block scripts %}<script src="{% static 'js/archive-download.js' %}{% if asset_version %}?v={{ asset_version }}{% endif %}" defer></script>{% endblock %}

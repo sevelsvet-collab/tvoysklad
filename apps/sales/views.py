@@ -20,6 +20,7 @@ from apps.core.listing import FilteredListMixin, delete_action, document_filters
 from apps.core.models import SubmitToken
 from apps.core.permissions import RoleRequiredMixin, role_required
 from apps.core.protection import concurrent_reason, protected_reason
+from apps.documents import archive
 from apps.inventory.services import StockError
 
 from . import invoice_copy, invoice_from_shipment
@@ -53,8 +54,10 @@ class InvoiceListView(FilteredListMixin, RoleRequiredMixin, ListView):
     list_filters = document_filters("customer", "Покупатель", status_choices=Invoice.STATUS_CHOICES)
     bulk_actions = [
         {"label": "Копировать", "url": "invoice_copy_selected", "icon": "bi-files", "single": True, "back": True},
+        archive.INVOICES.action(),
         delete_action("invoice_bulk_delete", "счета"),
     ]
+    extra_context = {"archive": archive.INVOICES}        # окно «Скачать PDF (ZIP)»
     # запоминаемое состояние списка и сортировка по столбцам (apps/core/listing.py)
     list_section = "invoices"
     sort_fields = document_sort_fields(customer="customer", organization="organization", warehouse="warehouse")
@@ -456,7 +459,8 @@ class ShipmentListView(FilteredListMixin, RoleRequiredMixin, ListView):
     search_fields = ("number", "customer__name", "comment")
     search_placeholder = "Номер, покупатель или комментарий"
     list_filters = document_filters("customer", "Покупатель")
-    bulk_actions = [delete_action("shipment_bulk_delete", "отгрузки")]
+    bulk_actions = [archive.SHIPMENTS.action(), delete_action("shipment_bulk_delete", "отгрузки")]
+    extra_context = {"archive": archive.SHIPMENTS}       # окно «Скачать PDF (ZIP)»
     # запоминаемое состояние списка и сортировка по столбцам (apps/core/listing.py)
     list_section = "shipments"
     sort_fields = document_sort_fields(customer="customer", warehouse="warehouse")

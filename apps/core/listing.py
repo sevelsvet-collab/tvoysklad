@@ -231,7 +231,8 @@ class FilteredListMixin(PageSizeMixin):
     search_fields = ()
     list_filters = ()
     # [{"label", "url" (имя маршрута), "kwargs", "confirm", "danger", "icon",
-    #   "single" — только для одной отмеченной строки, "back" — передать место возврата в этот список}]
+    #   "single" — только для одной отмеченной строки, "back" — передать место возврата в этот список,
+    #   "dialog" — id окна: действие открывает его, а не отправляет список}]
     bulk_actions = ()
     keep_params = ()         # параметры, которые не сбрасывает «Очистить» (например, группа товаров)
     search_placeholder = "Поиск"

@@ -1,8 +1,12 @@
 import base64
 import mimetypes
+from collections.abc import Callable
+from dataclasses import dataclass
 from decimal import Decimal
+from functools import partial
 
 from django.contrib import messages
+from django.core.exceptions import PermissionDenied
 from django.core.mail import EmailMessage
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -49,11 +53,11 @@ def _card_order(lines):
     return lines.select_related("product", "product__unit").order_by("pk")
 
 
-def _lines_payload(lines, only_products=False, only_services=False):
+def _lines_payload(lines, prints=None):
     """Готовит строки таблицы: сумма, НДС по строке, флаг наличия НДС.
 
-    only_products=True — только товары (ТОРГ-12).
-    only_services=True — только услуги (Акт).
+    prints — какие строки печатает форма (PrintForm.prints): ТОРГ-12 — только товары,
+    Акт — только услуги; None — все.
     """
     rows = []
     total = Decimal("0")
@@ -61,9 +65,7 @@ def _lines_payload(lines, only_products=False, only_services=False):
     has_vat = False
     n = 0
     for line in lines:
-        if only_products and line.product.is_service:
-            continue
-        if only_services and not line.product.is_service:
+        if prints is not None and not prints(line.product):
             continue
         n += 1
         line_total = line.total
@@ -103,26 +105,80 @@ def _base_context(document, organization, counterparty):
     }
 
 
-def _respond(request, template, context, title):
-    """fmt=html → предпросмотр в браузере; иначе PDF-файл.
+def _html(request, template, context, title):
+    """Страница печати. title — название документа («ТОРГ-12 № 00009 от 03.12.2026»,
+    filenames.document_title): заголовок HTML-страницы и имя PDF-файла."""
+    return render_to_string(template, {**context, "print_title": title}, request=request)
 
-    title — название документа («ТОРГ-12 № 00009 от 03.12.2026», filenames.document_title):
-    заголовок HTML-страницы и имя PDF-файла. download=1 — скачать, иначе открыть в браузере."""
-    html = render_to_string(template, {**context, "print_title": title}, request=request)
+
+def _pdf(request, html):
+    pdf, _engine = render_pdf(html, base_url=request.build_absolute_uri("/"))
+    return pdf
+
+
+def _respond(request, template, context, title):
+    """fmt=html → предпросмотр в браузере; иначе PDF-файл. download=1 — скачать, иначе открыть в браузере."""
+    html = _html(request, template, context, title)
     if request.GET.get("fmt") == "html":
         return HttpResponse(html)
-    pdf, engine = render_pdf(html, base_url=request.build_absolute_uri("/"))
-    response = HttpResponse(pdf, content_type="application/pdf")
+    response = HttpResponse(_pdf(request, html), content_type="application/pdf")
     response["Content-Disposition"] = content_disposition(pdf_filename(title),
                                                           attachment=bool(request.GET.get("download")))
     return response
 
 
+# ---------- Печатная форма ----------
+
+@dataclass(frozen=True)
+class PrintForm:
+    """Печатная форма документа: что печатается, кому и каким шаблоном.
+
+    Одна запись — и для печати из карточки (_print), и для архива выбранных документов
+    (apps/documents/archive.py): права, данные, шаблон и название у них не могут разойтись."""
+
+    code: str
+    kind: str                        # вид в названии и в имени файла: «ТОРГ-12»
+    model: type
+    roles: list
+    template: str
+    data: Callable                   # (документ, prints) → данные шаблона; rows — печатаемые строки
+    related: tuple = ("organization", "customer")
+    only_products: bool = False      # печатаются только товары
+    only_services: bool = False      # печатаются только услуги
+
+    def documents(self, user):
+        """Документы, которые этот пользователь может напечатать этой формой. Доступ к документам в
+        программе — по ролям, ограничений на отдельные документы нет; появятся — им место здесь."""
+        if not user.has_role(*self.roles):
+            raise PermissionDenied("Недостаточно прав")
+        return self.model.objects.select_related(*self.related)
+
+    def prints(self, product):
+        """Попадает ли строка с этим товаром (услугой) в форму."""
+        return not (self.only_products and product.is_service or self.only_services and not product.is_service)
+
+    def context(self, document):
+        return self.data(document, self.prints)
+
+    def title(self, document):
+        return document_title(self.kind, document.number, document.date)
+
+
+def form_pdf(request, form, document, context):
+    """PDF документа — тот же, что при печати из карточки. context — form.context(document)."""
+    return _pdf(request, _html(request, form.template, context, form.title(document)))
+
+
+def _print(request, form, pk):
+    document = get_object_or_404(form.documents(request.user), pk=pk)
+    return _respond(request, form.template, form.context(document), form.title(document))
+
+
 # ---------- Счёт на оплату (из счёта покупателю) ----------
 
-def _invoice_payment_context(invoice, with_qr=False):
+def _invoice_payment_context(invoice, prints=None, with_qr=False):
     """Контекст для печатной формы счёта на оплату (+ QR при with_qr)."""
-    rows, total, vat_total, has_vat = _lines_payload(_card_order(invoice.lines))
+    rows, total, vat_total, has_vat = _lines_payload(_card_order(invoice.lines), prints)
     context = _base_context(invoice, invoice.organization, invoice.customer)
     context.update({
         "doc": invoice,
@@ -136,29 +192,24 @@ def _invoice_payment_context(invoice, with_qr=False):
     if with_qr:
         # QR по ГОСТ Р 56042-2014: банк подставит реквизиты при сканировании.
         context["payment_qr"] = invoice_qr_data_uri(invoice.organization, invoice, total)
-    return context, total
+    return context
 
 
-def _invoice_title(invoice, with_qr=False):
-    kind = "Счёт на оплату с QR-кодом" if with_qr else "Счёт на оплату"
-    return document_title(kind, invoice.number, invoice.date)
+INVOICE_PAYMENT = PrintForm("invoice", "Счёт на оплату", Invoice, INVOICE_ROLES,
+                            "documents/print/invoice_payment.html", _invoice_payment_context)
+INVOICE_PAYMENT_QR = PrintForm("invoice_qr", "Счёт на оплату с QR-кодом", Invoice, INVOICE_ROLES,
+                               "documents/print/invoice_payment.html", partial(_invoice_payment_context, with_qr=True))
 
 
 def _invoice_pdf(request, invoice, with_qr=False):
     """Готовый (pdf_bytes, filename) счёта — для вложения в письмо."""
-    context, _ = _invoice_payment_context(invoice, with_qr)
-    title = _invoice_title(invoice, with_qr)
-    html = render_to_string("documents/print/invoice_payment.html", {**context, "print_title": title},
-                            request=request)
-    pdf, _engine = render_pdf(html, base_url=request.build_absolute_uri("/"))
-    return pdf, pdf_filename(title)
+    form = INVOICE_PAYMENT_QR if with_qr else INVOICE_PAYMENT
+    return form_pdf(request, form, invoice, form.context(invoice)), pdf_filename(form.title(invoice))
 
 
 @role_required(*INVOICE_ROLES)
 def invoice_payment(request, pk, with_qr=False):
-    invoice = get_object_or_404(Invoice.objects.select_related("organization", "customer"), pk=pk)
-    context, _ = _invoice_payment_context(invoice, with_qr)
-    return _respond(request, "documents/print/invoice_payment.html", context, _invoice_title(invoice, with_qr))
+    return _print(request, INVOICE_PAYMENT_QR if with_qr else INVOICE_PAYMENT, pk)
 
 
 # ---------- Отправка счёта на email ----------
@@ -212,9 +263,8 @@ def invoice_send_email(request, pk, with_qr=False):
 
 # ---------- Формы из отгрузки: ТОРГ-12, Акт, УПД ----------
 
-def _shipment_context(request, shipment, only_products=False, only_services=False):
-    rows, total, vat_total, has_vat = _lines_payload(_card_order(shipment.lines), only_products=only_products,
-                                                     only_services=only_services)
+def _shipment_context(shipment, prints=None):
+    rows, total, vat_total, has_vat = _lines_payload(_card_order(shipment.lines), prints)
     context = _base_context(shipment, shipment.organization, shipment.customer)
     context.update({
         "doc": shipment,
@@ -228,6 +278,29 @@ def _shipment_context(request, shipment, only_products=False, only_services=Fals
         "count": len(rows),
     })
     return context
+
+
+def _sales_receipt_context(shipment, prints=None):
+    context = _shipment_context(shipment, prints)
+    for row in context["rows"]:
+        # процент скидки без лишних нулей: 7,5 %, 33,333 %, 10 %
+        row["discount_percent"] = format(row["discount"].normalize(), "f").replace(".", ",")
+    context["has_discount"] = any(row["discount_amount"] for row in context["rows"])
+    context["discount_total"] = sum((row["discount_amount"] for row in context["rows"]), Decimal("0"))
+    return context
+
+
+TORG12 = PrintForm("torg12", "ТОРГ-12", Shipment, SHIPMENT_ROLES, "documents/print/torg12.html", _shipment_context,
+                   related=("organization", "customer", "invoice"), only_products=True)
+ACT = PrintForm("act", "Акт", Shipment, SHIPMENT_ROLES, "documents/print/act.html", _shipment_context,
+                only_services=True)
+UPD = PrintForm("upd", "УПД", Shipment, SHIPMENT_ROLES, "documents/print/upd.html", _shipment_context)
+# Товарный чек A4 по отгрузке — печатная форма, не кассовый чек. Все строки отгрузки (товары и
+# услуги) с их ценами, скидками и ставками НДС, как они записаны в отгрузке: итог совпадает с
+# отгрузкой. Только чтение — документов, платежей и движений не создаёт. Об оплате ничего не
+# печатает: отгрузка её не подтверждает.
+SALES_RECEIPT = PrintForm("sales_receipt", "Товарный чек", Shipment, SHIPMENT_ROLES,
+                          "documents/print/sales_receipt.html", _sales_receipt_context)
 
 
 @role_required(*PAYMENT_ROLES)
@@ -246,39 +319,19 @@ def payment_cash_order(request, pk):
 
 @role_required(*SHIPMENT_ROLES)
 def shipment_torg12(request, pk):
-    shipment = get_object_or_404(Shipment.objects.select_related("organization", "customer", "invoice"), pk=pk)
-    context = _shipment_context(request, shipment, only_products=True)
-    return _respond(request, "documents/print/torg12.html", context,
-                    document_title("ТОРГ-12", shipment.number, shipment.date))
+    return _print(request, TORG12, pk)
 
 
 @role_required(*SHIPMENT_ROLES)
 def shipment_act(request, pk):
-    shipment = get_object_or_404(Shipment.objects.select_related("organization", "customer"), pk=pk)
-    context = _shipment_context(request, shipment, only_services=True)
-    return _respond(request, "documents/print/act.html", context, document_title("Акт", shipment.number, shipment.date))
+    return _print(request, ACT, pk)
 
 
 @role_required(*SHIPMENT_ROLES)
 def shipment_upd(request, pk):
-    shipment = get_object_or_404(Shipment.objects.select_related("organization", "customer"), pk=pk)
-    context = _shipment_context(request, shipment)
-    return _respond(request, "documents/print/upd.html", context, document_title("УПД", shipment.number, shipment.date))
+    return _print(request, UPD, pk)
 
 
 @role_required(*SHIPMENT_ROLES)
 def shipment_sales_receipt(request, pk):
-    """Товарный чек A4 по отгрузке — печатная форма, не кассовый чек.
-
-    Все строки отгрузки (товары и услуги) с их ценами, скидками и ставками НДС, как они записаны
-    в отгрузке: итог совпадает с отгрузкой. Только чтение — документов, платежей и движений
-    не создаёт. Об оплате ничего не печатает: отгрузка её не подтверждает."""
-    shipment = get_object_or_404(Shipment.objects.select_related("organization", "customer"), pk=pk)
-    context = _shipment_context(request, shipment)
-    for row in context["rows"]:
-        # процент скидки без лишних нулей: 7,5 %, 33,333 %, 10 %
-        row["discount_percent"] = format(row["discount"].normalize(), "f").replace(".", ",")
-    context["has_discount"] = any(row["discount_amount"] for row in context["rows"])
-    context["discount_total"] = sum((row["discount_amount"] for row in context["rows"]), Decimal("0"))
-    return _respond(request, "documents/print/sales_receipt.html", context,
-                    document_title("Товарный чек", shipment.number, shipment.date))
+    return _print(request, SALES_RECEIPT, pk)
