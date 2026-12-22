@@ -7,6 +7,22 @@ from .models import Organization, Warehouse, current_time
 DOC_FORM_ID = "doc-form"  # id основной формы документа: поля шапки стоят в заголовке страницы
 
 
+def okpo_problem(okpo, inn=""):
+    """Что не так с кодом ОКПО; пустая строка — всё в порядке (и когда кода нет). Организация — 8 цифр,
+    обособленное подразделение — 14, ИП — 10. Кто это, видно по ИНН: у ИП в нём 12 цифр, у организации 10.
+    Так вместо ОКПО нельзя сохранить ИНН (10 или 12 цифр) или КПП (9)."""
+    if not okpo:
+        return ""
+    if not (okpo.isascii() and okpo.isdigit()):
+        return "ОКПО состоит только из цифр"
+    lengths = {12: (10,), 10: (8, 14)}.get(len("".join((inn or "").split())), (8, 10, 14))
+    if len(okpo) in lengths:
+        return ""
+    return ("У ИП в коде ОКПО 10 цифр" if lengths == (10,) else
+            "У организации в коде ОКПО 8 цифр, у обособленного подразделения — 14" if lengths == (8, 14) else
+            "В коде ОКПО 8 цифр (организация), 10 (ИП) или 14 (обособленное подразделение)")
+
+
 class BootstrapFormMixin:
     """Проставляет bootstrap-классы всем полям формы."""
 
@@ -130,13 +146,26 @@ class OrganizationForm(BootstrapFormMixin, forms.ModelForm):
     class Meta:
         model = Organization
         fields = [
-            "name", "full_name", "inn", "kpp", "ogrn",
+            "name", "full_name", "inn", "kpp", "ogrn", "okpo",
             "legal_address", "actual_address", "phone", "email",
             "bank_name", "bik", "bank_account", "corr_account",
             "director_position", "director_name", "accountant_name",
+            "release_allowed_name", "release_allowed_position", "released_by_name", "released_by_position",
             "signature", "stamp", "logo",
             "vat_payer", "default_vat_rate", "allow_negative_stock", "is_default", "is_active",
         ]
+
+    def clean_okpo(self):
+        return "".join((self.cleaned_data.get("okpo") or "").split())
+
+    def clean(self):
+        cleaned = super().clean()
+        problem = okpo_problem(cleaned.get("okpo"), cleaned.get("inn"))
+        if problem and "okpo" not in self.errors:
+            self.add_error("okpo", problem)
+        if cleaned.get("release_allowed_position") and not cleaned.get("release_allowed_name"):
+            self.add_error("release_allowed_name", "Укажите ФИО: без него отпуск разрешает руководитель со своей должностью")
+        return cleaned
 
 
 class WarehouseForm(BootstrapFormMixin, forms.ModelForm):

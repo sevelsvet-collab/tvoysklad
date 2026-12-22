@@ -51,7 +51,7 @@ def party(source, account="", bank_name="", bik="", corr_account=""):
     if account:             # банк без номера счёта — не банковские реквизиты
         parts += [(_labelled("р/с", account), True), (_labelled("в банке", bank_name), False),
                   (_labelled("БИК", bik), True), (_labelled("к/с", corr_account), True)]
-    return {"parts": [part for part in parts if part[0]], "okpo": _text(getattr(source, "okpo", ""))}
+    return {"parts": [part for part in parts if part[0]], "okpo": _text(source.okpo)}
 
 
 def parties(organization, counterparty):
@@ -121,15 +121,31 @@ def director_position(organization):
     return position
 
 
+def _same_person(one, other):
+    """«Иванов И. И.» и «Иванов И.И.» — одно лицо; «Иванов И.И.» и «Иванов Иван Иванович» — не доказано."""
+    def key(name):
+        return "".join(name.lower().replace("ё", "е").replace(".", " ").split())
+    return key(one) == key(other)
+
+
 def signers(organization, signature=""):
-    """Подписанты отправителя. signature — картинка подписи руководителя: она ставится только в его
-    строке. Главный бухгалтер не указан — строка пустая, у ИП тоже."""
-    director = _text(organization.director_name)
+    """Подписанты отправителя — из карточки организации (ОКПО, ТОРГ-12 и подписи настраиваются там один раз).
+
+    Отпуск разрешил — тот, кто указан в карточке; не указан — руководитель. signature — картинка подписи
+    руководителя: в строке другого лица она не ставится. Главный бухгалтер или отпустивший груз не
+    указан — его строка пустая, у ИП тоже."""
+    director, allowed = _text(organization.director_name), _text(organization.release_allowed_name)
+    if allowed and not (director and _same_person(allowed, director)):
+        permit = {"position": _text(organization.release_allowed_position), "name": allowed, "signature": ""}
+    else:
+        position = _text(organization.release_allowed_position) if allowed else ""
+        permit = {"position": (position or director_position(organization)) if director else "",
+                  "name": director, "signature": signature}
     return {
-        "allowed": {"position": director_position(organization) if director else "", "name": director,
-                    "signature": signature},
+        "allowed": permit,
         "accountant": {"name": _text(organization.accountant_name)},
-        "released": {"position": "", "name": ""},
+        "released": {"position": _text(organization.released_by_position),
+                     "name": _text(organization.released_by_name)},
     }
 
 

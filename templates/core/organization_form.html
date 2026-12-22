@@ -2,6 +2,7 @@
 {% block title %}Организация — Склад{% endblock %}
 {% block page_title %}{% if object %}{{ object.name }}{% else %}Новая организация{% endif %}{% endblock %}
 {% block content %}
+{# Поля перечислены поимённо: отбор «имя поля содержится в списке» выводил «Краткое наименование» трижды #}
 <form method="post" enctype="multipart/form-data">
   {% csrf_token %}
   {% if form.non_field_errors %}<div class="alert alert-danger">{{ form.non_field_errors }}</div>{% endif %}
@@ -10,15 +11,17 @@
       <div class="card mb-3">
         <div class="card-header bg-white fw-semibold">Общие сведения</div>
         <div class="card-body">
-          {% for field in form %}
-            {% if field.name in "name,full_name,inn,kpp,ogrn,legal_address,actual_address,phone,email" %}
-              <div class="mb-3">
-                <label class="form-label">{{ field.label }}</label>
-                {{ field }}
-                {% if field.errors %}<div class="text-danger small">{{ field.errors.0 }}</div>{% endif %}
-              </div>
-            {% endif %}
-          {% endfor %}
+          {% include "partials/_field.html" with field=form.name %}
+          {% include "partials/_field.html" with field=form.full_name %}
+          {% include "partials/_field.html" with field=form.inn %}
+          {% include "partials/_field.html" with field=form.kpp %}
+          {% include "partials/_field.html" with field=form.ogrn %}
+          {% include "partials/_field.html" with field=form.okpo %}
+          <div class="form-text mt-n2 mb-3">Необязательно. Печатается в ТОРГ-12 и приходном ордере; нет кода — поле в документе пустое.</div>
+          {% include "partials/_field.html" with field=form.legal_address %}
+          {% include "partials/_field.html" with field=form.actual_address %}
+          {% include "partials/_field.html" with field=form.phone %}
+          {% include "partials/_field.html" with field=form.email %}
         </div>
       </div>
     </div>
@@ -26,46 +29,44 @@
       <div class="card mb-3">
         <div class="card-header bg-white fw-semibold">Банковские реквизиты</div>
         <div class="card-body">
-          {% for field in form %}
-            {% if field.name in "bank_name,bik,bank_account,corr_account" %}
-              <div class="mb-3">
-                <label class="form-label">{{ field.label }}</label>
-                {{ field }}
-                {% if field.errors %}<div class="text-danger small">{{ field.errors.0 }}</div>{% endif %}
-              </div>
-            {% endif %}
-          {% endfor %}
+          {% include "partials/_field.html" with field=form.bank_name %}
+          {% include "partials/_field.html" with field=form.bik %}
+          {% include "partials/_field.html" with field=form.bank_account %}
+          {% include "partials/_field.html" with field=form.corr_account %}
         </div>
       </div>
       <div class="card mb-3">
         <div class="card-header bg-white fw-semibold">Подписи и печать (для PDF)</div>
         <div class="card-body">
-          {% for field in form %}
-            {% if field.name in "director_position,director_name,accountant_name,signature,stamp,logo" %}
-              <div class="mb-3">
-                <label class="form-label">{{ field.label }}</label>
-                {{ field }}
-                {% if field.errors %}<div class="text-danger small">{{ field.errors.0 }}</div>{% endif %}
-              </div>
-            {% endif %}
-          {% endfor %}
+          {% include "partials/_field.html" with field=form.director_position %}
+          {% include "partials/_field.html" with field=form.director_name %}
+          {% include "partials/_field.html" with field=form.accountant_name %}
+          {% include "partials/_field.html" with field=form.signature %}
+          {% include "partials/_field.html" with field=form.stamp %}
+          {% include "partials/_field.html" with field=form.logo %}
+        </div>
+      </div>
+      <div class="card mb-3" data-torg12-signers>
+        <div class="card-header bg-white fw-semibold">Отпуск груза в ТОРГ-12</div>
+        <div class="card-body">
+          <p class="form-text mt-0">Необязательно. Подставляется во все накладные организации. Пусто — отпуск разрешает
+            руководитель, а строку «Отпуск груза произвел» заполняют от руки.</p>
+          <div class="row g-2">
+            <div class="col-sm-6">{% include "partials/_field.html" with field=form.release_allowed_name %}</div>
+            <div class="col-sm-6">{% include "partials/_field.html" with field=form.release_allowed_position %}</div>
+            <div class="col-sm-6">{% include "partials/_field.html" with field=form.released_by_name %}</div>
+            <div class="col-sm-6">{% include "partials/_field.html" with field=form.released_by_position %}</div>
+          </div>
+          <p class="form-text mb-0">Картинка подписи — это подпись руководителя: в строке другого лица она не печатается.</p>
         </div>
       </div>
       <div class="card mb-3">
         <div class="card-body">
-          {% for field in form %}
-            {% if field.name == "default_vat_rate" %}
-              <div class="mb-3">
-                <label class="form-label">{{ field.label }}</label>
-                {{ field }}
-              </div>
-            {% elif field.name in "vat_payer,allow_negative_stock,is_default,is_active" %}
-              <div class="form-check mb-2">
-                {{ field }}
-                <label class="form-check-label">{{ field.label }}</label>
-              </div>
-            {% endif %}
-          {% endfor %}
+          <div class="form-check mb-2">{{ form.vat_payer }} <label class="form-check-label">{{ form.vat_payer.label }}</label></div>
+          {% include "partials/_field.html" with field=form.default_vat_rate %}
+          <div class="form-check mb-2">{{ form.allow_negative_stock }} <label class="form-check-label">{{ form.allow_negative_stock.label }}</label></div>
+          <div class="form-check mb-2">{{ form.is_default }} <label class="form-check-label">{{ form.is_default.label }}</label></div>
+          <div class="form-check mb-2">{{ form.is_active }} <label class="form-check-label">{{ form.is_active.label }}</label></div>
         </div>
       </div>
     </div>

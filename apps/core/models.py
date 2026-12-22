@@ -34,6 +34,8 @@ class Organization(models.Model):
     inn = models.CharField("ИНН", max_length=12, blank=True)
     kpp = models.CharField("КПП", max_length=9, blank=True)
     ogrn = models.CharField("ОГРН/ОГРНИП", max_length=15, blank=True)
+    # строка: у кода бывают нули в начале. Нет кода — пусто; ИНН и КПП вместо него не подставляются
+    okpo = models.CharField("ОКПО", max_length=14, blank=True, default="", db_default="")
     legal_address = models.CharField("Юридический адрес", max_length=512, blank=True)
     actual_address = models.CharField("Фактический адрес", max_length=512, blank=True)
     phone = models.CharField("Телефон", max_length=64, blank=True)
@@ -59,6 +61,16 @@ class Organization(models.Model):
         help_text="Например: Устава, Свидетельства о регистрации, Доверенности № 5 от 01.01.2026",
     )
     accountant_name = models.CharField("Главный бухгалтер (ФИО)", max_length=255, blank=True)
+    # Подписанты ТОРГ-12, если это не руководитель. Пусто — отпуск разрешает руководитель, а строка
+    # «Отпуск груза произвел» остаётся для подписи от руки (apps/documents/torg12.py, signers)
+    release_allowed_name = models.CharField("Отпуск груза разрешил (ФИО)", max_length=255, blank=True,
+                                            default="", db_default="")
+    release_allowed_position = models.CharField("Должность разрешившего отпуск", max_length=255, blank=True,
+                                                default="", db_default="")
+    released_by_name = models.CharField("Отпуск груза произвёл (ФИО)", max_length=255, blank=True,
+                                        default="", db_default="")
+    released_by_position = models.CharField("Должность отпустившего груз", max_length=255, blank=True,
+                                            default="", db_default="")
 
     signature = models.ImageField("Подпись (картинка)", upload_to="org/", blank=True, null=True)
     stamp = models.ImageField("Печать (картинка)", upload_to="org/", blank=True, null=True)
