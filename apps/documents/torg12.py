@@ -1,0 +1,144 @@
+"""Данные печатной формы ТОРГ-12 (ОКУД 0330212, постановление Госкомстата России от 25.12.1998 № 132).
+
+Здесь — только то, чего нет в общих данных печати отгрузки (apps/documents/views.py): блоки четырёх
+участников, основание с номером и датой, итог количества, числа прописью, подписанты. Суммы, НДС и порядок
+строк не пересчитываются: берутся готовые строки печати. Форма ничего не меняет в документах.
+
+Правило для всех полей: нет данных — поле остаётся незаполненным. ИНН и КПП не подставляются вместо
+ОКПО, количество товара — вместо упаковки и мест, руководитель — вместо главного бухгалтера.
+"""
+from decimal import Decimal
+
+from num2words import num2words
+
+NBSP = "\u00a0"
+
+
+def _text(value):
+    """Значение реквизита одной строкой; запятая или пробел по краям не дают в печати «, ,»."""
+    return " ".join(str(value or "").split()).strip(" ,;")
+
+
+def _labelled(label, value):
+    """«ИНН 7700000000»; нет значения — нет и подписи."""
+    value = _text(value)
+    return f"{label}{NBSP}{value}" if value else ""
+
+
+# ---------- Участники ----------
+
+def counterparty_bank(counterparty):
+    """Счёт контрагента для печати: единственный «Основной», иначе — единственный счёт карточки.
+    Счетов несколько, а основной не отмечен (или отмечено несколько) — None: выбирать наугад нельзя."""
+    accounts = list(counterparty.bank_accounts.order_by("pk"))
+    main = [account for account in accounts if account.is_default]
+    if len(main) == 1:
+        return main[0]
+    return accounts[0] if len(accounts) == 1 else None
+
+
+def party(source, account="", bank_name="", bik="", corr_account=""):
+    """Участник: реквизиты по порядку и ОКПО для блока кодов. source — организация или контрагент.
+    parts: [(текст, код)] — код (ИНН, номер счёта…) печатается без переноса внутри; пустых частей нет."""
+    account = _text(account)
+    parts = [
+        (_text(source.full_name) or _text(source.name), False),
+        (_labelled("ИНН", source.inn), True),
+        (_labelled("КПП", source.kpp), True),
+        (_text(source.legal_address) or _text(source.actual_address), False),
+        (_labelled("тел.:", source.phone), True),
+    ]
+    if account:             # банк без номера счёта — не банковские реквизиты
+        parts += [(_labelled("р/с", account), True), (_labelled("в банке", bank_name), False),
+                  (_labelled("БИК", bik), True), (_labelled("к/с", corr_account), True)]
+    return {"parts": [part for part in parts if part[0]], "okpo": _text(getattr(source, "okpo", ""))}
+
+
+def parties(organization, counterparty):
+    """Четыре блока бланка. В программе отправитель и поставщик — организация документа, получатель и
+    плательщик — покупатель: реквизиты повторяются полностью в каждом блоке."""
+    own = party(organization, organization.bank_account, organization.bank_name, organization.bik,
+                organization.corr_account)
+    bank = counterparty_bank(counterparty)
+    other = party(counterparty, bank.account, bank.bank_name, bank.bik, bank.corr_account) if bank else party(counterparty)
+    return {"sender": own, "supplier": own, "consignee": other, "payer": other}
+
+
+# ---------- Основание ----------
+
+def basis(shipment):
+    """Основание. Номер и дата в блоке кодов — только у автоматического: они берутся из полей
+    счёта-основания. Из текста, введённого вручную, номер и дата не извлекаются."""
+    text = shipment.torg12_basis_print
+    result = {"text": text, "number": "", "date": None}
+    if text and not shipment.torg12_basis_is_manual and shipment.invoice_id:
+        result.update(number=shipment.invoice.number, date=shipment.invoice.date)
+    return result
+
+
+# ---------- Количество и числа прописью ----------
+
+def quantity_totals(rows):
+    """Итог графы 10: [(количество, единица)]. Складываются только одинаковые единицы. Единица одна —
+    одно число без обозначения; единиц несколько — итог по каждой, штуки с килограммами не складываются."""
+    totals = {}
+    for row in rows:
+        unit = row["unit"]
+        totals[unit.pk] = (totals.get(unit.pk, (Decimal("0"),))[0] + row["quantity"], unit.name)
+    if len(totals) == 1:
+        return [(quantity, "") for quantity, _unit in totals.values()]
+    return list(totals.values())
+
+
+def _capital(words):
+    return words[:1].upper() + words[1:]
+
+
+def count_words(number, gender="m", case="n"):
+    """Целое прописью: 1 → «Один»; для «мест» gender="n" («Одно»), для «на … листах» case="p" («Двух»)."""
+    if not number:
+        return ""
+    return _capital(num2words(int(number), lang="ru", gender=gender, case=case))
+
+
+# ---------- Подписанты ----------
+
+SOLE_PROPRIETOR = "Индивидуальный предприниматель"
+
+
+def is_entrepreneur(organization):
+    """ИП: отмечен вид «ИП» или ИНН из 12 цифр (у юридических лиц — 10)."""
+    return organization.kind == organization.KIND_ENTREPRENEUR or len(_text(organization.inn)) == 12
+
+
+def director_position(organization):
+    """Должность руководителя. «Генеральный директор» — значение поля по умолчанию; у ИП такой должности
+    нет, поэтому нетронутое (или пустое) значение печатается у ИП как «Индивидуальный предприниматель»."""
+    position = _text(organization.director_position)
+    default = organization._meta.get_field("director_position").default
+    if is_entrepreneur(organization) and position in ("", default):
+        return SOLE_PROPRIETOR
+    return position
+
+
+def signers(organization, signature=""):
+    """Подписанты отправителя. signature — картинка подписи руководителя: она ставится только в его
+    строке. Главный бухгалтер не указан — строка пустая, у ИП тоже."""
+    director = _text(organization.director_name)
+    return {
+        "allowed": {"position": director_position(organization) if director else "", "name": director,
+                    "signature": signature},
+        "accountant": {"name": _text(organization.accountant_name)},
+        "released": {"position": "", "name": ""},
+    }
+
+
+def torg12_context(shipment, rows, signature=""):
+    """Дополнение к данным печати отгрузки. rows — строки печати (views._lines_payload), только товары."""
+    return {
+        "parties": parties(shipment.organization, shipment.customer),
+        "basis": basis(shipment),
+        "quantity_totals": quantity_totals(rows),
+        "records_words": count_words(len(rows)),
+        "signers": signers(shipment.organization, signature),
+    }

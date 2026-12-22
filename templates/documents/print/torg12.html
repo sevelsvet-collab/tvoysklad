@@ -2,263 +2,268 @@
 {% load humanize %}
 {% block page_size %}A4 landscape{% endblock %}
 {% block extra_style %}
-  /* ТОРГ-12. Поля листа задаёт @page; отступ body по умолчанию (8px) их только увеличивал. */
-  body { margin: 0; }
+  /* ТОРГ-12: расположение полей — по бланку (постановление Госкомстата от 25.12.1998 № 132).
+     Поля листа меньше общих 1,2 см: четыре блока полных реквизитов и подписи — на одном листе. */
+  @page { margin: 0.8cm 1cm 0.7cm; }
+  body { margin: 0; font-size: 7.5pt; line-height: 1.2; }
+  .cap { font-size: 6pt; line-height: 1.1; color: #444; text-align: center; vertical-align: top; }
+
+  /* Шапка: слева участники, справа блок кодов. Третья колонка — «Транспортная накладная»; в строках
+     участников и основания она отдана реквизитам. */
+  .t12-head { table-layout: fixed; }
+  .t12-head td { padding: 0.75pt 2pt; vertical-align: bottom; }
+  .t12-head td.cap { padding: 0 2pt 1pt; vertical-align: top; }
+  .t12-head td.approval { font-size: 6.5pt; text-align: right; vertical-align: top; }
+  .t12-head td.fill { border-bottom: 0.5pt solid #000; }
+  .t12-head td.cl { text-align: right; }
+  .t12-head td.sub { text-align: right; border: 0.75pt solid #000; }
+  .t12-head td.code { text-align: center; vertical-align: middle; border: 0.75pt solid #000; }
+  .t12-head td.title-zone { vertical-align: middle; padding: 3pt 0 0; }
+  .t12-title { table-layout: fixed; width: 360pt; margin-left: 60pt; }
+  .t12-title td { padding: 1pt 3pt; vertical-align: middle; text-align: center; }
+  .t12-title td.name { font-size: 12pt; font-weight: bold; white-space: nowrap; }
+  .t12-title td.box { border: 0.75pt solid #000; }
+
   /* Таблица товаров рвётся между строками, не внутри строки; «Всего по накладной» не отрывается
      от последней строки. Шапка таблицы (thead) повторяется на каждом листе. */
+  .t12-items { table-layout: fixed; margin-top: 4pt; }
+  .t12-items td { border: 0.75pt solid #000; padding: 1.5pt 2pt; }
+  .t12-items thead td { font-size: 6.5pt; line-height: 1.1; padding: 1pt; text-align: center; }
+  .t12-items .num { text-align: right; white-space: nowrap; }
+  .t12-items .serial { font-size: 6.5pt; }
   .t12-items tbody tr { break-inside: avoid; page-break-inside: avoid; }
-  .t12-items tr.t12-total { break-before: avoid; page-break-before: avoid; }
+  .t12-items tr.t12-total { break-before: avoid; page-break-before: avoid; font-weight: bold; }
+
   /* Итоги и подписи — один неразрывный блок: не помещается — переходит на следующий лист целиком. */
-  .t12-end { break-inside: avoid; page-break-inside: avoid; margin-top: 6pt; }
-  .t12-end .gap { margin-top: 4pt; }
-  .t12-sign { margin-top: 8pt; font-size: 8.5pt; }
-  .t12-sign table { margin-top: 2pt; }
-  /* половины «Отпустил» и «Груз получил» — по верху: td из base_print центрировал более короткую правую */
-  .t12-sign td.half { vertical-align: top; }
-  /* место под подпись от руки: 20pt над линией (было 32pt) */
-  .t12-sign td.line { border-bottom: 0.75pt solid #000; height: 20pt; vertical-align: bottom; }
-  .t12-sign td.mp { padding-top: 4pt; }
-  /* Картинки подписи и печати не увеличивают блок, пропорции сохраняются (только max-width/max-height).
-     Подпись — как в счёте и УПД: абсолютно, над своей линией, в пределах ячейки подписи; обёртка .pic
-     нулевой высоты стоит у линии. Не выше 30pt — верх остаётся ниже начала блока подписей, итоги не закрывает. */
-  .t12-sign .pic { position: relative; height: 0; }
-  .t12-sign img.sign-pic { position: absolute; left: 2pt; bottom: 0; width: auto; height: auto; max-width: 96pt; max-height: 30pt; }
-  /* Печать — своя колонка справа от подписей «Отпустил», внизу, на уровне «М.П.»: не закрывает ФИО и линии.
+  .t12-end { break-inside: avoid; page-break-inside: avoid; margin-top: 3pt; }
+  .t12-end table { table-layout: fixed; }
+  .t12-end td { padding: 0.75pt 2pt; vertical-align: bottom; }
+  .t12-end td.cap { padding: 0 2pt; vertical-align: top; }
+  .t12-end td.fill { border-bottom: 0.5pt solid #000; }
+  .t12-end td.box { border: 0.75pt solid #000; text-align: center; vertical-align: middle; }
+  /* половины «отправитель» и «получатель» — по верху, между ними линия, как в бланке */
+  .t12-halves { margin-top: 2pt; }
+  .t12-halves td.half { padding: 0; vertical-align: top; }
+  .t12-halves td.receiver { border-left: 0.75pt solid #000; padding-left: 8pt; }
+  /* место под подпись от руки: 18pt над линией; у первой строки 26pt — высота картинки подписи */
+  .t12-halves td.line { border-bottom: 0.5pt solid #000; height: 18pt; text-align: center; }
+  .t12-halves tr.first td.line { height: 26pt; }
+  .t12-halves td.mp { padding-top: 3pt; }
+  /* Картинки не увеличивают блок, пропорции сохраняются (только max-width/max-height). Подпись — над
+     линией того, чья она; обёртка .pic нулевой высоты стоит у линии. Не выше места над линией. */
+  .t12-halves .pic { position: relative; height: 0; }
+  .t12-halves img.sign-pic { position: absolute; left: 2pt; bottom: 0; width: auto; height: auto; max-width: 72pt; max-height: 26pt; }
+  /* Печать — своя колонка справа от подписей отправителя, внизу, на уровне «М.П.»: ничего не закрывает.
      Колонка есть только при картинке печати; печать ниже колонки, поэтому строки не растут. */
-  .t12-sign td.stamp-zone { width: 85pt; vertical-align: bottom; padding: 0; }
-  .t12-sign img.stamp-pic { display: block; margin: 0 auto; width: auto; height: auto; max-width: 80pt; max-height: 80pt; }
+  .t12-halves td.stamp-zone { vertical-align: bottom; padding: 0; }
+  .t12-halves img.stamp-pic { display: block; margin: 0 auto; width: auto; height: auto; max-width: 80pt; max-height: 80pt; }
 {% endblock %}
 {% block body %}
-{# ── Коды ОКУД: явные ширины колонок, без вложений ── #}
-{% with cd="border:0.75pt solid #000;padding:1pt 3pt;" %}
-<table style="table-layout:fixed;width:270pt;border-collapse:collapse;font-size:7.5pt;margin-bottom:6pt;">
-  <colgroup><col style="width:215pt"><col style="width:55pt"></colgroup>
-  <tr><td style="{{ cd }}">Унифицированная форма № ТОРГ-12</td><td style="{{ cd }}" class="center bold">Код</td></tr>
-  <tr><td style="{{ cd }}">Утверждена постановлением Госкомстата России</td><td style="{{ cd }}" class="center">0330212</td></tr>
-  <tr><td style="{{ cd }}">от 25.12.98 № 132</td><td style="{{ cd }}"></td></tr>
-  <tr><td style="{{ cd }}">Форма по ОКУД</td><td style="{{ cd }}" class="center bold">0330212</td></tr>
-  <tr><td style="{{ cd }}">по ОКПО</td><td style="{{ cd }}" class="center">{{ org.inn }}</td></tr>
-</table>
-{% endwith %}
-
-{# Реквизиты сторон #}
-<table class="mt" style="font-size:8.5pt;">
-  <colgroup><col style="width:120pt"><col><col style="width:90pt"></colgroup>
+<table class="t12-head">
+  <colgroup><col style="width:82pt"><col><col style="width:72pt"><col style="width:44pt"><col style="width:84pt"></colgroup>
   <tr>
-    <td class="muted">Грузоотправитель:</td>
-    <td style="border-bottom:0.5pt solid #000;" class="bold">
-      {{ org.full_name|default:org.name }}{% if org.inn %}, ИНН {{ org.inn }}{% endif %}{% if org.kpp %}, КПП {{ org.kpp }}{% endif %}{% if org.legal_address %}, {{ org.legal_address }}{% endif %}{% if org.bank_name %} · р/с {{ org.bank_account }} в {{ org.bank_name }}, БИК {{ org.bik }}{% endif %}
+    <td></td>
+    <td colspan="3" class="approval">Унифицированная форма № ТОРГ-12. Утверждена постановлением Госкомстата России от 25.12.98 № 132</td>
+    <td class="code">Код</td>
+  </tr>
+  <tr><td colspan="2"></td><td colspan="2" class="cl">Форма по ОКУД</td><td class="code bold">0330212</td></tr>
+  <tr>
+    <td class="muted">Грузоотправитель:</td><td colspan="2" class="fill t12-sender">{% include "documents/print/_torg12_party.html" with parts=parties.sender.parts %}</td>
+    <td class="cl nowrap">по ОКПО</td><td class="code t12-sender-okpo" rowspan="2">{{ parties.sender.okpo }}</td>
+  </tr>
+  <tr><td></td><td colspan="2" class="cap">организация-грузоотправитель, адрес, телефон, факс, банковские реквизиты</td><td></td></tr>
+  <tr><td></td><td class="fill">&nbsp;</td><td colspan="2"></td><td class="code"></td></tr>
+  <tr><td></td><td class="cap">структурное подразделение</td><td colspan="2" class="cl nowrap">Вид деятельности по ОКДП</td><td class="code"></td></tr>
+  <tr>
+    <td class="muted">Грузополучатель:</td><td colspan="2" class="fill t12-consignee">{% include "documents/print/_torg12_party.html" with parts=parties.consignee.parts %}</td>
+    <td class="cl nowrap">по ОКПО</td><td class="code t12-consignee-okpo" rowspan="2">{{ parties.consignee.okpo }}</td>
+  </tr>
+  <tr><td></td><td colspan="2" class="cap">организация, адрес, телефон, факс, банковские реквизиты</td><td></td></tr>
+  <tr>
+    <td class="muted">Поставщик:</td><td colspan="2" class="fill t12-supplier">{% include "documents/print/_torg12_party.html" with parts=parties.supplier.parts %}</td>
+    <td class="cl nowrap">по ОКПО</td><td class="code t12-supplier-okpo" rowspan="2">{{ parties.supplier.okpo }}</td>
+  </tr>
+  <tr><td></td><td colspan="2" class="cap">организация, адрес, телефон, факс, банковские реквизиты</td><td></td></tr>
+  <tr>
+    <td class="muted">Плательщик:</td><td colspan="2" class="fill t12-payer">{% include "documents/print/_torg12_party.html" with parts=parties.payer.parts %}</td>
+    <td class="cl nowrap">по ОКПО</td><td class="code t12-payer-okpo" rowspan="2">{{ parties.payer.okpo }}</td>
+  </tr>
+  <tr><td></td><td colspan="2" class="cap">организация, адрес, телефон, факс, банковские реквизиты</td><td></td></tr>
+  {# основание: введённое вручную в карточке отгрузки или счёт-основание; номер и дата — только из полей счёта #}
+  <tr>
+    <td class="muted">Основание:</td><td colspan="2" class="fill t12-basis">{{ basis.text|linebreaksbr }}</td>
+    <td class="sub">номер</td><td class="code t12-basis-number">{{ basis.number }}</td>
+  </tr>
+  <tr>
+    <td></td><td colspan="2" class="cap">договор, заказ-наряд</td>
+    <td class="sub">дата</td><td class="code t12-basis-date">{{ basis.date|date:"d.m.Y" }}</td>
+  </tr>
+  <tr>
+    <td colspan="2" rowspan="3" class="title-zone">
+      <table class="t12-title">
+        <colgroup><col><col style="width:90pt"><col style="width:90pt"></colgroup>
+        <tr><td></td><td class="box">Номер документа</td><td class="box">Дата составления</td></tr>
+        <tr><td class="name">ТОВАРНАЯ НАКЛАДНАЯ</td><td class="box bold t12-number">{{ doc.number }}</td><td class="box bold t12-date">{{ doc.date|date:"d.m.Y" }}</td></tr>
+      </table>
     </td>
-    <td></td>
+    <td rowspan="2" class="cl" style="vertical-align:middle">Транспортная накладная</td>
+    <td class="sub">номер</td><td class="code t12-waybill-number"></td>
   </tr>
-  <tr><td></td><td class="center small muted">организация – грузоотправитель, адрес, номер телефона, факса, банковские реквизиты</td><td></td></tr>
-  <tr>
-    <td class="muted">Грузополучатель:</td>
-    <td style="border-bottom:0.5pt solid #000;" class="bold">
-      {{ counterparty.full_name|default:counterparty.name }}{% if counterparty.inn %}, ИНН {{ counterparty.inn }}{% endif %}{% if counterparty.kpp %}, КПП {{ counterparty.kpp }}{% endif %}{% if counterparty.legal_address %}, {{ counterparty.legal_address }}{% endif %}
-    </td>
-    <td></td>
-  </tr>
-  <tr><td></td><td class="center small muted">наименование организации, адрес, номер телефона, банковские реквизиты</td><td></td></tr>
-  <tr>
-    <td class="muted">Поставщик:</td>
-    <td style="border-bottom:0.5pt solid #000;">{{ org.full_name|default:org.name }}</td>
-    <td></td>
-  </tr>
-  <tr><td></td><td class="center small muted">наименование организации, адрес, номер телефона, факса, банковские реквизиты</td><td></td></tr>
-  <tr>
-    <td class="muted">Плательщик:</td>
-    <td style="border-bottom:0.5pt solid #000;">{{ counterparty.full_name|default:counterparty.name }}</td>
-    <td></td>
-  </tr>
-  <tr><td></td><td class="center small muted">наименование организации, адрес, номер телефона, банковские реквизиты</td><td></td></tr>
-  {% with basis=doc.torg12_basis_print %}{% if basis %}{# введённое вручную в карточке отгрузки или счёт-основание #}
-  <tr>
-    <td class="muted">Основание:</td>
-    <td style="border-bottom:0.5pt solid #000;">{{ basis|linebreaksbr }}</td>
-    <td></td>
-  </tr>
-  {% endif %}{% endwith %}
+  <tr><td class="sub">дата</td><td class="code t12-waybill-date"></td></tr>
+  <tr><td colspan="2" class="cl">Вид операции</td><td class="code"></td></tr>
 </table>
 
-{# Название документа + номер/дата — плоская таблица, без вложений #}
-{% with bd="border:0.75pt solid #000;padding:2pt 4pt;" %}
-<table class="mt" style="table-layout:fixed;width:100%;border-collapse:collapse;font-size:9pt;">
-  <colgroup><col><col style="width:100pt"><col style="width:100pt"></colgroup>
-  <tr style="vertical-align:bottom;">
-    <td class="bold title center" rowspan="2">ТОВАРНАЯ НАКЛАДНАЯ</td>
-    <td style="{{ bd }}" class="center bold small">Номер документа</td>
-    <td style="{{ bd }}" class="center bold small">Дата составления</td>
-  </tr>
-  <tr>
-    <td style="{{ bd }}" class="center">{{ doc.number }}</td>
-    <td style="{{ bd }}" class="center">{{ doc.date|date:"d.m.Y" }}</td>
-  </tr>
-</table>
-{% endwith %}
-
-{% comment %}Основная таблица — каноническая двухуровневая шапка ТОРГ-12.
-Рендерится Chromium/WeasyPrint, поэтому rowspan/colspan и colgroup корректны.{% endcomment %}
-<table class="items t12-items mt" width="100%" style="table-layout:fixed;border-collapse:collapse;font-size:7pt;">
+{# Графы 1–15 — по бланку. Ширины: суммы до 9 999 999,99 жирным и цена до 999 999,99 — в одну строку и со #}
+{# шрифтом шире Arial; остальное — наименованию. Графы 6–9 узкие: обычное наименование — в одну строку. #}
+<table class="t12-items">
   <colgroup>
-    <col style="width:5%"><col style="width:19%"><col style="width:4%">
-    <col style="width:6%"><col style="width:6%"><col style="width:6%">
-    <col style="width:7%"><col style="width:6%"><col style="width:5%">
-    <col style="width:6%"><col style="width:8%"><col style="width:5%">
-    <col style="width:8%"><col style="width:9%">
+    <col style="width:27pt"><col><col style="width:44pt"><col style="width:34pt"><col style="width:32pt">
+    <col style="width:36pt"><col style="width:29pt"><col style="width:27pt"><col style="width:34pt"><col style="width:54pt">
+    <col style="width:58pt"><col style="width:66pt"><col style="width:42pt"><col style="width:62pt"><col style="width:66pt">
   </colgroup>
   <thead>
-    <tr class="bold center" style="vertical-align:middle;">
-      <td rowspan="2">№ по порядку</td>
-      <td rowspan="2">Товар (наименование, характеристика, сорт, артикул товара)</td>
-      <td rowspan="2">Код</td>
+    <tr>
+      <td rowspan="2">Номер<br>по по-<br>рядку</td>
+      <td colspan="2">Товар</td>
       <td colspan="2">Единица измерения</td>
-      <td rowspan="2">Вид упаковки</td>
+      <td rowspan="2">Вид упаков-<br>ки</td>
       <td colspan="2">Количество</td>
       <td rowspan="2">Масса брутто</td>
-      <td rowspan="2">Масса нетто</td>
-      <td rowspan="2">Цена, руб. коп.</td>
+      <td rowspan="2">Количество (масса нетто)</td>
+      <td rowspan="2">Цена,<br>руб. коп.</td>
+      <td rowspan="2">Сумма без учёта НДС,<br>руб. коп.</td>
       <td colspan="2">НДС</td>
-      <td rowspan="2">Сумма с учётом НДС, руб. коп.</td>
+      <td rowspan="2">Сумма с учётом НДС,<br>руб. коп.</td>
     </tr>
-    <tr class="bold center" style="vertical-align:middle;">
-      <td>наимено-вание</td>
+    <tr>
+      <td>наименование, характеристика, сорт, артикул товара</td>
+      <td>код</td>
+      <td>наиме-<br>нование</td>
       <td>код по ОКЕИ</td>
       <td>в одном месте</td>
       <td>мест, штук</td>
       <td>ставка, %</td>
-      <td>сумма, руб. коп.</td>
+      <td>сумма,<br>руб. коп.</td>
     </tr>
-    <tr class="center xsmall muted">
-      <td>1</td><td>2</td><td>3</td><td>4</td><td>5</td>
-      <td>6</td><td>7</td><td>8</td><td>9</td><td>10</td>
-      <td>11</td><td>12</td><td>13</td><td>14</td>
+    <tr>
+      <td>1</td><td>2</td><td>3</td><td>4</td><td>5</td><td>6</td><td>7</td><td>8</td><td>9</td><td>10</td>
+      <td>11</td><td>12</td><td>13</td><td>14</td><td>15</td>
     </tr>
   </thead>
   <tbody>
     {% for r in rows %}
-    <tr style="vertical-align:middle;">
+    <tr>
       <td class="center">{{ r.n }}</td>
-      <td>{{ r.product.name }}{% if r.product.article %} (арт. {{ r.product.article }}){% endif %}{% if r.serials %}<br><span class="small">S/N: {{ r.serials|join:", " }}</span>{% endif %}</td>
-      <td class="center"></td>
+      <td>{{ r.product.name }}{% if r.product.article %} (арт. {{ r.product.article }}){% endif %}{% if r.serials %}<br><span class="serial">S/N: {{ r.serials|join:", " }}</span>{% endif %}</td>
+      <td class="center">{{ r.product.code }}</td>
       <td class="center">{{ r.unit }}</td>
       <td class="center">{{ r.unit.okei_code }}</td>
       <td class="center"></td>
-      <td class="right">{{ r.quantity|floatformat:"-3" }}</td>
-      <td class="right">{{ r.quantity|floatformat:"-3" }}</td>
-      <td class="center">—</td>
-      <td class="right">{{ r.quantity|floatformat:"-3" }}</td>
-      <td class="right">{{ r.price|floatformat:2|intcomma }}</td>
-      <td class="center">{{ r.vat_rate }}</td>
-      <td class="right">{{ r.vat_amount|floatformat:2|intcomma }}</td>
-      <td class="right">{{ r.total|floatformat:2|intcomma }}</td>
+      <td class="num"></td>
+      <td class="num"></td>
+      <td class="num"></td>
+      <td class="num">{{ r.quantity|floatformat:"-3"|intcomma }}</td>
+      <td class="num">{{ r.price|floatformat:2|intcomma }}</td>
+      <td class="num">{{ r.total_without_vat|floatformat:2|intcomma }}</td>
+      <td class="center nowrap">{{ r.vat_rate }}</td>
+      <td class="num">{{ r.vat_amount|floatformat:2|intcomma }}</td>
+      <td class="num">{{ r.total|floatformat:2|intcomma }}</td>
     </tr>
     {% endfor %}
-    <tr class="bold t12-total">
-      <td></td>
-      <td>Всего по накладной:</td>
-      <td></td>
-      <td></td>
-      <td></td>
-      <td></td>
-      <td class="right">{{ count }}</td>
-      <td class="right">{{ count }}</td>
-      <td class="center">—</td>
-      <td class="right"></td>
-      <td></td>
-      <td class="center">—</td>
-      <td class="right">{{ vat_total|floatformat:2|intcomma }}</td>
-      <td class="right">{{ total|floatformat:2|intcomma }}</td>
+    <tr class="t12-total">
+      <td colspan="7" class="right">Всего по накладной:</td>
+      <td class="num"></td>
+      <td class="num"></td>
+      <td class="num">{% for quantity, unit in quantity_totals %}<div>{{ quantity|floatformat:"-3"|intcomma }}{% if unit %} {{ unit }}{% endif %}</div>{% endfor %}</td>
+      <td class="center">Х</td>
+      <td class="num">{{ total_without_vat|floatformat:2|intcomma }}</td>
+      <td class="center">Х</td>
+      <td class="num">{{ vat_total|floatformat:2|intcomma }}</td>
+      <td class="num">{{ total|floatformat:2|intcomma }}</td>
     </tr>
   </tbody>
 </table>
 
 {# Итоги и подписи — один блок (.t12-end): разрыв листа внутри него запрещён #}
 <div class="t12-end">
-<div>Товарная накладная имеет приложение на ________ листах</div>
-<div>и содержит _____________________________ порядковых номеров записей</div>
-<div class="gap bold">Всего мест ___________</div>
-<div class="gap">
-  Всего отпущено на сумму: <span class="bold">{{ total_words }}</span>
-</div>
-{% if has_vat %}<div>В том числе НДС: {{ vat_total|floatformat:2|intcomma }} руб.</div>{% endif %}
-
-{# Подписи #}
-<table class="t12-sign">
-  <colgroup><col style="width:50%"><col style="width:50%"></colgroup>
+<table>
+  <colgroup><col style="width:182pt"><col style="width:130pt"><col style="width:86pt"><col><col style="width:128pt"></colgroup>
   <tr>
-    <td class="half">
-      <div class="muted">Отпустил</div>
+    <td>Товарная накладная имеет приложение на</td><td class="fill center t12-attachments"></td>
+    <td>листах и содержит</td><td class="fill center t12-records">{{ records_words }}</td><td>порядковых номеров записей</td>
+  </tr>
+  <tr><td></td><td class="cap">прописью</td><td></td><td class="cap">прописью</td><td></td></tr>
+</table>
+<table>
+  <colgroup><col style="width:56pt"><col style="width:200pt"><col style="width:96pt"><col><col style="width:84pt"></colgroup>
+  <tr><td></td><td></td><td class="right">Масса груза (нетто)</td><td class="fill center t12-net"></td><td class="box t12-net-box" rowspan="2"></td></tr>
+  <tr><td></td><td></td><td></td><td class="cap">прописью</td></tr>
+  <tr><td>Всего мест</td><td class="fill center t12-places"></td><td class="right">Масса груза (брутто)</td><td class="fill center t12-gross"></td><td class="box t12-gross-box" rowspan="2"></td></tr>
+  <tr><td></td><td class="cap">прописью</td><td></td><td class="cap">прописью</td></tr>
+</table>
+
+{# Слева — отправитель, справа — получатель #}
+<table class="t12-halves">
+  <colgroup><col style="width:55%"><col style="width:45%"></colgroup>
+  <tr>
+    <td class="half" style="padding-right:8pt">
       <table>
-        <tr>
-          {# с колонкой печати подписям должностей 90pt: иначе ширина делится 80:100:110 и «Главный (старший)» в широком шрифте переносится #}
-          <td style="width:{% if org_stamp %}90{% else %}80{% endif %}pt">Руководитель организации</td>
-          <td class="line" style="width:100pt">
-            {% if org_signature %}<div class="pic"><img src="{{ org_signature }}" class="sign-pic" alt=""></div>{% endif %}
-          </td>
-          <td class="center" style="width:110pt;vertical-align:bottom">{{ org.director_name }}</td>
+        <colgroup><col style="width:198pt"><col><col style="width:34pt"></colgroup>
+        <tr><td>Приложение (паспорта, сертификаты и т.п.) на</td><td class="fill center t12-certificates"></td><td class="right">листах</td></tr>
+        <tr><td></td><td class="cap">прописью</td><td></td></tr>
+      </table>
+      <table>
+        <colgroup><col style="width:112pt"><col></colgroup>
+        <tr><td>Всего отпущено на сумму</td><td class="fill bold t12-sum">{{ total_words }}</td></tr>
+        <tr><td></td><td class="cap">прописью</td></tr>
+        {% if has_vat %}<tr><td colspan="2" class="t12-vat">В том числе НДС: {{ vat_total|floatformat:2|intcomma }} руб.</td></tr>{% endif %}
+      </table>
+      <table>
+        <colgroup><col style="width:78pt"><col><col style="width:78pt"><col style="width:98pt">{% if org_stamp %}<col style="width:84pt">{% endif %}</colgroup>
+        <tr class="first">
+          <td>Отпуск груза разрешил</td>
+          <td class="line t12-allowed-position">{{ signers.allowed.position }}</td>
+          <td class="line t12-allowed-sign">{% if signers.allowed.signature %}<div class="pic"><img src="{{ signers.allowed.signature }}" class="sign-pic" alt=""></div>{% endif %}</td>
+          <td class="line t12-allowed-name">{{ signers.allowed.name }}</td>
           {% if org_stamp %}<td class="stamp-zone" rowspan="7"><img src="{{ org_stamp }}" class="stamp-pic" alt=""></td>{% endif %}
         </tr>
+        <tr><td></td><td class="cap">должность</td><td class="cap">подпись</td><td class="cap">расшифровка подписи</td></tr>
         <tr>
-          <td></td>
-          <td class="center small muted">подпись</td>
-          <td class="center small muted">расшифровка подписи</td>
-        </tr>
-        <tr>
-          <td>Главный (старший) бухгалтер</td>
+          <td colspan="2">Главный (старший) бухгалтер</td>
           <td class="line"></td>
-          <td class="center" style="vertical-align:bottom">{{ org.accountant_name }}</td>
+          <td class="line t12-accountant-name">{{ signers.accountant.name }}</td>
         </tr>
-        <tr>
-          <td></td>
-          <td class="center small muted">подпись</td>
-          <td class="center small muted">расшифровка подписи</td>
-        </tr>
+        <tr><td colspan="2"></td><td class="cap">подпись</td><td class="cap">расшифровка подписи</td></tr>
         <tr>
           <td>Отпуск груза произвел</td>
+          <td class="line t12-released-position">{{ signers.released.position }}</td>
           <td class="line"></td>
-          <td></td>
+          <td class="line t12-released-name">{{ signers.released.name }}</td>
         </tr>
-        <tr>
-          <td></td>
-          <td class="center small muted">должность</td>
-          <td class="center small muted">расшифровка подписи</td>
-        </tr>
-        <tr>
-          <td colspan="3" class="small muted mp">М.П. &nbsp;&nbsp;&nbsp; {{ doc.date|date:"d" }} {{ doc.date|date:"E" }} {{ doc.date|date:"Y" }} г.</td>
-        </tr>
+        <tr><td></td><td class="cap">должность</td><td class="cap">подпись</td><td class="cap">расшифровка подписи</td></tr>
+        <tr><td colspan="4" class="mp">М.П. &nbsp;&nbsp;&nbsp; «{{ doc.date|date:"d" }}» {{ doc.date|date:"E Y" }} года</td></tr>
       </table>
     </td>
-    <td class="half">
-      <div class="muted">Груз получил / Принял</div>
+    <td class="half receiver">
       <table>
+        <colgroup><col style="width:88pt"><col><col style="width:15pt"><col style="width:142pt"></colgroup>
         <tr>
-          <td style="width:80pt">Груз принял</td>
-          <td class="line" style="width:70pt"></td>
-          <td class="line" style="width:90pt"></td>
-          <td class="line" style="width:90pt"></td>
+          <td>По доверенности №</td><td class="fill center t12-proxy-number"></td><td>от</td>
+          <td class="nowrap t12-proxy-date">«___» ____________ _____ года,</td>
         </tr>
-        <tr>
-          <td></td>
-          <td class="center small muted">должность</td>
-          <td class="center small muted">подпись</td>
-          <td class="center small muted">расшифровка подписи</td>
-        </tr>
-        <tr>
-          <td>Груз получил грузополучатель</td>
-          <td class="line"></td>
-          <td class="line"></td>
-          <td class="line"></td>
-        </tr>
-        <tr>
-          <td></td>
-          <td class="center small muted">должность</td>
-          <td class="center small muted">подпись</td>
-          <td class="center small muted">расшифровка подписи</td>
-        </tr>
-        <tr>
-          <td colspan="4" class="small muted mp">М.П. &nbsp;&nbsp;&nbsp; «&nbsp;&nbsp;&nbsp;» __________________ 20___ года</td>
-        </tr>
+      </table>
+      <table>
+        <colgroup><col style="width:44pt"><col></colgroup>
+        <tr><td>выданной</td><td class="fill t12-proxy-people">&nbsp;</td></tr>
+        <tr><td></td><td class="cap">кем, кому (организация, должность, фамилия, и., о.)</td></tr>
+      </table>
+      <table>
+        <colgroup><col style="width:72pt"><col><col style="width:78pt"><col style="width:98pt"></colgroup>
+        <tr class="first"><td>Груз принял</td><td class="line"></td><td class="line"></td><td class="line"></td></tr>
+        <tr><td></td><td class="cap">должность</td><td class="cap">подпись</td><td class="cap">расшифровка подписи</td></tr>
+        <tr><td>Груз получил грузополучатель</td><td class="line"></td><td class="line"></td><td class="line"></td></tr>
+        <tr><td></td><td class="cap">должность</td><td class="cap">подпись</td><td class="cap">расшифровка подписи</td></tr>
+        <tr><td colspan="4" class="mp">М.П. &nbsp;&nbsp;&nbsp; «___» ____________ _____ года</td></tr>
       </table>
     </td>
   </tr>

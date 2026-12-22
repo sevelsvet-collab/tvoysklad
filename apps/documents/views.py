@@ -20,6 +20,7 @@ from .forms import InvoiceEmailForm
 from .money import amount_to_words
 from .pdf import render_pdf
 from .qr import invoice_qr_data_uri
+from .torg12 import torg12_context
 
 
 # Печать и отправка — тем же ролям, что открывают карточку документа: печатная форма
@@ -248,6 +249,7 @@ def payment_cash_order(request, pk):
 def shipment_torg12(request, pk):
     shipment = get_object_or_404(Shipment.objects.select_related("organization", "customer", "invoice"), pk=pk)
     context = _shipment_context(request, shipment, only_products=True)
+    context.update(torg12_context(shipment, context["rows"], signature=context["org_signature"]))
     return _respond(request, "documents/print/torg12.html", context,
                     document_title("ТОРГ-12", shipment.number, shipment.date))
 

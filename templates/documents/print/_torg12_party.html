@@ -1,0 +1,1 @@
+{% comment %}Реквизиты участника ТОРГ-12: parts — [(текст, код)], коды и номера внутри не переносятся.{% endcomment %}{% for text, code in parts %}{% if code %}<span class="nowrap">{{ text }}</span>{% else %}{{ text }}{% endif %}{% if not forloop.last %}, {% endif %}{% endfor %}

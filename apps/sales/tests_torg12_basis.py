@@ -27,7 +27,7 @@ from .models import Invoice, Shipment
 
 User = get_user_model()
 DAY = datetime.date(2026, 12, 3)
-AUTO_ROW = '<td style="border-bottom:0.5pt solid #000;">Счёт № 00057 от 03.12.2026</td>'
+AUTO_ROW = '<td colspan="2" class="fill t12-basis">Счёт № 00057 от 03.12.2026</td>'
 OPEN_ON_LOAD = 'aria-hidden="true" data-show-on-load>'
 BASIS = "Договор поставки № 12/П от 01.11.2026, спецификация № 3"
 
@@ -86,12 +86,10 @@ class BasisWorld:
                                {"fmt": "html", **params})
 
     def basis_row(self, shipment=None):
-        """Строка «Основание» печатной формы ТОРГ-12 (или None)."""
+        """Основание в печатной форме ТОРГ-12; None — не напечатано: поле бланка есть, но оно пустое."""
         html = self.torg12(shipment).content.decode()
-        if "Основание:" not in html:
-            return None
         cell = html.split("Основание:</td>", 1)[1].split("</td>", 1)[0]
-        return cell.split(">", 1)[1]
+        return cell.split(">", 1)[1] or None
 
     def stored(self, shipment=None):
         return Shipment.objects.get(pk=(shipment or self.shipment).pk).torg12_basis

@@ -41,8 +41,9 @@ except ImportError:  # pragma: no cover — pypdf ставится вместе 
 
 REAL_ENGINES = ("weasyprint", "playwright")
 ENGINE_ENV = "PDF_TEST_ENGINE"
-SIGNATURES = ("Всего отпущено на сумму", "Руководитель организации", "Главный (старший) бухгалтер",
-              "Отпуск груза произвел", "Груз принял", "Груз получил грузополучатель")
+SIGNATURES = ("Товарная накладная имеет приложение на", "Всего отпущено на сумму", "Отпуск груза разрешил",
+              "Главный (старший) бухгалтер", "Отпуск груза произвел", "По доверенности №", "Груз принял",
+              "Груз получил грузополучатель")
 
 
 def _squeeze(text):
@@ -134,13 +135,13 @@ class Torg12PagesTests(TestCase):
         self.assertEqual(last.count("М.П."), 2, "обе строки «М.П.» — на последнем листе")
 
     def signature_block_height(self):
-        """Высота блока «Отпустил» на последнем листе — от заголовка до нижней «М.П.», в pt. Базовые
+        """Высота подписей на последнем листе — от «Всего отпущено» до нижней «М.П.», в pt. Базовые
         линии — по строкам текста на листе (pdf_testing), а не по фрагментам pypdf: WeasyPrint отдаёт
         одним фрагментом всю строку листа."""
         lines = pdf_testing.layout(self.reader)[-1].lines()
-        found = {label: [line.y for line in lines if line.text.startswith(label)] for label in ("Отпустил", "М.П.")}
-        self.assertTrue(found["Отпустил"] and found["М.П."], "на листе не найдены «Отпустил» и «М.П.»")
-        return max(abs(found["Отпустил"][0] - y) for y in found["М.П."])
+        found = {label: [line.y for line in lines if line.text.startswith(label)] for label in ("Всего отпущено", "М.П.")}
+        self.assertTrue(found["Всего отпущено"] and found["М.П."], "на листе не найдены «Всего отпущено» и «М.П.»")
+        return max(abs(found["Всего отпущено"][0] - y) for y in found["М.П."])
 
     def test_one_line_fits_one_page(self):
         """Одна строка, обычные реквизиты, основание — счёт: один лист, подписи на нём целиком."""
@@ -171,7 +172,7 @@ class Torg12PagesTests(TestCase):
         for n in range(1, 46):
             self.assertEqual(text.count(f"(арт.A-{n:03d})"), 1, f"строка {n} потеряна или повторена")
         for number, page in enumerate(pages, 1):
-            self.assertIn(_squeeze("Товар (наименование, характеристика, сорт, артикул товара)"), page,
+            self.assertIn(_squeeze("наименование, характеристика, сорт, артикул товара"), page,
                           f"нет шапки таблицы на листе {number}")
         self.assertEqual(text.count("Всегопонакладной:"), 1)
         self.assert_signatures_on_one_page(pages)

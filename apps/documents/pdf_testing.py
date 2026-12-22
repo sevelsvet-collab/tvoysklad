@@ -600,6 +600,30 @@ def column_cells(pages, header, names):
     return result
 
 
+def numbered_cells(pages, name, count):
+    """Ячейки строки таблицы name по номерам граф: {1: Cell, … count: Cell}; пустая ячейка — None. Графа —
+    колонка под своим номером в строке номеров 1…count на том же листе; в строке, где часть граф
+    объединена (итог), — только графы с собственной ячейкой. None — не нашлось строки или номеров."""
+    cells = [cell for page in pages for cell in page.cells() if cell.box is not None]
+    own = [cell for cell in cells if squeeze(cell.text).startswith(squeeze(name))]
+    if len(own) != 1:
+        return None
+    sheet = [cell for cell in cells if cell.page == own[0].page]
+    for first in (cell for cell in sheet if cell.text == "1"):
+        row = [cell for cell in sheet if abs(cell.box[1] - first.box[1]) <= RULE_TOL
+               and abs(cell.box[3] - first.box[3]) <= RULE_TOL]
+        numbers = sorted(row, key=lambda cell: cell.box[0])
+        if [cell.text for cell in numbers] == [str(n) for n in range(1, count + 1)]:
+            break
+    else:
+        return None
+    _, bottom, _, top = own[0].box
+    line = [cell for cell in sheet if abs(cell.box[1] - bottom) <= RULE_TOL and abs(cell.box[3] - top) <= RULE_TOL]
+    return {number: next((cell for cell in line if abs(cell.box[0] - head.box[0]) <= RULE_TOL
+                          and abs(cell.box[2] - head.box[2]) <= RULE_TOL), None)
+            for number, head in enumerate(numbers, 1)}
+
+
 def whole_in_cell(pages, cell, text):
     """Что не так со значением text в ячейке cell; пустая строка — всё в порядке: в ячейке ровно одна
     строка текста и это text; каждый знак целиком между линиями рамки ячейки — не вылез и не обрезан;
