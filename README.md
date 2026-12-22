@@ -76,6 +76,7 @@ copy .env.example .env          # при необходимости отреда
 Кнопка «Печать» на карточке счёта (Счёт на оплату) и отгрузки (ТОРГ-12, Акт, УПД).
 Каждая форма доступна как PDF и как HTML-предпросмотр (`?fmt=html`).
 ТОРГ-12: источники всех граф и реквизитов — [docs/torg12-compliance.md](docs/torg12-compliance.md).
+Что исправить в остальных формах (план) — [docs/accounting-documents-improvements.md](docs/accounting-documents-improvements.md).
 
 Движок PDF выбирается автоматически: **WeasyPrint** (лучшее качество, боевой Linux),
 с откатом на **xhtml2pdf** (чистый Python) там, где WeasyPrint недоступен — например
