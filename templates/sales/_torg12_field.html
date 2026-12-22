@@ -1,0 +1,6 @@
+{% comment %}Поле раздела реквизитов ТОРГ-12: подпись, ввод, ошибка. Ожидает field, col; label, help — опц.{% endcomment %}
+<div class="{{ col }}">
+  <label class="form-label small mb-1" for="{{ field.id_for_label }}">{{ label|default:field.label }}</label>
+  {{ field }}
+  {% if field.errors %}<div class="text-danger small">{{ field.errors.0 }}</div>{% elif help %}<div class="form-text">{{ help }}</div>{% endif %}
+</div>

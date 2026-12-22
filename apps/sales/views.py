@@ -3,7 +3,7 @@ from decimal import Decimal
 from django.contrib import messages
 from django.db import IntegrityError, transaction
 from django.db.models import ProtectedError, Q
-from django.shortcuts import get_object_or_404, redirect
+from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import Resolver404, resolve, reverse
 from django.utils.functional import cached_property
 from django.views.decorators.http import require_POST
@@ -32,6 +32,7 @@ from .forms import (
     Torg12BasisForm,
 )
 from .models import CustomerReturn, CustomerReturnLine, Invoice, Shipment, ShipmentLine
+from .torg12_details import Torg12Section
 
 SALES_ROLES = [roles.ROLE_ADMIN, roles.ROLE_MANAGER]
 SHIP_ROLES = [roles.ROLE_ADMIN, roles.ROLE_MANAGER, roles.ROLE_STOREKEEPER]
@@ -439,8 +440,13 @@ class ShipmentUpdateView(ShipmentEditBase, UpdateView):
     """Карточка отгрузки. Основание в ТОРГ-12 — отдельная форма карточки (окно «Основание в
     ТОРГ-12», шаблон sales/shipment_form.html): записывается одно поле Shipment.torg12_basis,
     без перепроведения, и у проведённой отгрузки тоже. Строки, суммы, связь со счётом,
-    проведение и движения не меняются. Права — те же, что у карточки (SHIP_ROLES)."""
+    проведение и движения не меняются. Права — те же, что у карточки (SHIP_ROLES).
 
+    Так же, отдельной формой и без перепроведения, записываются дополнительные реквизиты ТОРГ-12
+    (torg12_details.py). Страница отправляет их сама (static/js/torg12-details.js) и получает обратно
+    один раздел: несохранённые изменения отгрузки при этом не теряются."""
+
+    DETAILS_FORM = "torg12_details"
     BASIS_FORM = "torg12_basis"
     BASIS_AUTO = "torg12_basis_auto"        # «Вернуть автоматическое»
 
@@ -448,7 +454,27 @@ class ShipmentUpdateView(ShipmentEditBase, UpdateView):
         if request.POST.get("form_name") == self.BASIS_FORM:
             self.object = self.get_object()
             return self.save_torg12_basis()
+        if request.POST.get("form_name") == self.DETAILS_FORM:
+            self.object = self.get_object()
+            return self.save_torg12_details()
         return super().post(request, *args, **kwargs)
+
+    def save_torg12_details(self):
+        section = Torg12Section(self.object, self.request.POST)
+        saved = section.save()
+        if self.request.headers.get("X-Requested-With") == "fetch":
+            if saved:
+                section = Torg12Section(self.object)
+            return render(self.request, "sales/_torg12_details.html",
+                          {"object": self.object, "torg12_section": section, "torg12_saved": saved},
+                          status=200 if saved else 422)
+        if saved:
+            messages.success(self.request, "Дополнительные реквизиты ТОРГ-12 сохранены. Документ не перепроводился")
+            return redirect(self.get_edit_url())
+        messages.error(self.request, "Дополнительные реквизиты ТОРГ-12 не сохранены — исправьте ошибки в разделе")
+        header = self.get_form_class()(initial=self.get_initial(), prefix=self.get_prefix(), instance=self.object)
+        return self.render_to_response(self.get_context_data(form=header, formset=self.get_formset(None),
+                                                             torg12_section=section))
 
     def save_torg12_basis(self):
         shipment = self.object
@@ -468,7 +494,7 @@ class ShipmentUpdateView(ShipmentEditBase, UpdateView):
         if value is None:
             auto = shipment.torg12_basis_auto
             messages.success(self.request, f"Основание в ТОРГ-12 — снова автоматическое: «{auto}»" if auto else
-                             "Основание в ТОРГ-12 — снова автоматическое: отгрузка без счёта, строка не печатается")
+                             "Основание в ТОРГ-12 — снова автоматическое: отгрузка без счёта, поле останется пустым")
         else:
             messages.success(self.request, "Основание в ТОРГ-12 сохранено. Документ не перепроводился")
         return redirect(self.get_edit_url())
@@ -478,6 +504,8 @@ class ShipmentUpdateView(ShipmentEditBase, UpdateView):
         if "basis_form" not in ctx:
             # основание не входит в форму документа: у объекта оно всегда как в базе
             ctx["basis_form"] = Torg12BasisForm(shipment=self.object)
+        if "torg12_section" not in ctx:
+            ctx["torg12_section"] = Torg12Section(self.object)
         return ctx
 
 

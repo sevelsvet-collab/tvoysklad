@@ -1,0 +1,65 @@
+{% comment %}Содержимое раздела «Дополнительные реквизиты ТОРГ-12». Ожидает: object, torg12_section
+(apps/sales/torg12_details.py), torg12_saved (опц.) — только что сохранено.{% endcomment %}
+<summary class="card-header bg-white">
+  <span class="fw-semibold">Дополнительные реквизиты ТОРГ-12</span>
+  {% if torg12_section.is_filled %}<span class="badge text-bg-info ms-1">заполнены</span>{% else %}<span class="text-muted small ms-1">упаковка, масса, доверенность — необязательно</span>{% endif %}
+  {% if torg12_section.needs_check %}<span class="badge text-bg-warning ms-1">количество изменилось — проверьте</span>{% endif %}
+</summary>
+<div class="card-body">
+  <form method="post" id="torg12-details-form" data-no-dirty novalidate>
+    {% csrf_token %}
+    <input type="hidden" name="form_name" value="torg12_details">
+    {% if torg12_saved %}<div class="alert alert-success py-2 small" role="status" data-torg12-result>Реквизиты сохранены. Документ не перепроводился.</div>{% endif %}
+    {% if torg12_section.has_errors %}<div class="alert alert-danger py-2 small" role="alert" data-torg12-result>Не сохранено — исправьте отмеченные поля.</div>{% endif %}
+    <div class="alert alert-warning py-2 small d-none" role="alert" data-torg12-unsaved>
+      Здесь есть несохранённые изменения. Сначала сохраните реквизиты или отмените изменения — кнопки ниже.
+    </div>
+    <p class="form-text mt-0">Нужны только для печати накладной: строки, суммы и проведение не меняются. Не заполнено — поле в ТОРГ-12 остаётся пустым.</p>
+
+    {% with form=torg12_section.form %}
+    <div class="row g-2">
+      {% include "sales/_torg12_field.html" with field=form.waybill_number col="col-6 col-lg-3" %}
+      {% include "sales/_torg12_field.html" with field=form.waybill_date label="от" col="col-6 col-lg-2" %}
+      {% include "sales/_torg12_field.html" with field=form.attachment_sheets col="col-6 col-lg-3" %}
+      {% include "sales/_torg12_field.html" with field=form.certificate_sheets col="col-6 col-lg-4" %}
+      {% include "sales/_torg12_field.html" with field=form.proxy_number col="col-6 col-lg-3" %}
+      {% include "sales/_torg12_field.html" with field=form.proxy_date label="от" col="col-6 col-lg-2" %}
+      {% include "sales/_torg12_field.html" with field=form.proxy_issued_by label="Кем выдана" col="col-md-6 col-lg-3" %}
+      {% include "sales/_torg12_field.html" with field=form.proxy_issued_to label="Кому: должность, ФИО" col="col-md-6 col-lg-4" %}
+      {% include "sales/_torg12_field.html" with field=form.net_mass col="col-6 col-lg-3" %}
+      {% include "sales/_torg12_field.html" with field=form.gross_mass col="col-6 col-lg-3" help="Пусто — сумма по строкам, если масса указана в каждой" %}
+    </div>
+    {% endwith %}
+
+    {% if torg12_section.rows %}
+    {# position-relative: скрытые подписи полей (absolute) иначе расширяют страницу на узком экране #}
+    <div class="table-responsive position-relative mt-3">
+      <table class="table table-sm align-middle mb-2" data-torg12-lines>
+        <thead class="small text-muted">
+          <tr><th>№</th><th style="min-width:12rem">Товар</th><th class="text-end">Кол-во</th><th style="min-width:9rem">Вид упаковки</th><th style="min-width:6rem">В одном месте</th><th style="min-width:6rem">Мест</th><th style="min-width:7rem">Брутто, кг</th></tr>
+        </thead>
+        <tbody>
+          {% for row in torg12_section.rows %}
+          <tr>
+            <td class="text-muted">{{ row.number }}</td>
+            <td>{{ row.line.product.name }}
+              {% if row.replaced %}<div class="small text-muted">Товар в строке заменён — сведения о прежнем товаре не печатаются.</div>{% endif %}
+              {% if row.was_quantity is not None %}<div class="small text-warning-emphasis" data-torg12-check>Заполнено для количества {{ row.was_quantity|floatformat:"-3" }}, сейчас {{ row.line.quantity|floatformat:"-3" }} — проверьте места и массу.</div>{% endif %}
+            </td>
+            <td class="text-end text-nowrap">{{ row.line.quantity|floatformat:"-3" }} {{ row.line.product.unit }}</td>
+            {% for field in row.form %}
+            <td><label class="visually-hidden" for="{{ field.id_for_label }}">{{ field.label }}, строка {{ row.number }}</label>{{ field }}{% if field.errors %}<div class="text-danger small">{{ field.errors.0 }}</div>{% endif %}</td>
+            {% endfor %}
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <p class="form-text">Показаны сохранённые строки с товарами. Новая строка появится здесь после сохранения отгрузки.</p>
+    {% endif %}
+    <div class="d-flex gap-2">
+      <button type="submit" class="btn btn-primary btn-sm"><i class="bi bi-check-lg me-1"></i>Сохранить реквизиты</button>
+      <button type="reset" class="btn btn-outline-secondary btn-sm">Отменить изменения</button>
+    </div>
+  </form>
+</div>

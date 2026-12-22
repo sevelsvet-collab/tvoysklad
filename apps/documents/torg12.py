@@ -9,7 +9,10 @@
 """
 from decimal import Decimal
 
+from django.db.models import F
 from num2words import num2words
+
+from apps.sales.models import Torg12Details, Torg12LineDetails
 
 NBSP = "\u00a0"
 
@@ -101,6 +104,53 @@ def count_words(number, gender="m", case="n"):
     return _capital(num2words(int(number), lang="ru", gender=gender, case=case))
 
 
+def mass_words(kilograms):
+    """Масса прописью: 12.500 → «Двенадцать кг 500 г»."""
+    if not kilograms:
+        return ""
+    whole = int(kilograms)
+    grams = int((kilograms - whole) * 1000)
+    return _capital(num2words(whole, lang="ru")) + " кг" + (f" {grams} г" if grams else "")
+
+
+# ---------- Дополнительные реквизиты (карточка отгрузки) ----------
+
+def packing(shipment):
+    """{id строки: Torg12LineDetails}. Сведения о прежнем товаре строки не печатаются."""
+    found = Torg12LineDetails.objects.filter(line__shipment=shipment, product=F("line__product"))
+    return {details.line_id: details for details in found}
+
+
+def full_sum(rows, name):
+    """Сумма сведений по строкам — только если они указаны во всех строках: неполный итог ввёл бы в
+    заблуждение. Иначе None."""
+    values = [getattr(row["packing"], name, None) for row in rows]
+    return sum(values) if values and None not in values else None
+
+
+def extra(shipment, rows):
+    """Реквизиты всей накладной. Масса брутто — указанная для накладной, иначе сумма по строкам; масса
+    нетто — только указанная: количество товара бывает и не в килограммах."""
+    details = Torg12Details.objects.filter(shipment=shipment).first() or Torg12Details()
+    places = full_sum(rows, "places")
+    gross = details.gross_mass if details.gross_mass is not None else full_sum(rows, "gross_mass")
+    return {
+        "places": places,
+        "places_words": count_words(places, gender="n"),
+        "gross": gross,
+        "gross_words": mass_words(gross),
+        "net": details.net_mass,
+        "net_words": mass_words(details.net_mass),
+        "attachments_words": count_words(details.attachment_sheets, case="p"),
+        "certificates_words": count_words(details.certificate_sheets, case="p"),
+        "waybill_number": details.waybill_number,
+        "waybill_date": details.waybill_date,
+        "proxy_number": details.proxy_number,
+        "proxy_date": details.proxy_date,
+        "proxy_people": ", ".join(filter(None, (_text(details.proxy_issued_by), _text(details.proxy_issued_to)))),
+    }
+
+
 # ---------- Подписанты ----------
 
 SOLE_PROPRIETOR = "Индивидуальный предприниматель"
@@ -150,8 +200,15 @@ def signers(organization, signature=""):
 
 
 def torg12_context(shipment, rows, signature=""):
-    """Дополнение к данным печати отгрузки. rows — строки печати (views._lines_payload), только товары."""
+    """Дополнение к данным печати отгрузки. rows — строки печати (views._lines_payload), только товары;
+    в каждую добавляется packing — упаковка и масса строки или None."""
+    known = packing(shipment)
+    for row in rows:
+        row["packing"] = known.get(row["line_id"])
+    additional = extra(shipment, rows)
     return {
+        "extra": additional,
+        "packed": bool(known) or additional["gross"] is not None,      # графы 6–9 заполнены — им нужна ширина
         "parties": parties(shipment.organization, shipment.customer),
         "basis": basis(shipment),
         "quantity_totals": quantity_totals(rows),

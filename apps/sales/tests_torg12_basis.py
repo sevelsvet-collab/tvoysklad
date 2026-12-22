@@ -202,7 +202,7 @@ class ManualBasisTests(BasisWorld, TestCase):
         self.save_basis(action="torg12_basis_auto", shipment=alone)
         self.assertIsNone(self.stored(alone))
         self.assertIsNone(self.basis_row(alone))
-        self.assertContains(self.client.get(self.card_url(alone)), "отгрузка без счёта, строка не печатается")
+        self.assertContains(self.client.get(self.card_url(alone)), "отгрузка без счёта, поле останется пустым")
 
     def test_unicode_line_breaks_and_html_like_text(self):
         text = "Договор «Ёлка» № 7/Б — ✓ 日本\r\n  Спецификация <b>1</b> & \"2\" <script>x()</script>  \r\n\r\n\tприложение 3"

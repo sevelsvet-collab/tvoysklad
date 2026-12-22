@@ -107,18 +107,20 @@
       </table>
     </td>
     <td rowspan="2" class="cl" style="vertical-align:middle">Транспортная накладная</td>
-    <td class="sub">номер</td><td class="code t12-waybill-number"></td>
+    <td class="sub">номер</td><td class="code t12-waybill-number">{{ extra.waybill_number }}</td>
   </tr>
-  <tr><td class="sub">дата</td><td class="code t12-waybill-date"></td></tr>
+  <tr><td class="sub">дата</td><td class="code t12-waybill-date">{{ extra.waybill_date|date:"d.m.Y" }}</td></tr>
   <tr><td colspan="2" class="cl">Вид операции</td><td class="code"></td></tr>
 </table>
 
 {# Графы 1–15 — по бланку. Ширины: суммы до 9 999 999,99 жирным и цена до 999 999,99 — в одну строку и со #}
-{# шрифтом шире Arial; остальное — наименованию. Графы 6–9 узкие: обычное наименование — в одну строку. #}
+{# шрифтом шире Arial; остальное — наименованию. Упаковка и масса не указаны — графы 6–9 узкие: обычное #}
+{# наименование помещается в одну строку. #}
 <table class="t12-items">
   <colgroup>
     <col style="width:27pt"><col><col style="width:44pt"><col style="width:34pt"><col style="width:32pt">
-    <col style="width:36pt"><col style="width:29pt"><col style="width:27pt"><col style="width:34pt"><col style="width:54pt">
+    {% if packed %}<col style="width:44pt"><col style="width:38pt"><col style="width:34pt"><col style="width:50pt">
+    {% else %}<col style="width:36pt"><col style="width:29pt"><col style="width:27pt"><col style="width:34pt">{% endif %}<col style="width:54pt">
     <col style="width:58pt"><col style="width:66pt"><col style="width:42pt"><col style="width:62pt"><col style="width:66pt">
   </colgroup>
   <thead>
@@ -158,10 +160,10 @@
       <td class="center">{{ r.product.code }}</td>
       <td class="center">{{ r.unit }}</td>
       <td class="center">{{ r.unit.okei_code }}</td>
-      <td class="center"></td>
-      <td class="num"></td>
-      <td class="num"></td>
-      <td class="num"></td>
+      <td class="center" style="hyphens:auto">{{ r.packing.package_kind }}</td>
+      <td class="num">{{ r.packing.units_per_place|floatformat:"-3"|intcomma }}</td>
+      <td class="num">{{ r.packing.places|default_if_none:""|intcomma }}</td>
+      <td class="num">{{ r.packing.gross_mass|floatformat:"-3"|intcomma }}</td>
       <td class="num">{{ r.quantity|floatformat:"-3"|intcomma }}</td>
       <td class="num">{{ r.price|floatformat:2|intcomma }}</td>
       <td class="num">{{ r.total_without_vat|floatformat:2|intcomma }}</td>
@@ -172,8 +174,8 @@
     {% endfor %}
     <tr class="t12-total">
       <td colspan="7" class="right">Всего по накладной:</td>
-      <td class="num"></td>
-      <td class="num"></td>
+      <td class="num">{{ extra.places|default_if_none:""|intcomma }}</td>
+      <td class="num" style="font-weight:normal">{{ extra.gross|floatformat:"-3"|intcomma }}</td>
       <td class="num">{% for quantity, unit in quantity_totals %}<div>{{ quantity|floatformat:"-3"|intcomma }}{% if unit %} {{ unit }}{% endif %}</div>{% endfor %}</td>
       <td class="center">Х</td>
       <td class="num">{{ total_without_vat|floatformat:2|intcomma }}</td>
@@ -189,16 +191,16 @@
 <table>
   <colgroup><col style="width:182pt"><col style="width:130pt"><col style="width:86pt"><col><col style="width:128pt"></colgroup>
   <tr>
-    <td>Товарная накладная имеет приложение на</td><td class="fill center t12-attachments"></td>
+    <td>Товарная накладная имеет приложение на</td><td class="fill center t12-attachments">{{ extra.attachments_words }}</td>
     <td>листах и содержит</td><td class="fill center t12-records">{{ records_words }}</td><td>порядковых номеров записей</td>
   </tr>
   <tr><td></td><td class="cap">прописью</td><td></td><td class="cap">прописью</td><td></td></tr>
 </table>
 <table>
   <colgroup><col style="width:56pt"><col style="width:200pt"><col style="width:96pt"><col><col style="width:84pt"></colgroup>
-  <tr><td></td><td></td><td class="right">Масса груза (нетто)</td><td class="fill center t12-net"></td><td class="box t12-net-box" rowspan="2"></td></tr>
+  <tr><td></td><td></td><td class="right">Масса груза (нетто)</td><td class="fill center t12-net">{{ extra.net_words }}</td><td class="box t12-net-box" rowspan="2">{{ extra.net|floatformat:"-3"|intcomma }}</td></tr>
   <tr><td></td><td></td><td></td><td class="cap">прописью</td></tr>
-  <tr><td>Всего мест</td><td class="fill center t12-places"></td><td class="right">Масса груза (брутто)</td><td class="fill center t12-gross"></td><td class="box t12-gross-box" rowspan="2"></td></tr>
+  <tr><td>Всего мест</td><td class="fill center t12-places">{{ extra.places_words }}</td><td class="right">Масса груза (брутто)</td><td class="fill center t12-gross">{{ extra.gross_words }}</td><td class="box t12-gross-box" rowspan="2">{{ extra.gross|floatformat:"-3"|intcomma }}</td></tr>
   <tr><td></td><td class="cap">прописью</td><td></td><td class="cap">прописью</td></tr>
 </table>
 
@@ -209,7 +211,7 @@
     <td class="half" style="padding-right:8pt">
       <table>
         <colgroup><col style="width:198pt"><col><col style="width:34pt"></colgroup>
-        <tr><td>Приложение (паспорта, сертификаты и т.п.) на</td><td class="fill center t12-certificates"></td><td class="right">листах</td></tr>
+        <tr><td>Приложение (паспорта, сертификаты и т.п.) на</td><td class="fill center t12-certificates">{{ extra.certificates_words }}</td><td class="right">листах</td></tr>
         <tr><td></td><td class="cap">прописью</td><td></td></tr>
       </table>
       <table>
@@ -248,13 +250,13 @@
       <table>
         <colgroup><col style="width:88pt"><col><col style="width:15pt"><col style="width:142pt"></colgroup>
         <tr>
-          <td>По доверенности №</td><td class="fill center t12-proxy-number"></td><td>от</td>
-          <td class="nowrap t12-proxy-date">«___» ____________ _____ года,</td>
+          <td>По доверенности №</td><td class="fill center t12-proxy-number">{{ extra.proxy_number }}</td><td>от</td>
+          <td class="nowrap t12-proxy-date">{% if extra.proxy_date %}«{{ extra.proxy_date|date:"d" }}» {{ extra.proxy_date|date:"E Y" }} года,{% else %}«___» ____________ _____ года,{% endif %}</td>
         </tr>
       </table>
       <table>
         <colgroup><col style="width:44pt"><col></colgroup>
-        <tr><td>выданной</td><td class="fill t12-proxy-people">&nbsp;</td></tr>
+        <tr><td>выданной</td><td class="fill t12-proxy-people">{{ extra.proxy_people|default:"&nbsp;" }}</td></tr>
         <tr><td></td><td class="cap">кем, кому (организация, должность, фамилия, и., о.)</td></tr>
       </table>
       <table>

@@ -402,6 +402,56 @@ class ShipmentLine(DocumentLineMixin, models.Model):
         return vat_amount(self.total, self.vat_rate)
 
 
+class Torg12Details(models.Model):
+    """Дополнительные реквизиты ТОРГ-12 всей отгрузки — только для печати, все необязательные.
+
+    Отдельная запись, а не поля документа: заполнить доверенность у проведённой отгрузки можно без
+    перепроведения, движения и суммы не затрагиваются. Ничего не заполнено — записи нет."""
+
+    shipment = models.OneToOneField(Shipment, on_delete=models.CASCADE, related_name="torg12_details",
+                                    verbose_name="Отгрузка")
+    net_mass = models.DecimalField("Масса груза нетто, кг", max_digits=15, decimal_places=3, null=True, blank=True)
+    gross_mass = models.DecimalField("Масса груза брутто, кг", max_digits=15, decimal_places=3, null=True, blank=True)
+    waybill_number = models.CharField("Транспортная накладная №", max_length=50, blank=True)
+    waybill_date = models.DateField("Дата транспортной накладной", null=True, blank=True)
+    proxy_number = models.CharField("Доверенность №", max_length=50, blank=True)
+    proxy_date = models.DateField("Дата доверенности", null=True, blank=True)
+    proxy_issued_by = models.CharField("Кем выдана доверенность", max_length=255, blank=True)
+    proxy_issued_to = models.CharField("Кому выдана доверенность", max_length=255, blank=True)
+    attachment_sheets = models.PositiveSmallIntegerField("Приложение, листов", null=True, blank=True)
+    certificate_sheets = models.PositiveSmallIntegerField("Паспорта и сертификаты, листов", null=True, blank=True)
+
+    class Meta:
+        verbose_name = "Реквизиты ТОРГ-12"
+        verbose_name_plural = "Реквизиты ТОРГ-12"
+
+    def __str__(self):
+        return f"Реквизиты ТОРГ-12: {self.shipment}"
+
+
+class Torg12LineDetails(models.Model):
+    """Упаковка и масса строки отгрузки (графы 6–9 ТОРГ-12). Только для печати, как Torg12Details.
+
+    product и quantity — для какого товара и количества заполнено: сведения о прежнем товаре после
+    замены в строке не печатаются, а об изменённом количестве карточка предупреждает."""
+
+    line = models.OneToOneField(ShipmentLine, on_delete=models.CASCADE, related_name="torg12_details",
+                                verbose_name="Строка отгрузки")
+    product = models.ForeignKey("catalog.Product", on_delete=models.CASCADE, related_name="+", verbose_name="Товар")
+    quantity = models.DecimalField("Количество товара", max_digits=15, decimal_places=3)
+    package_kind = models.CharField("Вид упаковки", max_length=50, blank=True)
+    units_per_place = models.DecimalField("Количество в одном месте", max_digits=15, decimal_places=3, null=True, blank=True)
+    places = models.PositiveIntegerField("Количество мест", null=True, blank=True)
+    gross_mass = models.DecimalField("Масса брутто, кг", max_digits=15, decimal_places=3, null=True, blank=True)
+
+    class Meta:
+        verbose_name = "Упаковка строки ТОРГ-12"
+        verbose_name_plural = "Упаковка строк ТОРГ-12"
+
+    def __str__(self):
+        return f"Упаковка: {self.line}"
+
+
 class CustomerReturn(PostableMixin, models.Model):
     """Возврат от покупателя — товар возвращается на склад (приход)."""
 

@@ -78,6 +78,7 @@ def _lines_payload(lines, only_products=False, only_services=False):
         vat_total += line_vat
         rows.append({
             "n": n,
+            "line_id": line.pk,
             "product": line.product,
             "quantity": line.quantity,
             "unit": line.product.unit,
