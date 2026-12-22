@@ -83,6 +83,7 @@ def _lines_payload(lines, only_products=False, only_services=False):
             "quantity": line.quantity,
             "unit": line.product.unit,
             "price": line.price,
+            "vat_code": line.vat_rate,
             "vat_rate": line.get_vat_rate_display(),
             "vat_amount": line_vat,
             "total": line_total,

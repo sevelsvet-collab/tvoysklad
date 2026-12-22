@@ -3,6 +3,7 @@
 Все поля необязательные: у организации без них печать и прежние настройки не меняются. Картинка подписи —
 подпись руководителя, в строке другого лица она не ставится.
 """
+import re
 import shutil
 import tempfile
 
@@ -17,6 +18,7 @@ from apps.core.forms import OrganizationForm, okpo_problem
 from apps.core.models import Organization
 from apps.finance.models import Account, Payment
 
+from . import views
 from .tests_browser_product_create import BrowserWorld
 from .tests_sales_receipt import DAY
 from .tests_torg12_form import Torg12World
@@ -131,6 +133,22 @@ class SignersPrintTests(Torg12World):
     def test_same_person_written_with_spaces_keeps_the_picture(self):
         self.set(release_allowed_name="иванов И. И.")
         self.assertEqual(self.allowed(), ("Генеральный директор", "Иванов И.И.", True))
+
+    def test_pictures_belong_to_the_organization_of_the_document(self):
+        """Подпись и печать — только своей организации; нет картинок — нет и чужих."""
+        pictures = {}
+        for name, color in (("Вторая", "red"), ("Третья", "green")):
+            org = Organization.objects.create(name=name, director_name="Орлов О. О.")
+            org.signature.save(f"{color}.png", _png(300, 120, lambda d: d.line([(10, 20), (290, 100)], fill=color, width=6)))
+            org.stamp.save(f"stamp-{color}.png", _png(300, 300, lambda d: d.ellipse([5, 5, 295, 295], outline=color)))
+            pictures[org] = {views._image_data_uri(org.signature), views._image_data_uri(org.stamp)}
+        bare = Organization.objects.create(name="Без картинок", director_name="Соколов С. С.")
+        pictures[bare] = set()
+        pictures[self.org] = {views._image_data_uri(self.org.signature)}        # подпись есть, печати нет
+        for org, own in pictures.items():
+            with self.subTest(org.name):
+                page = self.print_html(self.control(organization=org))
+                self.assertEqual(set(re.findall(r'<img src="([^"]+)"', page)), own)
 
     def test_similar_name_is_not_the_same_person(self):
         self.set(release_allowed_name="Иванов И.П.")

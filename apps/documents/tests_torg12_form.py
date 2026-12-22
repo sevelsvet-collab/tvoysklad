@@ -37,8 +37,8 @@ BANK = dict(bank_name="АО «Пример-Банк»", bik="044000000", bank_ac
             corr_account="30101810000000000000")
 
 
-class Torg12World(ReceiptWorld):
-    """Вымышленные организация с банком, покупатель с банком и ОКПО, счёт № 00057."""
+class FormReader:
+    """Чтение ТОРГ-12, напечатанной тем же путём, что из карточки: поля HTML и графы готового PDF."""
 
     engines_seen = set()
 
@@ -47,23 +47,6 @@ class Torg12World(ReceiptWorld):
         if cls.engines_seen:
             sys.stderr.write(f"\n{cls.__name__}: PDF собран движком {', '.join(sorted(cls.engines_seen))}\n")
         super().tearDownClass()
-
-    def setUp(self):
-        super().setUp()
-        self.metre = Unit.objects.create(name="м", okei_code="006")
-        Organization.objects.filter(pk=self.org.pk).update(phone="+7 (495) 000-00-01", **BANK)
-        self.org.refresh_from_db()
-        Counterparty.objects.filter(pk=self.customer.pk).update(phone="+7 (812) 000-00-04", okpo="00987654")
-        self.customer.refresh_from_db()
-        BankAccount.objects.create(counterparty=self.customer, bank_name="ПАО «Образец-Банк»", bik="044000001",
-                                   account="40702810000000000003", corr_account="30101810000000000001")
-        self.invoice = Invoice.objects.create(organization=self.org, warehouse=self.wh, customer=self.customer,
-                                              number="00057", date=DAY)
-        self.toy = Product.objects.create(name="Игрушка мягкая", unit=self.pcs, article="TOY-1", code="000038")
-
-    def control(self, **kwargs):
-        """Контрольный пример задания: одна позиция, 38 шт по 288 рублей, без НДС, упаковка не указана."""
-        return self.shipment([(self.toy, "38", "288", "0", "none")], **kwargs)
 
     # ----- HTML
 
@@ -126,6 +109,27 @@ class Torg12World(ReceiptWorld):
         self.assertEqual(covered, [], "картинка подписи или печати закрывает текст")
 
 
+class Torg12World(FormReader, ReceiptWorld):
+    """Вымышленные организация с банком, покупатель с банком и ОКПО, счёт № 00057."""
+
+    def setUp(self):
+        super().setUp()
+        self.metre = Unit.objects.create(name="м", okei_code="006")
+        Organization.objects.filter(pk=self.org.pk).update(phone="+7 (495) 000-00-01", **BANK)
+        self.org.refresh_from_db()
+        Counterparty.objects.filter(pk=self.customer.pk).update(phone="+7 (812) 000-00-04", okpo="00987654")
+        self.customer.refresh_from_db()
+        BankAccount.objects.create(counterparty=self.customer, bank_name="ПАО «Образец-Банк»", bik="044000001",
+                                   account="40702810000000000003", corr_account="30101810000000000001")
+        self.invoice = Invoice.objects.create(organization=self.org, warehouse=self.wh, customer=self.customer,
+                                              number="00057", date=DAY)
+        self.toy = Product.objects.create(name="Игрушка мягкая", unit=self.pcs, article="TOY-1", code="000038")
+
+    def control(self, **kwargs):
+        """Контрольный пример задания: одна позиция, 38 шт по 288 рублей, без НДС, упаковка не указана."""
+        return self.shipment([(self.toy, "38", "288", "0", "none")], **kwargs)
+
+
 class ReportedErrorsTests(Torg12World):
     """Ошибки прежней формы, найденные клиентом."""
 
@@ -184,13 +188,14 @@ class ReportedErrorsTests(Torg12World):
 
 
 class GraphTests(Torg12World):
-    def check_line(self, row, line):
-        """Графы строки — данные строки отгрузки; упаковка, места и масса не выдуманы."""
+    def check_line(self, row, line, price):
+        """Графы строки — данные строки отгрузки; упаковка, места и масса не выдуманы. Цена — без НДС и после
+        скидки (правило — в tests_torg12_price)."""
         without_vat = line.total - line.vat_total
         self.assertEqual([row[n] for n in (6, 7, 8, 9)], [""] * 4)
         self.assertEqual(row[3], line.product.code)
         self.assertEqual((row[4], row[5]), (line.product.unit.name, line.product.unit.okei_code))
-        self.assertEqual(row[11], plain(money(line.price)))
+        self.assertEqual(row[11], price)
         self.assertEqual(row[12], plain(money(without_vat)))
         self.assertEqual(row[13], line.get_vat_rate_display())
         self.assertEqual(row[14], plain(money(line.vat_total)))
@@ -235,11 +240,12 @@ class GraphTests(Torg12World):
         ])
         sheets = self.sheets(shipment)
         lines = list(shipment.lines.order_by("pk"))
-        for number, (line, quantity) in enumerate(zip(lines, ("12", "12,345", "150,500", "40", "3")), 1):
+        printed = (("12", "708,333"), ("12,345", "58,4245"), ("150,500", "60,8188"), ("40", "55,00"), ("3", "500,00"))
+        for number, (line, (quantity, price)) in enumerate(zip(lines, printed), 1):
             with self.subTest(line.product.name):
                 row = self.graphs(sheets, line.product.name)
                 self.assertEqual((row[1], row[10]), (str(number), quantity))
-                self.check_line(row, line)
+                self.check_line(row, line, price)
         self.assertEqual([self.graphs(sheets, name)[13] for name in ("Брошюра", "Книга")], ["0%", "Без НДС"])
         total = self.graphs(sheets, TOTAL)
         vat = sum((line.vat_total for line in lines), Decimal("0"))
@@ -334,17 +340,23 @@ class PartyTests(Torg12World):
         self.assertIn("г. Тверь, склад 5", self.field(self.print_html(self.control()), "consignee"))
 
     def test_bank_account_is_never_chosen_at_random(self):
-        """Счетов несколько: печатается единственный «Основной», а без него — ни один."""
+        """Счетов несколько: печатается единственный «Основной», а без него — ни один. Прочие реквизиты
+        покупателя печатаются всегда."""
+        rest = ('ООО "Покупатель", ИНН 7701234567, КПП 770101001, 190000, г. Санкт-Петербург, Невский пр., д. 100, '
+                'тел.: +7 (812) 000-00-04')
         second = BankAccount.objects.create(counterparty=self.customer, bank_name="АО «Второй»", bik="044000002",
                                             account="40702810000000000099")
-        self.assertNotIn("р/с", self.field(self.print_html(self.control()), "payer"))
+        page = self.print_html(self.control())
+        self.assertEqual([self.field(page, name) for name in ("payer", "consignee")], [rest] * 2)
         BankAccount.objects.filter(pk=second.pk).update(is_default=True)
         payer = self.field(self.print_html(self.control()), "payer")
         self.assertIn("р/с 40702810000000000099, в банке АО «Второй», БИК 044000002", payer)
         self.assertNotIn("40702810000000000003", payer)
         self.assertFalse(payer.endswith("к/с"))
         BankAccount.objects.filter(counterparty=self.customer).update(is_default=True)
-        self.assertNotIn("р/с", self.field(self.print_html(self.control()), "payer"))
+        self.assertEqual(self.field(self.print_html(self.control()), "payer"), rest)
+        BankAccount.objects.filter(counterparty=self.customer).delete()
+        self.assertEqual(self.field(self.print_html(self.control()), "payer"), rest)
 
     def test_each_organization_prints_its_own_requisites(self):
         other = Organization.objects.create(name="ООО «Вторая»", inn="7800000009", kpp="780001001",

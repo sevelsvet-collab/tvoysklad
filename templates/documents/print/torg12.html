@@ -113,7 +113,7 @@
   <tr><td colspan="2" class="cl">Вид операции</td><td class="code"></td></tr>
 </table>
 
-{# Графы 1–15 — по бланку. Ширины: суммы до 9 999 999,99 жирным и цена до 999 999,99 — в одну строку и со #}
+{# Графы 1–15 — по бланку. Ширины: суммы до 9 999 999,99 жирным и цена (price_width) — в одну строку и со #}
 {# шрифтом шире Arial; остальное — наименованию. Упаковка и масса не указаны — графы 6–9 узкие: обычное #}
 {# наименование помещается в одну строку. #}
 <table class="t12-items">
@@ -121,7 +121,7 @@
     <col style="width:27pt"><col><col style="width:44pt"><col style="width:34pt"><col style="width:32pt">
     {% if packed %}<col style="width:44pt"><col style="width:38pt"><col style="width:34pt"><col style="width:50pt">
     {% else %}<col style="width:36pt"><col style="width:29pt"><col style="width:27pt"><col style="width:34pt">{% endif %}<col style="width:54pt">
-    <col style="width:58pt"><col style="width:66pt"><col style="width:42pt"><col style="width:62pt"><col style="width:66pt">
+    <col style="width:{{ price_width }}pt"><col style="width:66pt"><col style="width:42pt"><col style="width:62pt"><col style="width:66pt">
   </colgroup>
   <thead>
     <tr>
@@ -165,7 +165,7 @@
       <td class="num">{{ r.packing.places|default_if_none:""|intcomma }}</td>
       <td class="num">{{ r.packing.gross_mass|floatformat:"-3"|intcomma }}</td>
       <td class="num">{{ r.quantity|floatformat:"-3"|intcomma }}</td>
-      <td class="num">{{ r.price|floatformat:2|intcomma }}</td>
+      <td class="num">{{ r.unit_price|floatformat:r.unit_price_digits|intcomma }}</td>
       <td class="num">{{ r.total_without_vat|floatformat:2|intcomma }}</td>
       <td class="center nowrap">{{ r.vat_rate }}</td>
       <td class="num">{{ r.vat_amount|floatformat:2|intcomma }}</td>

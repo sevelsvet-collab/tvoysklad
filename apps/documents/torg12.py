@@ -1,17 +1,20 @@
 """Данные печатной формы ТОРГ-12 (ОКУД 0330212, постановление Госкомстата России от 25.12.1998 № 132).
 
 Здесь — только то, чего нет в общих данных печати отгрузки (apps/documents/views.py): блоки четырёх
-участников, основание с номером и датой, итог количества, числа прописью, подписанты. Суммы, НДС и порядок
-строк не пересчитываются: берутся готовые строки печати. Форма ничего не меняет в документах.
+участников, основание с номером и датой, цена без НДС, итог количества, числа прописью, подписанты. Суммы, НДС и
+порядок строк не пересчитываются: берутся готовые строки печати. Форма ничего не меняет в документах.
+
+Цена за единицу (графа 11) выводится из готовых сумм строки: сама строка отгрузки и её суммы не меняются.
 
 Правило для всех полей: нет данных — поле остаётся незаполненным. ИНН и КПП не подставляются вместо
 ОКПО, количество товара — вместо упаковки и мест, руководитель — вместо главного бухгалтера.
 """
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from django.db.models import F
 from num2words import num2words
 
+from apps.core.constants import VAT_RATES, line_total
 from apps.sales.models import Torg12Details, Torg12LineDetails
 
 NBSP = "\u00a0"
@@ -77,6 +80,36 @@ def basis(shipment):
     if text and not shipment.torg12_basis_is_manual and shipment.invoice_id:
         result.update(number=shipment.invoice.number, date=shipment.invoice.date)
     return result
+
+
+# ---------- Цена ----------
+
+PRICE_DIGITS = 8                    # столько знаков хватает для количества до миллиона единиц в строке
+
+
+def unit_price(row):
+    """Графа 11: фактическая цена единицы без НДС, после скидки. row — строка печати (views._lines_payload).
+
+    Знаков после запятой — два, а если «количество × цена» с округлением до копеек не даёт сумму графы 12, то
+    больше: наименьшее число, при котором даёт. Подбирается только показ цены: сумма, НДС и итог строки остаются
+    как в отгрузке. Сначала проверяется цена отгрузки за вычетом скидки и НДС — без скидки и НДС она печатается
+    без изменений; из-за округления налога строки она может не подойти — тогда цена равна графе 12, делённой на
+    количество."""
+    quantity, amount = row["quantity"], row["total_without_vat"]
+    actual = row["price"] * (1 - row["discount"] / 100) / (1 + VAT_RATES.get(row["vat_code"], Decimal("0")))
+    candidates = [actual, amount / quantity] if quantity else [actual]
+    for digits in range(2, PRICE_DIGITS + 1):
+        for candidate in candidates:
+            price = candidate.quantize(Decimal(1).scaleb(-digits), rounding=ROUND_HALF_UP)
+            if line_total(quantity, price) == amount:       # округление — то же, что у суммы строки отгрузки
+                return price
+    return price                                            # количество больше миллиона: возможна разница в копейках
+
+
+def price_width(rows):
+    """Ширина графы 11, пт. Обычная — 58: цена из 9 цифр помещается и со шрифтом шире Arial; длиннее — по знакам."""
+    longest = max((len(f"{row['unit_price']:f}") - 1 for row in rows), default=0)
+    return 58 + 6 * max(0, longest - 9)
 
 
 # ---------- Количество и числа прописью ----------
@@ -201,14 +234,17 @@ def signers(organization, signature=""):
 
 def torg12_context(shipment, rows, signature=""):
     """Дополнение к данным печати отгрузки. rows — строки печати (views._lines_payload), только товары;
-    в каждую добавляется packing — упаковка и масса строки или None."""
+    в каждую добавляются packing — упаковка и масса строки или None — и цена графы 11."""
     known = packing(shipment)
     for row in rows:
         row["packing"] = known.get(row["line_id"])
+        row["unit_price"] = unit_price(row)
+        row["unit_price_digits"] = -row["unit_price"].as_tuple().exponent
     additional = extra(shipment, rows)
     return {
         "extra": additional,
         "packed": bool(known) or additional["gross"] is not None,      # графы 6–9 заполнены — им нужна ширина
+        "price_width": price_width(rows),
         "parties": parties(shipment.organization, shipment.customer),
         "basis": basis(shipment),
         "quantity_totals": quantity_totals(rows),

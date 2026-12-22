@@ -115,6 +115,19 @@ class PrintTests(DetailsWorld):
         saved = Torg12LineDetails.objects.get()
         self.assertEqual((saved.product, saved.package_kind, saved.gross_mass), (self.cable, "бухта", None))
 
+    def test_deleted_line_does_not_pass_its_packing_on(self):
+        """Строку удалили и добавили новую: соседняя сохраняет свои сведения, новая — без сведений."""
+        shipment = self.two()
+        self.save(shipment, None, [("коробка", "19", "2", "20.5"), ("ведро", "6.25", "3", "14")])
+        shipment.lines.filter(product=self.toy).delete()
+        shipment.lines.create(product=self.cable, quantity=38, price=288, vat_rate="none")
+        shipment.lines.create(product=self.toy, quantity=38, price=288, vat_rate="none")
+        sheets = self.sheets(shipment)
+        packing = {name: [self.graphs(sheets, name)[n] for n in (6, 7, 8, 9)]
+                   for name in ("Клей монтажный", "Кабель ВВГнг", "Игрушка мягкая")}
+        self.assertEqual(packing, {"Клей монтажный": ["ведро", "6,250", "3", "14"], "Кабель ВВГнг": [""] * 4,
+                                   "Игрушка мягкая": [""] * 4})
+
     def test_long_values_do_not_break_the_form(self):
         shipment = self.control()
         header = {**HEADER, "waybill_number": "ТН-2026/12-000015", "proxy_number": "ЦБ-00000041",
