@@ -31,12 +31,14 @@ import shutil
 import sys
 import tempfile
 from collections import Counter
+from decimal import Decimal
 from unittest import mock
 
 from django.test import override_settings
 from django.urls import reverse
 
 from apps.catalog.models import Product
+from apps.core.constants import line_total
 from apps.core.models import Organization
 from apps.sales.models import Invoice
 
@@ -48,7 +50,7 @@ from .tests_upd_pages import END_LABELS as UPD_END_LABELS
 
 SAMPLES_ENV = "PRINT_SAMPLES_DIR"
 FROM_ENV = "PRINT_SAMPLES_FROM"
-MONEY = re.compile(r"-?\d{1,3}(?: \d{3})*,\d{2}")
+MONEY = re.compile(r"-?\d{1,3}(?: \d{3})*,\d{2,8}")     # у цены ТОРГ-12 бывает до 8 знаков после запятой
 FORMS = {
     # форма: (адрес печати, подписи и итоги — все на последнем листе)
     "torg12": ("print_shipment_torg12", SIGNATURES),
@@ -69,6 +71,26 @@ def _html_cells(html):
     """Тексты между тегами страницы печати (без стилей и заголовка окна): ячейки и надписи формы."""
     html = re.sub(r"<(style|title|script)[^>]*>.*?</\1>", " ", html, flags=re.S)
     return [cell for cell in (plain(html_lib.unescape(part)) for part in re.split(r"<[^>]+>", html)) if cell]
+
+
+def _torg12_problem(sheets, line):
+    """Что не так с денежными графами строки ТОРГ-12, пустая строка — всё в порядке: суммы — как в отгрузке, каждое
+    значение целиком в своей ячейке, количество × цена с округлением до копеек даёт графу 12."""
+    cells = pdf_testing.numbered_cells(sheets, line.product.name, 15)
+    if cells is None:
+        return "ячейка наименования или номера граф на её листе не найдены"
+    without_vat = line.total - line.vat_total
+    price = cells[11].text if cells[11] else ""
+    for graph, value in ((11, price), (12, plain(money(without_vat))), (14, plain(money(line.vat_total))),
+                         (15, plain(money(line.total)))):
+        problem = pdf_testing.whole_in_cell(sheets, cells[graph], value)
+        if problem:
+            return f"графа {graph}: {problem}"
+    if not MONEY.fullmatch(price):
+        return f"графа 11: «{price}» — не цена"
+    if line_total(line.quantity, Decimal(price.replace(" ", "").replace(",", "."))) != without_vat:
+        return f"{line.quantity} × {price} не даёт сумму графы 12 — {money(without_vat)}"
+    return ""
 
 
 class PrintSamples(ReceiptWorld):
@@ -158,6 +180,11 @@ class PrintSamples(ReceiptWorld):
                self.make(self.lines(1), basis=BASIS_300))
         yield ("04_torg12_basis_5_lines", "torg12", "ручное основание 5 строк, подпись и печать", None,
                self.make(self.lines(1), basis=BASIS_5))
+        yield ("05_torg12_discounts_and_rounding", "torg12",
+               "скидки, ставки 20 %, 10 %, 0 % и «Без НДС», дробные количества; графа 10 × графа 11 = графа 12: 1 лист", 1,
+               self.make([(p, *values) for p, values in zip(self.products(6, "Позиция {n}"), (
+                   ("3", "99.99", "33.333", "20"), ("7", "145.50", "10", "none"), ("40", "55", "0", "0"),
+                   ("12.345", "96.40", "33.333", "10"), ("9999", "12.34", "7", "10"), ("7", "1428571.42", "0", "20")))]))
         for count in (45, 80):
             yield (f"06_torg12_{count}_lines", "torg12", f"многостраничная, {count} строк", None,
                    self.make(self.lines(count)))
@@ -340,6 +367,13 @@ class PrintSamples(ReceiptWorld):
             if len(bad) > 5:
                 remarks.append(f"цены за единицу: ещё {len(bad) - 5} с тем же замечанием")
             whole_cells["цен за единицу целиком в своей ячейке"] = f"{len(lines) - len(bad)} из {len(lines)}"
+        if form == "torg12":
+            bad = [(line, problem) for line in lines if (problem := _torg12_problem(sheets, line))]
+            for line, problem in bad[:5]:
+                remarks.append(f"строка «{line.product.name[:30]}»: {problem}")
+            if len(bad) > 5:
+                remarks.append(f"денежные графы: ещё {len(bad) - 5} строк с замечаниями")
+            whole_cells["строк с верными графами 11–15"] = f"{len(lines) - len(bad)} из {len(lines)}"
         whole_cells["номеров строк целых и на месте"] = f"{len(lines) - len(wrong)} из {len(lines)}"
         rows = [sum(_squeeze(line.product.name) in page for line in lines) for page in pages]
         return {"pages": len(pages), "rows_per_page": rows, "images_per_page": images, "fonts": fonts,
