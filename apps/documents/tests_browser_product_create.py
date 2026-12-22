@@ -21,13 +21,14 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.contrib.staticfiles.testing import StaticLiveServerTestCase
 from django.core.management.color import no_style
-from django.db import connection
+from django.db import connection, connections
 from django.test import SimpleTestCase, tag
 from django.urls import reverse
 
 from apps.catalog.models import Product, Unit
 from apps.core import roles
 from apps.core.models import Organization, Warehouse
+from apps.core.sqlite_testing import serial_access
 from apps.partners.models import Counterparty
 from apps.purchases.models import Receipt
 from apps.sales.models import Invoice
@@ -65,6 +66,8 @@ class BrowserWorld(StaticLiveServerTestCase):
                 raise unittest.SkipTest("Chromium не установлен: " + str(exc).splitlines()[0])
             raise
         try:
+            # Раньше сервера: снимается уже после его остановки
+            cls.enterClassContext(serial_access(connections.all()))
             super().setUpClass()
         except Exception:
             cls.browser.close()
