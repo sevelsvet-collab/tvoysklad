@@ -517,6 +517,24 @@ class RefundTests(RulesTestCase):
         self.assertEqual(self.ids(collector, "D-PRINT-05", "invoice"), {cases[None].pk})
         self.assertEqual(self.ids(collector, "D-PRINT-11", "invoice"), found.objects["invoice"])
 
+    def test_old_operations_and_a_new_invoice(self):
+        """Возврат товара, который старше отгрузок счёта, — не причина. Корректировка — причина при любой давности."""
+        d = self.data
+        invoices = [d.invoice(party=d.party()) for _ in range(3)]
+        for invoice in invoices:
+            d.give_back_loose(invoice.customer, (d.goods, 1, 100))
+        before, after, corrected = invoices
+        d.shipment(invoice=before)
+        for invoice in (after, corrected):
+            d.shipment(invoice=invoice, day=DAY + timedelta(days=30))
+        raw(SettlementCorrection, number="СЕКРЕТ-К", organization=d.org, counterparty=corrected.customer, amount=5,
+            date=DAY - timedelta(days=300), direction=SettlementCorrection.DIR_WE_OWE,
+            side=SettlementCorrection.SIDE_SALES, status="posted")
+        found = self.analyse().found["D-REF-06"]
+        self.assertEqual(found.objects["invoice"], {before.pk, corrected.pk})
+        self.assertEqual(found.details, {"возврат товара без указанной отгрузки": 1,
+                                         "корректировка в пользу покупателя, не связанная со счётом": 1})
+
     def test_term_has_passed_but_the_debt_is_unknown(self):
         d = self.data
         plain, unclear, paid = (d.invoice(party=d.party(), due_date=DAY) for _ in range(3))
