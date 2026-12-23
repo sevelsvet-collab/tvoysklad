@@ -673,6 +673,9 @@ class PostableMixin:
     def assign_number(self):
         """Номер перед записью (переопределяется в модели документа)."""
 
+    def before_write(self, update_fields):
+        """Перед самой записью строки документа — после его блокировки и номера (переопределяется в модели)."""
+
     # ---------- сохранение и учётные реквизиты (правило 9) ----------
 
     def movement_warehouse_field(self, incoming):
@@ -705,6 +708,7 @@ class PostableMixin:
         if self.pk is None or not (fields or identity):
             if numbering:
                 self.assign_number()
+            self.before_write(update_fields)
             return super().save(*args, **kwargs)
         with transaction.atomic():
             stored = self._check_stock_write(fields, identity)
@@ -713,6 +717,7 @@ class PostableMixin:
                 self.assign_number()
             if identity_changed:
                 self._check_number_series()
+            self.before_write(update_fields)
             return super().save(*args, **kwargs)
 
     def _check_stock_write(self, fields, identity=()):

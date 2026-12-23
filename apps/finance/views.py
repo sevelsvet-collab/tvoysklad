@@ -412,6 +412,14 @@ def invoice_to_payment(request, pk, account_kind=Account.KIND_BANK):
         messages.error(request, exc.message)
         return redirect(back)
     what = "приходный ордер" if account_kind == Account.KIND_CASH else "входящий платёж"
+    try:
+        return _create_invoice_payment(request, pk, account_kind, token, what, source, back, payment_back)
+    except PaymentError as exc:     # счёт удалили или сменили его стороны, пока платёж ждал блокировку: всё отменено
+        messages.error(request, f"{what.capitalize()} не создан: {exc}")
+        return redirect(return_to.card_or_list(request.user, "invoice", pk, "payment_list", source.query))
+
+
+def _create_invoice_payment(request, pk, account_kind, token, what, source, back, payment_back):
     with transaction.atomic():
         claimed, done = submit_once.claim_token(token)
         if not claimed:

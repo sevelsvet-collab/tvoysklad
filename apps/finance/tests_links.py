@@ -101,9 +101,9 @@ class StaleInvoiceTests(FinanceBase):
         self.assertEqual(Invoice.objects.get(pk=self.invoice.pk).customer, self.customer)
 
     def test_status_only_update_of_invoice_is_not_blocked(self):
-        """Счёт с платежами проводится/снимается (update_fields=["status"]) —
-        стороны не записываются, проверка их не касается."""
-        self.payment(10)
+        """Счёт с черновиком платежа проводится/снимается (update_fields=["status"]) —
+        стороны не записываются, проверка их не касается. (С проведённым — отказ, sales/tests_invoice_links.)"""
+        self.payment(10, post=False)
         stale = Invoice.objects.get(pk=self.invoice.pk)
         stale.customer = self.customer2                        # в памяти другое, но не записывается
         stale.unpost()

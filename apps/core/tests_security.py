@@ -345,7 +345,11 @@ class AllowedRoleTests(SecurityBase):
 
     def test_bulk_delete(self):
         self.as_role(MANAGER).post(reverse("invoice_bulk_delete"), {"ids": [self.invoice.pk]})
-        self.assertFalse(Invoice.objects.filter(pk=self.invoice.pk).exists())
+        self.assertTrue(Invoice.objects.filter(pk=self.invoice.pk).exists())       # с ним связаны документы
+        free = Invoice.objects.create(organization=self.invoice.organization, warehouse=self.invoice.warehouse,
+                                      customer=self.invoice.customer)
+        self.as_role(MANAGER).post(reverse("invoice_bulk_delete"), {"ids": [free.pk]})
+        self.assertFalse(Invoice.objects.filter(pk=free.pk).exists())
         self.as_role(STOREKEEPER).post(reverse("transfer_bulk_delete"), {"ids": [self.transfer.pk]})
         self.assertFalse(Transfer.objects.filter(pk=self.transfer.pk).exists())
 

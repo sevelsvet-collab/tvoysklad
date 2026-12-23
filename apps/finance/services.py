@@ -322,7 +322,10 @@ def link_errors(values):
         _invoice_model().objects.select_related("organization", "customer").filter(pk=values["invoice_id"]).first()
         if values["invoice_id"] else None
     )
-    if invoice is not None:
+    if invoice is None and values["invoice_id"]:
+        # счёт удалили, пока платёж ждал его блокировку (apps/sales/invoice_links.py)
+        errors["invoice"] = "Счёт-основание удалён другим пользователем — платёж не сохранён. Обновите страницу"
+    elif invoice is not None:
         if values["kind"] != payment_model.KIND_IN:
             errors["invoice"] = "Со счётом покупателю связывается только входящий платёж"
         elif values["organization_id"] and invoice.organization_id != values["organization_id"]:

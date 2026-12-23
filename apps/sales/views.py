@@ -19,7 +19,7 @@ from apps.core.permissions import RoleRequiredMixin, role_required
 from apps.core.protection import concurrent_reason, protected_reason
 from apps.inventory.services import StockError
 
-from . import invoice_copy
+from . import invoice_copy, invoice_links
 from .forms import (
     CustomerReturnForm,
     CustomerReturnLineFormSet,
@@ -322,8 +322,12 @@ def invoice_copy_selected(request):
 @role_required(*SALES_ROLES)
 def invoice_post(request, pk):
     invoice = get_object_or_404(Invoice, pk=pk)
-    invoice.post()
-    messages.success(request, f"{invoice} — выставлен")
+    try:
+        invoice.post()
+    except StockError as exc:
+        messages.error(request, str(exc))
+    else:
+        messages.success(request, f"{invoice} — выставлен")
     return redirect(invoice_return_to(request, pk).card_url("invoice_edit", pk))
 
 
@@ -331,9 +335,18 @@ def invoice_post(request, pk):
 @role_required(*SALES_ROLES)
 def invoice_unpost(request, pk):
     invoice = get_object_or_404(Invoice, pk=pk)
-    invoice.unpost()
+    back = invoice_return_to(request, pk)
+    here = return_to.nest("invoice", pk, back.value)        # «Закрыть» связанного документа вернёт в этот счёт
+    try:
+        invoice.unpost()
+    except invoice_links.InvoiceRefused as exc:
+        messages.error(request, invoice_links.unpost_refusal(request.user, exc, here))
+        return redirect(back.card_url("invoice_edit", pk))
     messages.info(request, f"{invoice} — возвращён в черновики")
-    return redirect(invoice_return_to(request, pk).card_url("invoice_edit", pk))
+    drafts = invoice_links.drafts_note(request.user, invoice, here)
+    if drafts:
+        messages.warning(request, drafts)
+    return redirect(back.card_url("invoice_edit", pk))
 
 
 @require_POST
@@ -344,10 +357,13 @@ def invoice_bulk_delete(request):
     except InvalidIds:
         return refuse_ids(request, "invoice_list")
     if ids:
-        # всё или ничего: счёт со связанной задачей не даёт удалить отмеченные
+        # всё или ничего: один счёт со связанным документом или задачей не даёт удалить отмеченные
         try:
             with transaction.atomic():
                 deleted, _ = Invoice.objects.filter(pk__in=ids).delete()
+        except invoice_links.InvoiceInUse as exc:
+            _bulk_delete_refused(request, exc)
+            return redirect("invoice_list")
         except ProtectedError as exc:
             messages.error(request, protected_reason(exc, "Отмеченные счета не удалены"))
             return redirect("invoice_list")
@@ -360,6 +376,24 @@ def invoice_bulk_delete(request):
     return redirect("invoice_list")
 
 
+def _bulk_delete_refused(request, exc):
+    """Каким отмеченным счетам что мешает. Ни один из отмеченных не удалён."""
+    messages.error(request, "Отмеченные счета не удалены — ни один: у некоторых есть связанные документы.")
+    by_invoice = {}
+    for document in exc.documents:
+        by_invoice.setdefault(document.invoice_id, []).append(document)
+    invoices = Invoice.objects.in_bulk(by_invoice)
+    shown = [pk for pk in sorted(by_invoice) if pk in invoices]
+    for pk in shown[:invoice_links.SHOWN]:
+        own = invoice_links.InvoiceInUse(by_invoice[pk])
+        messages.error(request, invoice_links.delete_refusal(
+            request.user, own, return_to.card_value("invoice", pk), refused=f"{invoices[pk]} не удалён"))
+    if len(shown) > invoice_links.SHOWN:
+        messages.error(request, f"…и ещё счетов со связанными документами: {len(shown) - invoice_links.SHOWN}")
+    if exc.others:
+        messages.error(request, protected_reason(ProtectedError("", exc.others), "Кроме того"))
+
+
 @require_POST
 @role_required(*SALES_ROLES)
 def invoice_delete(request, pk):
@@ -368,6 +402,10 @@ def invoice_delete(request, pk):
     try:
         with transaction.atomic():
             invoice.delete()
+    except invoice_links.InvoiceInUse as exc:
+        messages.error(request, invoice_links.delete_refusal(
+            request.user, exc, return_to.nest("invoice", pk, back.value)))
+        return redirect(back.card_url("invoice_edit", pk))
     except ProtectedError as exc:
         messages.error(request, protected_reason(exc, "Счёт не удалён"))
         return redirect(back.card_url("invoice_edit", pk))
@@ -386,10 +424,14 @@ def invoice_to_shipment(request, pk):
     Кнопка несёт место возврата счёта (?back=…): «Закрыть» отгрузки ведёт в этот счёт,
     а «Закрыть» счёта — туда же, куда вело до создания отгрузки (apps/core/return_to.py)."""
     invoice = get_object_or_404(Invoice, pk=pk)
-    shipment = create_based_on(invoice, Shipment, ShipmentLine, "shipment", {
-        "organization": invoice.organization, "warehouse": invoice.warehouse,
-        "customer": invoice.customer, "invoice": invoice,
-    })
+    try:
+        shipment = create_based_on(invoice, Shipment, ShipmentLine, "shipment", {
+            "organization": invoice.organization, "warehouse": invoice.warehouse,
+            "customer": invoice.customer, "invoice": invoice,
+        })
+    except StockError:                      # счёт удалили, пока создавалась отгрузка
+        messages.error(request, "Отгрузка не создана: счёт удалён другим пользователем")
+        return redirect("invoice_list" if request.user.has_role(*SALES_ROLES) else "shipment_list")
     messages.success(request, f"Создана отгрузка № {shipment.number} — проверьте и проведите")
     return redirect(reverse("shipment_edit", args=[shipment.pk])
                     + return_to.query_for(return_to.created_from(request, "invoice", invoice.pk)))

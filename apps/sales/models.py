@@ -18,6 +18,31 @@ from apps.inventory.posting import DocumentLineMixin, DocumentLineQuerySet, Post
 CENTS = Decimal("0.01")
 
 
+class InvoiceQuerySet(models.QuerySet):
+    """Массовое удаление счетов и массовый возврат в черновики — по тому же правилу, что и одиночные
+    (invoice_links): один счёт со связанными документами — отказ всего действия до записи."""
+
+    def update(self, **kwargs):
+        from . import invoice_links
+
+        if kwargs.get("status", Invoice.STATUS_ISSUED) == Invoice.STATUS_ISSUED:
+            return super().update(**kwargs)
+        with transaction.atomic():
+            issued = self.filter(status=Invoice.STATUS_ISSUED).values_list("pk", flat=True)
+            invoice_links.check_unpost(invoice_links.lock(issued))
+            return super().update(**kwargs)
+
+    def delete(self):
+        from . import invoice_links
+
+        with transaction.atomic():
+            invoice_links.check_delete(self.values_list("pk", flat=True))
+            return super().delete()
+
+    delete.alters_data = True
+    delete.queryset_only = True         # как в Django: у менеджера этого метода нет
+
+
 class Invoice(models.Model):
     """Счёт покупателю — основа цепочки продажи. Остатки не двигает.
 
@@ -50,6 +75,8 @@ class Invoice(models.Model):
     status = models.CharField("Статус", max_length=16, choices=STATUS_CHOICES, default=STATUS_DRAFT)
     paid_amount = models.DecimalField("Оплачено", max_digits=15, decimal_places=2, default=0)
     created_at = models.DateTimeField(auto_now_add=True)
+
+    objects = InvoiceQuerySet.as_manager()
 
     class Meta:
         verbose_name = "Счёт покупателю"
@@ -131,6 +158,7 @@ class Invoice(models.Model):
             errors = self._linked_payments_error(lock=True, fields=fields) or self._linked_order_error(fields=fields)
             if errors:
                 raise ValidationError(errors)
+            self._check_status_change(fields)
             if self.pk and not self._state.adding and kwargs.get("update_fields") is None:
                 # «Оплачено» ведёт только модуль платежей (finance.services): обычное
                 # сохранение счёта не должно затирать его значением, прочитанным раньше.
@@ -139,18 +167,47 @@ class Invoice(models.Model):
                 ]
             super().save(*args, **kwargs)
 
+    def _check_status_change(self, fields):
+        """Возврат выставленного счёта в черновики — для любого пути записи статуса. Прежний статус берётся
+        из базы под блокировкой строки счёта: объект в памяти мог устареть."""
+        from . import invoice_links
+
+        if not self.pk or self._state.adding or (fields is not None and "status" not in fields):
+            return
+        if not invoice_links.lock([self.pk]):
+            raise invoice_links.InvoiceRefused("Счёт уже удалён другим пользователем")
+        stored = Invoice.objects.filter(pk=self.pk).values_list("status", flat=True).get()
+        if stored == self.STATUS_ISSUED and self.status != self.STATUS_ISSUED:
+            invoice_links.check_unpost([self.pk])
+
+    def delete(self, *args, **kwargs):
+        """Со связанными платежами и отгрузками счёт не удаляется (invoice_links.InvoiceInUse)."""
+        from . import invoice_links
+
+        with transaction.atomic():
+            invoice_links.check_delete([self.pk])
+            return super().delete(*args, **kwargs)
+
     # Совместимость с LineDocumentMixin/тулбаром (duck-typing вместо PostableMixin — остатки не трогаем)
     @property
     def is_posted(self):
         return self.status == self.STATUS_ISSUED
 
     def post(self, allow_negative=None):
-        self.status = self.STATUS_ISSUED
-        self.save(update_fields=["status"])
+        self._set_status(self.STATUS_ISSUED)
 
     def unpost(self):
-        self.status = self.STATUS_DRAFT
-        self.save(update_fields=["status"])
+        """В черновики. По счёту есть проведённый платёж или отгрузка — InvoiceRefused; связь с
+        черновиками документов сохраняется."""
+        self._set_status(self.STATUS_DRAFT)
+
+    def _set_status(self, status):
+        previous, self.status = self.status, status
+        try:
+            self.save(update_fields=["status"])
+        except BaseException:
+            self.status = previous          # в базе статус не изменился
+            raise
 
     @property
     def total(self):
@@ -223,6 +280,40 @@ class InvoiceLine(models.Model):
         return vat_amount(self.total, self.vat_rate)
 
 
+class ShipmentQuerySet(PostableQuerySet):
+    """Массовая запись связи со счётом блокирует этот счёт, как и сохранение отгрузки
+    (Shipment.before_write): иначе одновременное удаление счёта молча обнулило бы только что
+    записанную связь."""
+
+    def update(self, **kwargs):
+        value = kwargs.get("invoice", kwargs.get("invoice_id"))
+        if value is None or hasattr(value, "resolve_expression"):
+            return super().update(**kwargs)
+        with transaction.atomic():
+            self._require_invoices([getattr(value, "pk", value)])
+            return super().update(**kwargs)
+
+    def bulk_update(self, objs, fields, batch_size=None):
+        objs = list(objs)
+        if not {"invoice", "invoice_id"} & set(fields):
+            return super().bulk_update(objs, fields, batch_size=batch_size)
+        with transaction.atomic():
+            self._require_invoices(obj.invoice_id for obj in objs)
+            return super().bulk_update(objs, fields, batch_size=batch_size)
+
+    def bulk_create(self, objs, *args, **kwargs):
+        objs = list(objs)
+        with transaction.atomic():
+            self._require_invoices(obj.invoice_id for obj in objs)
+            return super().bulk_create(objs, *args, **kwargs)
+
+    @staticmethod
+    def _require_invoices(ids):
+        from . import invoice_links
+
+        invoice_links.require(ids)
+
+
 class Shipment(PostableMixin, models.Model):
     """Отгрузка — выдача товара покупателю. Списывает остатки, фиксирует себестоимость и прибыль."""
 
@@ -248,7 +339,7 @@ class Shipment(PostableMixin, models.Model):
     status = models.CharField("Статус", max_length=16, choices=DOC_STATUS_CHOICES, default=DOC_DRAFT)
     created_at = models.DateTimeField(auto_now_add=True)
 
-    objects = PostableQuerySet.as_manager()
+    objects = ShipmentQuerySet.as_manager()
 
     class Meta:
         verbose_name = "Отгрузка"
@@ -278,6 +369,19 @@ class Shipment(PostableMixin, models.Model):
     def torg12_basis_print(self):
         """Основание, которое печатается в ТОРГ-12: ручное, если задано, иначе автоматическое."""
         return self.torg12_basis if self.torg12_basis_is_manual else self.torg12_basis_auto
+
+    def save(self, *args, **kwargs):
+        with transaction.atomic():              # блокировка счёта (before_write) — до конца записи
+            return super().save(*args, **kwargs)
+
+    def before_write(self, update_fields):
+        """Связь со счётом или статус записываются под блокировкой строки счёта — последней блокировкой
+        операции (после отгрузки и товаров). Удаление счёта и возврат его в черновики блокируют ту же
+        строку: см. invoice_links."""
+        from . import invoice_links
+
+        if self.invoice_id and (self._writes(update_fields, "invoice") or self._writes(update_fields, "status")):
+            invoice_links.require([self.invoice_id])
 
     def assign_number(self):
         assign_document_number(self, self.DOC_TYPE)
