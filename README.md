@@ -4,6 +4,8 @@
 
 Стек: Django 6 + PostgreSQL (локально SQLite), Bootstrap 5 + HTMX, WeasyPrint.
 
+**[Генеральная дорожная карта](docs/master-roadmap.md)** — что работает, что готово к установке, что дальше. Начинать отсюда.
+
 ## Быстрый старт (разработка, Windows)
 
 ```powershell
@@ -206,8 +208,8 @@ cat backup.sql | docker compose exec -T db psql -U sklad sklad
 контрагентом (вкладка «Задачи» в карточке). Один исполнитель, срок, приоритет, чек-лист,
 комментарии, проверка результата постановщиком, журнал задачи и внутренние уведомления.
 Задачи не меняют склад, деньги, взаиморасчёты и проведение документов. Правила доступа и
-принятые решения — [docs/crm-1-tasks.md](docs/crm-1-tasks.md), план развития —
-[docs/crm-roadmap.md](docs/crm-roadmap.md).
+принятые решения — [docs/crm-1-tasks.md](docs/crm-1-tasks.md), подробный план CRM и склада —
+[docs/crm-roadmap.md](docs/crm-roadmap.md), общая очередь — [docs/master-roadmap.md](docs/master-roadmap.md).
 
 ## Роли
 
@@ -230,4 +232,4 @@ cat backup.sql | docker compose exec -T db psql -U sklad sklad
 - [x] Модуль 6 — отчёты и дашборд: продажи/прибыль за период, ДДС, топ товаров/клиентов, графики (Chart.js), просроченные счета
 - [x] Модуль 7 — развёртывание на VPS: Docker (web + PostgreSQL + Caddy с авто-HTTPS), WeasyPrint+шрифты в образе, WhiteNoise, отправка почты, бэкапы
 
-Полный план: `C:\Users\Andrew\.claude\plans\quizzical-sleeping-nova.md`
+Дальнейший план и состояние всех работ — [docs/master-roadmap.md](docs/master-roadmap.md).
