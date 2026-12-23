@@ -60,14 +60,31 @@
 <div class="card mt-3">
   <div class="card-header bg-white fw-semibold text-danger"><i class="bi bi-exclamation-triangle me-1"></i>Просроченные счета</div>
   <div class="table-responsive"><table class="table table-sm table-hover mb-0">
-    <thead class="table-light"><tr><th>№</th><th>Покупатель</th><th>Срок оплаты</th><th class="text-end">Сумма</th><th class="text-end">Оплачено</th></tr></thead>
+    <thead class="table-light"><tr><th>№</th><th>Покупатель</th><th>Срок оплаты</th><th class="text-end">Сумма</th><th class="text-end">Оплачено</th><th class="text-end">Осталось оплатить</th></tr></thead>
     <tbody>
       {% for inv in overdue %}
       <tr onclick="window.location='{% url 'invoice_edit' inv.pk %}'" style="cursor:pointer">
         <td>{{ inv.number }}</td><td>{{ inv.customer.name }}</td>
         <td class="text-danger">{{ inv.due_date|date:"d.m.Y" }}</td>
         <td class="text-end">{{ inv.calc_total|floatformat:2|intcomma }}</td>
-        <td class="text-end">{{ inv.paid_amount|floatformat:2|intcomma }}</td></tr>
+        <td class="text-end">{{ inv.row_debt.paid|floatformat:2|intcomma }}</td>
+        <td class="text-end fw-semibold">{{ inv.row_debt.left|floatformat:2|intcomma }}</td></tr>
+      {% endfor %}
+    </tbody></table></div>
+</div>
+{% endif %}
+
+{% if overdue_unclear %}
+<div class="card mt-3" id="overdue-unclear">
+  <div class="card-header bg-white fw-semibold"><i class="bi bi-question-circle me-1 text-warning"></i>Срок оплаты прошёл, требуется сверка</div>
+  <div class="card-body py-2 small text-muted">Был возврат денег или товара, корректировка или отмена заказа, и по документам не видно, должен ли покупатель. В просроченные такие счета не входят: проверьте их.</div>
+  <div class="table-responsive"><table class="table table-sm table-hover mb-0">
+    <thead class="table-light"><tr><th>№</th><th>Покупатель</th><th>Срок оплаты</th><th class="text-end">Сумма</th></tr></thead>
+    <tbody>
+      {% for inv in overdue_unclear %}
+      <tr onclick="window.location='{% url 'invoice_edit' inv.pk %}'" style="cursor:pointer">
+        <td>{{ inv.number }}</td><td>{{ inv.customer.name }}</td><td>{{ inv.due_date|date:"d.m.Y" }}</td>
+        <td class="text-end">{{ inv.calc_total|floatformat:2|intcomma }}</td></tr>
       {% endfor %}
     </tbody></table></div>
 </div>

@@ -145,21 +145,33 @@ class InvoiceQrTests(InvoiceQrBase):
         self.fresh(paid).post()
         self.assertNoQr()
 
-    def test_partial_refund_raises_the_debt(self):
-        """«Оплачено» счёта возврат не уменьшает — QR по нему был бы неверным."""
-        paid = self.pay_invoice(1000)
-        refund = self.refund(300, (paid, 300))
-        self.doc.refresh_from_db()
-        self.assertEqual(self.doc.paid_amount, D("1000.00"))
-        text = self.assertQr(300)
-        self.assertIn("Оплачено: 700,00", text)
-        self.fresh(refund).unpost()
-        self.assertNoQr()
+    def test_refund_is_not_a_new_debt(self):
+        """Решение владельца 23.12.2026: возврат денег сам по себе долга не создаёт. За что вернули и ждать ли новую
+        оплату, в базе не записано — QR-кода нет ни на возвращённую сумму, ни на полную."""
+        for amount in (300, 1000):
+            paid = self.pay_invoice(1000)
+            refund = self.refund(amount, (paid, amount))
+            self.doc.refresh_from_db()
+            self.assertEqual(self.doc.paid_amount, D("1000.00"))        # прежний показатель не меняется
+            text = self.assertNoQr()
+            self.assertIn("Всего к оплате: 1 000,00", text)             # первоначальный счёт, без догадок
+            self.assertNotIn("Оплачено", text)
+            self.assertEqual((self.debt().state, self.debt().reasons), (debts.UNKNOWN, (debts.REFUND,)))
+            self.fresh(refund).unpost()
+            self.assertIn("Оплачено", self.assertNoQr())                # возврат отменили — счёт снова оплачен
+            self.fresh(refund).delete()
+            self.fresh(paid).unpost()
 
-    def test_full_refund_is_unpaid_again(self):
+    def test_refund_together_with_the_goods_closes_the_invoice(self):
         paid = self.pay_invoice(1000)
+        shipment = self.ship(self.cp, 1000, invoice=self.doc)
+        back = self.customer_return(self.cp, 1000)
+        QuerySet(type(back)).filter(pk=back.pk).update(shipment=shipment)
         self.refund(1000, (paid, 1000))
-        self.assertNotIn("Оплачено", self.assertQr(1000))
+        text = self.assertNoQr()
+        for part in ("Возвращено товара на сумму: 1 000,00", "Осталось оплатить: 0,00", "Оплата по счёту не требуется"):
+            self.assertIn(part, text)
+        self.assertEqual(self.card(), ("В счёте не будет QR-кода: задолженности по счёту нет.", False))
 
     def test_draft_refund_does_not_count(self):
         paid = self.pay_invoice(1000)
@@ -172,7 +184,7 @@ class InvoiceQrTests(InvoiceQrBase):
         self.pay_invoice(400)
         self.refund(100, (paid, 100))
         self.assertQr(600)
-        self.assertQr(100, second)
+        self.assertNoQr(second)
 
     def test_same_print_twice(self):
         self.pay_invoice(400)
@@ -212,8 +224,11 @@ class UnknownDebtTests(InvoiceQrBase):
         self.assertEqual((debt.state, debt.reasons, debt.left), (debts.UNKNOWN, (reason,), 0))
         note, warn = self.card()
         self.assertTrue(warn)
-        self.assertEqual(note, "В счёте не будет QR-кода: задолженность по счёту нельзя определить точно. "
-                               f"Проверьте расчёты: {debts.HINTS[reason]}.")
+        self.assertEqual(note, "В счёте не будет QR-кода: требуется сверка расчётов.")
+        card = self.client.get(reverse("invoice_edit", args=[self.doc.pk]))
+        self.assertContains(card, f"<li>{debts.HINTS[reason]}</li>", html=True)     # причина — над документом
+        self.assertNotIn(debts.HINTS[reason], text)                                 # но не в печатной форме
+        self.assertNotIn("сверк", text.lower())
 
     def test_refund_without_its_payment(self):
         self.pay_invoice(1000)

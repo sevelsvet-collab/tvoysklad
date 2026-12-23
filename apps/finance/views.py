@@ -23,6 +23,7 @@ from apps.core.permissions import RoleRequiredMixin, role_required
 from apps.core.protection import concurrent_reason, protected_reason
 from apps.sales.models import Invoice
 
+from . import debt as debts
 from . import payment_keys, refunds, settlements
 from .forms import (
     AccountBalanceForm, AccountCorrectionForm, AccountForm, PaymentForm, RefundRowFormSet, RefundSourcesForm,
@@ -32,6 +33,12 @@ from .models import Account, AccountCorrection, LegacyRefund, Payment, RefundAll
 from .services import PaymentError
 
 MONEY_ROLES = [roles.ROLE_ADMIN, roles.ROLE_ACCOUNTANT, roles.ROLE_MANAGER]
+NOTHING_TO_PAY = {
+    debts.PAID: "уже оплачен полностью",
+    debts.OVERPAID: "уже оплачен полностью",
+    debts.CLOSED: "закрыт с учётом возврата товара или отмены заказа",
+    debts.FREE: "на нулевую сумму",
+}
 
 
 # ---------- Счета и кассы ----------
@@ -282,7 +289,26 @@ class PaymentCreateView(PaymentEditBase, CreateView):
         partner = self.request.GET.get("partner")  # предзаполнение из карточки контрагента
         if partner:
             initial["counterparty"] = partner
+        invoice = self.source_invoice
+        if invoice is not None:
+            initial.update(organization=invoice.organization, counterparty=invoice.customer, invoice=invoice,
+                           account=Account.get_default(organization=invoice.organization),
+                           settlement_purpose=Payment.PURPOSE_CUSTOMER_PAYMENT, amount=None,
+                           purpose=f"Оплата по счёту № {invoice.number} от {invoice.date:%d.%m.%Y}")
         return initial
+
+    @cached_property
+    def source_invoice(self):
+        """Счёт из адреса (?invoice=…): реквизиты платежа заполняются, сумма — нет. Так открывает форму карточка
+        счёта, по которому требуется сверка: сколько получено, знает только сотрудник."""
+        number = _number(self.request.GET.get("invoice"))
+        if self.kind != Payment.KIND_IN or not number:
+            return None
+        return Invoice.objects.filter(pk=number, status=Invoice.STATUS_ISSUED).select_related(
+            "organization", "customer").first()
+
+    def get_context_data(self, **kwargs):
+        return super().get_context_data(**kwargs) | {"source_invoice": self.source_invoice}
 
     def get_form(self, form_class=None):
         form = super().get_form(form_class)
@@ -433,18 +459,23 @@ def _create_invoice_payment(request, pk, account_kind, token, what, source, back
             transaction.set_rollback(True)              # ключ не израсходован: платёж не создан
             messages.error(request, "Сначала заведите организацию в настройках")
             return redirect(reverse("invoice_edit", args=[pk]) + source.query)     # как раньше
-        remaining = invoice.total - invoice.paid_amount
-        if remaining <= 0:
-            # нулевой платёж «на всякий случай» не создаём; переплату можно
-            # оформить вручную обычным входящим платежом
+        debt = invoice.debt
+        if not debt.owed:
+            # нулевой платёж «на всякий случай» и сомнительную сумму не подставляем; что бухгалтер
+            # знает точнее программы, оформляется вручную обычным входящим платежом
             transaction.set_rollback(True)
-            messages.info(request, f"{invoice} уже оплачен полностью — неоплаченного остатка нет. "
-                                   "Если нужна оплата сверх суммы счёта, создайте входящий платёж вручную")
-            return redirect(reverse("invoice_edit", args=[pk]) + source.query)     # как раньше
+            if debt.unknown:
+                messages.warning(request, f"{what.capitalize()} не создан: по счёту требуется сверка — "
+                                          f"{'; '.join(debt.hints)}. Если деньги действительно получены, создайте "
+                                          "входящий платёж вручную и укажите фактическую сумму")
+            else:
+                messages.info(request, f"{invoice} {NOTHING_TO_PAY[debt.state]} — неоплаченного остатка нет. "
+                                       "Если нужна оплата сверх суммы счёта, создайте входящий платёж вручную")
+            return redirect(back)
         payment = Payment.objects.create(
             kind=Payment.KIND_IN, organization=invoice.organization,
             account=account, counterparty=invoice.customer, invoice=invoice,
-            amount=remaining,
+            amount=debt.left,
             purpose=f"Оплата по счёту № {invoice.number} от {invoice.date:%d.%m.%Y}",
             settlement_purpose=Payment.PURPOSE_CUSTOMER_PAYMENT,     # счёт — продажа
         )

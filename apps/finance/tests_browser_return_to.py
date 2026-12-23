@@ -66,9 +66,10 @@ class ReturnToInvoiceBrowserTests(BrowserWorld):
     def close(self, page):
         self.click_and_wait(page, page.get_by_role("link", name="Закрыть"))
 
-    def assertOnInvoice(self, page, invoice, paid):
+    def assertOnInvoice(self, page, invoice, received, state):
         self.assertEqual(page.url, self.live_server_url + reverse("invoice_edit", args=[invoice.pk]))
-        self.assertIn(f"Оплачено:{paid}", digits(page.locator("body").inner_text()))
+        self.assertEqual(page.locator("#invoice-state").inner_text(), state)
+        self.assertIn(f"Поступило{received}₽", digits(page.locator("#invoice-money").inner_text()))
 
     def test_save_post_and_close_returns_to_invoice_with_payment(self):
         self.open("invoice_edit", self.invoice_a.pk)
@@ -77,7 +78,7 @@ class ReturnToInvoiceBrowserTests(BrowserWorld):
         self.save(page, "save_post")
         self.assertIn("проведён", page.locator(".alert").first.inner_text())
         self.close(page)
-        self.assertOnInvoice(page, self.invoice_a, "1200,00₽(Оплачен)")
+        self.assertOnInvoice(page, self.invoice_a, "1200,00", "Оплачен")
         self.invoice_a.refresh_from_db()
         self.assertEqual(self.invoice_a.paid_amount, Decimal("1200.00"))
         self.assertNoPageProblems()
@@ -98,7 +99,7 @@ class ReturnToInvoiceBrowserTests(BrowserWorld):
         payment.refresh_from_db()
         self.assertEqual((payment.amount, payment.status), (Decimal("100.00"), "posted"))
         self.close(page)
-        self.assertOnInvoice(page, self.invoice_b, "100,00₽(Частично)")
+        self.assertOnInvoice(page, self.invoice_b, "100,00", "Оплачен частично")
         self.assertNoPageProblems()
 
     def test_two_tabs_return_to_their_own_invoices(self):
@@ -110,8 +111,8 @@ class ReturnToInvoiceBrowserTests(BrowserWorld):
         self.save(second, "save_post")
         self.close(first)
         self.close(second)
-        self.assertOnInvoice(first, self.invoice_a, "0,00₽(Неоплачен)")
-        self.assertOnInvoice(second, self.invoice_b, "300,00₽(Оплачен)")
+        self.assertOnInvoice(first, self.invoice_a, "0,00", "Не оплачен")
+        self.assertOnInvoice(second, self.invoice_b, "300,00", "Оплачен")
         self.assertNoPageProblems()
 
     def test_opened_from_list_closes_to_same_list(self):

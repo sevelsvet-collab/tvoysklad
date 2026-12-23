@@ -12,6 +12,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from apps.core.models import SubmitToken
+from apps.finance import debt
 from apps.finance.models import Payment
 from apps.partners.models import Counterparty
 from apps.sales.models import Invoice
@@ -389,7 +390,8 @@ class StartTests(ViewsBase):
         self.assertContains(page, "Поступило <b>100,00 ₽</b>, возвращено <b>30,00 ₽</b>")
         self.assertContains(page, ">70,00 ₽</b>")
         self.assertContains(page, "оплата подтверждена")
-        self.assertContains(page, "поступило 100,00 ₽ · возвращено 30,00 ₽ · осталось 70,00 ₽")
+        self.assertContains(page, "поступило 100,00 ₽ · возвращено 30,00 ₽")
+        self.assertContains(page, "Требуется сверка")         # счёт: возврат денег не равен новому долгу
         self.assertNotContains(page, "оплачено 100,00")       # прежнее «Оплачено» в заказе не показывается
         for removed in ("К заказам не относится", "Отнести возврат", "под вопросом", "refunds/link"):
             self.assertNotContains(page, removed)
@@ -426,13 +428,14 @@ class StartTests(ViewsBase):
         order = self.linked_order(paid=100)
         self.refund(30, (order.paid_by, 30))
         page = self.as_user(self.manager).get(reverse("invoice_edit", args=[order.invoice.pk]))
-        self.assertContains(page, 'id="invoice-money"')
-        self.assertContains(page, "Поступило 100,00 ₽ · возвращено 30,00 ₽ · осталось оплаты <b class=\"\">70,00 ₽</b>")
-        self.assertRegex(page.content.decode(), r"Оплачено: <b>100[.,]00 ₽</b>")      # прежний показатель не изменился
-        self.assertNotContains(page, 'id="invoice-old-refunds"')
+        self.assertContains(page, "Поступило <b>100,00 ₽</b> · возвращено денег <b>30,00 ₽</b> · осталось оплатить "
+                                  '<b id="invoice-left">не определено</b>')
+        self.assertContains(page, 'id="invoice-review"')
+        self.assertContains(page, debt.HINTS[debt.REFUND])
+        self.assertNotContains(page, debt.HINTS[debt.OLD_REFUND])
         self.old_refund(5)
-        self.assertContains(self.as_user(self.manager).get(reverse("invoice_edit", args=[order.invoice.pk])),
-                            'id="invoice-old-refunds"')
+        page = self.as_user(self.manager).get(reverse("invoice_edit", args=[order.invoice.pk]))
+        self.assertContains(page, debt.HINTS[debt.OLD_REFUND])
 
 
 class TransitionViewTests(ViewsBase):

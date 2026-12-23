@@ -17,6 +17,7 @@ from apps.core.listing import FilteredListMixin, delete_action, document_filters
 from apps.core.models import SubmitToken
 from apps.core.permissions import RoleRequiredMixin, role_required
 from apps.core.protection import concurrent_reason, protected_reason
+from apps.finance.debt import invoice_debt
 from apps.inventory.services import StockError
 
 from . import invoice_copy, invoice_links
@@ -66,20 +67,19 @@ class InvoiceListView(FilteredListMixin, RoleRequiredMixin, ListView):
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
         _zero = Decimal("0")
+        totals = {inv.pk: sum((line.total for line in inv.lines.all()), _zero) for inv in ctx["invoices"]}
+        debts = invoice_debt(ctx["invoices"], totals)       # тот же расчёт, что у карточки, QR-кода и платежа
         for inv in ctx["invoices"]:
-            total = sum((line.total for line in inv.lines.all()), _zero)
+            total, inv.row_debt = totals[inv.pk], debts[inv.pk]
             shipped = sum(
                 sum((line.total for line in s.lines.all()), _zero)
                 for s in inv.shipments.all() if s.status == "posted"
             )
             inv.row_total = total
             inv.row_shipped = shipped
-            inv.row_unpaid = max(_zero, total - inv.paid_amount)
-            if total > 0:
-                inv.row_paid_pct = int(min(100, float(inv.paid_amount / total * 100)))
-                inv.row_shipped_pct = int(min(100, float(shipped / total * 100)))
-            else:
-                inv.row_paid_pct = inv.row_shipped_pct = 0
+            inv.row_unpaid = inv.row_debt.left
+            inv.row_paid_pct = inv.row_debt.percent
+            inv.row_shipped_pct = int(min(100, float(shipped / total * 100))) if total > 0 else 0
         return ctx
 
 
@@ -291,14 +291,16 @@ class InvoiceUpdateView(InvoiceEditBase, UpdateView):
                 "bank": payment_keys.issue(self.request.user, self.object, Account.KIND_BANK),
                 "cash": payment_keys.issue(self.request.user, self.object, Account.KIND_CASH),
             }
-            # поступило / возвращено / осталось — из платежей и распределений; «Оплачено» не меняется
-            from apps.finance import refunds
-
-            ctx["invoice_money"] = refunds.invoice_money([self.object])[self.object.pk]
+            # состояние расчётов — из базы, а не из присланной формы: одно для карточки, QR-кода и платежа
+            stored = Invoice.objects.get(pk=self.object.pk) if self.request.method == "POST" else self.object
+            ctx["debt"] = debt = stored.debt
             # какая сумма будет в QR-коде печатного счёта и почему его может не быть
             from apps.documents.views import qr_state
 
-            ctx["qr"] = qr_state(self.object)
+            ctx["qr"] = qr_state(stored, debt)
+            if debt.unknown:            # сумму подставить нельзя: обычная форма платежа, сумму вводит сотрудник
+                ctx["manual_payment_url"] = (reverse("payment_create_in") + return_to.query_for(return_to.nest(
+                    "invoice", self.object.pk, self.return_to.value)) + f"&invoice={self.object.pk}")
         return ctx
 
 

@@ -85,7 +85,7 @@
         {% for invoice in invoices %}
         <li class="list-group-item d-flex flex-wrap gap-2 align-items-center">
           <a href="{% url 'invoice_edit' invoice.pk %}">{{ invoice }}</a>
-          <span class="small text-muted">{{ invoice.total|floatformat:2|intcomma }} ₽ · поступило {{ invoice.money.received|floatformat:2|intcomma }} ₽{% if invoice.money.refunded %} · возвращено {{ invoice.money.refunded|floatformat:2|intcomma }} ₽{% endif %} · осталось {{ invoice.money.left|floatformat:2|intcomma }} ₽</span>
+          <span class="small text-muted">{{ invoice.total|floatformat:2|intcomma }} ₽ · {% with debt=invoice.row_debt %}поступило {{ debt.received|floatformat:2|intcomma }} ₽{% if debt.refunded %} · возвращено {{ debt.refunded|floatformat:2|intcomma }} ₽{% endif %} · {% if debt.owed %}к оплате {{ debt.left|floatformat:2|intcomma }} ₽{% elif debt.unknown %}<span class="badge text-bg-warning">{{ debt.title }}</span>{% else %}{{ debt.title|lower }}{% endif %}{% endwith %}</span>
           {% if can_edit and not order.work_started %}
           <form method="post" action="{% url 'order_invoice_unlink' order.pk %}" class="m-0 ms-auto">{% csrf_token %}
             <input type="hidden" name="invoice" value="{{ invoice.pk|unlocalize }}"><button type="submit" class="btn btn-sm btn-link text-danger p-0">Отвязать</button></form>

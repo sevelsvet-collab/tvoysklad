@@ -158,7 +158,7 @@ class AllocationTests(RefundTestCase):
         paid = self.paid(100, invoice=invoice)
         self.refund(40, (paid, 40))
         invoice.refresh_from_db()
-        self.assertEqual((invoice.paid_amount, invoice.payment_status_display), (D("100.00"), "Оплачен"))
+        self.assertEqual((invoice.paid_amount, invoice.payment_status_display), (D("100.00"), "Требуется сверка"))
         self.assertEqual(services.paid_amount_differences(), [])
 
     def test_new_posted_refund_must_be_allocated_fully(self):

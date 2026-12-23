@@ -16,7 +16,7 @@ from apps.core import submit_once
 from apps.core.listing import ChoiceFilter, FilteredListMixin, PeriodFilter, TextFilter
 from apps.core.models import SubmitToken
 from apps.core.permissions import RoleRequiredMixin, role_required
-from apps.finance import refunds as finance_refunds
+from apps.finance.debt import invoice_debt
 from apps.finance.views import MONEY_ROLES
 from apps.tasks.access import ORDER_ROLES, viewer_for
 from apps.tasks.models import TaskEvent
@@ -156,9 +156,9 @@ class OrderDetailView(RoleRequiredMixin, TemplateView):
         total, unknown = lines_total(lines)
         invoices = [link.invoice for link in order.invoice_links.select_related("invoice").prefetch_related(
             "invoice__lines")]
-        money = finance_refunds.invoice_money(invoices)     # чистый остаток, не прежнее «Оплачено»
+        debts = invoice_debt(invoices)      # тот же расчёт, что в карточке счёта
         for invoice in invoices:
-            invoice.money = money[invoice.pk]
+            invoice.row_debt = debts[invoice.pk]
         all_tasks = order.tasks.all()
         tasks = list(all_tasks.filter(viewer.visible_q()).select_related("assignee", "order").order_by("-pk"))
         started = {}

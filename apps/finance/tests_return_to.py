@@ -107,7 +107,8 @@ class FromInvoiceTests(ReturnBase):
         close = close_url(self.client.get(posted["Location"]))
         self.assertEqual(close, self.invoice_url(self.invoice_a))
         invoice_page = self.client.get(close)
-        self.assertContains(invoice_page, "Оплачено: <b>400,00 ₽</b> (Частично)", html=False)
+        self.assertContains(invoice_page, "Поступило <b>400,00 ₽</b>", html=False)
+        self.assertContains(invoice_page, ">Оплачен частично</span>", html=False)
 
     def test_validation_error_keeps_return(self):
         response, payment = self.order_from(self.invoice_a)

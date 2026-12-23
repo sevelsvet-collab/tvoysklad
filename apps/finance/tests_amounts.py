@@ -318,7 +318,8 @@ class PaymentFromInvoiceTests(FinanceBase):
     def test_fully_paid_invoice_gives_message_instead_of_zero_payment(self):
         self.payment(100)
         response = press_payment(self.client, self.invoice.pk)
-        self.assertRedirects(response, reverse("invoice_edit", args=[self.invoice.pk]), fetch_redirect_response=False)
+        # бухгалтер карточку счёта не открывает: ответ — в списке платежей, где он его увидит
+        self.assertRedirects(response, reverse("payment_list"), fetch_redirect_response=False)
         texts = [str(m) for m in get_messages(response.wsgi_request)]
         self.assertTrue(any("уже оплачен полностью — неоплаченного остатка нет" in text for text in texts), texts)
         self.assertEqual(Payment.objects.count(), 1)

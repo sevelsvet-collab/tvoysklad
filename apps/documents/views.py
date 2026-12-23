@@ -161,17 +161,23 @@ def _invoice_payment_context(invoice, with_qr=False):
     return context, total
 
 
-def qr_state(invoice):
+QR_NOTES = {
+    debts.UNKNOWN: "требуется сверка расчётов",
+    debts.FREE: "сумма счёта — ноль",
+    debts.PAID: "счёт оплачен полностью",
+    debts.OVERPAID: "счёт переплачен",
+    debts.CLOSED: "задолженности по счёту нет",
+}
+
+
+def qr_state(invoice, debt=None):
     """Что будет в счёте с QR-кодом — для сотрудника: {"left": сумма QR или None, "note": почему QR-кода нет,
-    "warn": нужно ли внимание, "hints": что проверить}. Правила — те же, что у самой печатной формы."""
-    debt = debts.invoice_debt([invoice])[invoice.pk]
-    state = {"left": None, "note": "", "warn": False, "hints": [], "partial": debt.state == debts.PARTIAL}
-    if debt.state == debts.UNKNOWN:
-        state.update(warn=True, hints=debt.hints, note="задолженность по счёту нельзя определить точно")
-    elif debt.state == debts.FREE:
-        state["note"] = "сумма счёта — ноль"
-    elif debt.state in (debts.PAID, debts.OVERPAID):
-        state["note"] = "счёт оплачен полностью" if debt.state == debts.PAID else "счёт переплачен"
+    "warn": нужно ли внимание, "hints": что проверить}. Правила — те же, что у самой печатной формы. debt — если
+    расчёт по счёту уже есть."""
+    debt = debt or invoice.debt
+    state = {"left": None, "note": "", "warn": False, "hints": [], "partial": debt.owed and debt.left < debt.total}
+    if not debt.owed:
+        state.update(note=QR_NOTES[debt.state], warn=debt.unknown, hints=debt.hints)
     elif missing := missing_bank_details(invoice.organization):
         state.update(warn=True, note="в карточке организации не заполнены: " + ", ".join(missing))
     else:

@@ -4,8 +4,10 @@ from unittest import mock
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
+from django.db import connection
 from django.db.models import QuerySet
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
@@ -170,10 +172,21 @@ class OverdueTests(TestCase):
         self.assertNotIn(paid.pk, [inv.pk for inv in services.overdue_invoices()])
 
     def test_one_page_of_invoices_is_not_a_query_each(self):
-        for day in range(1, 6):
+        self._invoice(-1)
+        with CaptureQueriesContext(connection) as one:
+            self.assertEqual(len(services.overdue_invoices()), 1)
+        for day in range(2, 7):
             self._invoice(-day)
+            self._invoice(-day, paid=1000)
+        with self.assertNumQueries(len(one)):
+            self.assertEqual(len(services.overdue_invoices()), 6)
+
+    def test_paid_invoices_cost_nothing_more(self):
+        """Оплаченные счета без возвратов отсеиваются до подробного расчёта."""
+        for day in range(1, 6):
+            self._invoice(-day, paid=1000)
         with self.assertNumQueries(3):
-            self.assertEqual(len(services.overdue_invoices()), 5)
+            self.assertEqual(services.past_due(), ([], []))
 
 
 class OverdueRefundTests(RefundWorld, TestCase):
@@ -185,7 +198,8 @@ class OverdueRefundTests(RefundWorld, TestCase):
         paid = self.paid(1000, invoice=invoice)
         self.assertEqual(services.overdue_invoices(), [])
         self.refund(300, (paid, 300))
-        self.assertEqual(services.overdue_invoices(), [])
+        late, unclear = services.past_due()
+        self.assertEqual((late, [inv.pk for inv in unclear]), ([], [invoice.pk]))       # ждать ли оплату, неизвестно
 
 
 class ReportViewsTests(TestCase):

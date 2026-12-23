@@ -48,7 +48,8 @@ class Invoice(models.Model):
     """Счёт покупателю — основа цепочки продажи. Остатки не двигает.
 
     Статус проведения: черновик → выставлен. Оплата подтягивается из модуля 5
-    (paid_amount), отгрузка — из связанных проведённых отгрузок.
+    (paid_amount — сумма проведённых поступлений; сколько осталось оплатить — debt),
+    отгрузка — из связанных проведённых отгрузок.
     """
 
     STATUS_DRAFT = "draft"
@@ -247,19 +248,23 @@ class Invoice(models.Model):
         total = Decimal("0")
         for shipment in self.shipments.filter(status="posted"):
             total += shipment.total
+    @property
+    def debt(self):
+        """Расчёты по счёту: состояние, поступило, возвращено, осталось оплатить (apps/finance/debt.py). Для многих
+        счетов — debt.invoice_debt(счета): число запросов от их количества не зависит."""
+        from apps.finance import debt
+
+        return debt.invoice_debt([self])[self.pk]
+
         return total
 
     @property
     def payment_status(self):
-        if self.paid_amount <= 0:
-            return "not_paid"
-        if self.paid_amount < self.total:
-            return "partial"
-        return "paid"
+        return self.debt.state
 
     @property
     def payment_status_display(self):
-        return {"not_paid": "Не оплачен", "partial": "Частично", "paid": "Оплачен"}[self.payment_status]
+        return self.debt.title
 
     @property
     def related_docs(self):

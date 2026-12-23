@@ -175,7 +175,7 @@ class Pair:
         if self.difference == 0 and not self.closed:
             notes.append("Справочная разница равна нулю, но расчёты не закрыты: это не означает, что всё оплачено.")
         if self.invoiced:
-            notes.append(f"Справочно, счета покупателю: выставлено {money(self.invoiced)}, оплачено по счетам "
+            notes.append(f"Справочно, счета покупателю: выставлено {money(self.invoiced)}, поступило по счетам "
                          f"{money(self.invoice_paid)}, отгружено по счетам {money(self.invoice_shipped)}. "
                          "Счёт сам по себе задолженность не создаёт.")
         if self.closed:

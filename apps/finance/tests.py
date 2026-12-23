@@ -109,13 +109,17 @@ class InvoiceToPaymentTests(TestCase):
         product = Product.objects.create(name="Товар", unit=unit)
         invoice = Invoice.objects.create(
             organization=self.org, warehouse=self.wh, customer=self.customer,
-            status=Invoice.STATUS_ISSUED, paid_amount=Decimal("300"),
+            status=Invoice.STATUS_ISSUED,
         )
         invoice.lines.create(product=product, quantity=1, price=1000, vat_rate="none")
+        Payment.objects.create(             # остаток считается по платежам, а не по полю «Оплачено»
+            kind=Payment.KIND_IN, organization=self.org, counterparty=self.customer, invoice=invoice, amount=300,
+            account=Account.objects.create(organization=self.org, name="Касса", kind=Account.KIND_CASH),
+            settlement_purpose=Payment.PURPOSE_CUSTOMER_PAYMENT).post()
 
         resp = press_payment(self.client, invoice.pk)
         self.assertEqual(resp.status_code, 302)
-        payment = Payment.objects.get(invoice=invoice)
+        payment = Payment.objects.get(invoice=invoice, status="draft")
         self.assertEqual(payment.kind, Payment.KIND_IN)
         self.assertEqual(payment.amount, Decimal("700.00"))  # 1000 - 300 уже оплачено
         self.assertEqual(payment.counterparty, self.customer)

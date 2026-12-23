@@ -20,8 +20,9 @@
          data-unsaved-note="Копируется сохранённый счёт: несохранённые изменения в копию не попадут. Чтобы попали — сохраните счёт и нажмите «Копировать» ещё раз."><i class="bi bi-files me-1"></i>Копировать</a>
       {# создание связанных документов несёт место возврата счёта: «Закрыть» созданного — в этот счёт, а из него — туда же, куда ведёт его «Закрыть» #}
       <button type="submit" form="doc-action" formaction="{% url 'invoice_to_shipment' object.pk %}{{ return_query }}" class="btn btn-outline-success btn-sm"><i class="bi bi-truck me-1"></i>Создать отгрузку</button>
-      <button type="submit" form="doc-action" formaction="{% url 'invoice_to_payment' object.pk %}{{ return_query }}" name="payment_key" value="{{ payment_keys.bank }}" class="btn btn-outline-success btn-sm" title="Оплата на расчётный счёт"><i class="bi bi-bank me-1"></i>Входящий платёж</button>
-      <button type="submit" form="doc-action" formaction="{% url 'invoice_to_cash_order' object.pk %}{{ return_query }}" name="payment_key" value="{{ payment_keys.cash }}" class="btn btn-outline-success btn-sm" title="Приём наличных в кассу"><i class="bi bi-cash-stack me-1"></i>Приходный ордер</button>
+      {# нечего или неизвестно сколько платить — кнопки выключены; сервер проверяет то же самое сам #}
+      <button type="submit" form="doc-action" formaction="{% url 'invoice_to_payment' object.pk %}{{ return_query }}" name="payment_key" value="{{ payment_keys.bank }}" class="btn btn-outline-success btn-sm" title="Оплата на расчётный счёт{% if not debt.owed %}: {{ debt.title|lower }}{% endif %}"{% if not debt.owed %} disabled{% endif %}><i class="bi bi-bank me-1"></i>Входящий платёж</button>
+      <button type="submit" form="doc-action" formaction="{% url 'invoice_to_cash_order' object.pk %}{{ return_query }}" name="payment_key" value="{{ payment_keys.cash }}" class="btn btn-outline-success btn-sm" title="Приём наличных в кассу{% if not debt.owed %}: {{ debt.title|lower }}{% endif %}"{% if not debt.owed %} disabled{% endif %}><i class="bi bi-cash-stack me-1"></i>Приходный ордер</button>
       <div class="dropdown d-inline-block ms-1">
         <button class="btn btn-outline-secondary btn-sm dropdown-toggle" type="button" data-bs-toggle="dropdown"><i class="bi bi-printer me-1"></i>Печать</button>
         <ul class="dropdown-menu">
@@ -42,7 +43,8 @@
     {% endif %}
   </div>
   {% if form.non_field_errors %}<div class="alert alert-danger">{{ form.non_field_errors }}</div>{% endif %}
-  {% include "documents/_lines_error.html" with what="Счёт" %}
+  {% include "documents/_lines_error.html" with what="Счёт" post_verb="выставлен" %}
+  {% if debt.unknown %}{% include "sales/_invoice_review.html" %}{% endif %}
   {% invoice_order object as linked_order %}{% if linked_order %}
   <div class="small mb-2" id="invoice-order"><i class="bi bi-clipboard-check me-1 text-muted"></i>Заказ: <a href="{% url 'order_detail' linked_order.pk %}">{{ linked_order }} — {{ linked_order.title }}</a></div>
   {% endif %}
@@ -99,9 +101,8 @@
       {% include "documents/_line_table.html" with serial_mode="pick-optional" show_stock=True show_price=True show_vat=True show_discount=True price_source="sale" replace_price=True free_action="выставить счёт" no_outer_card=True %}
       {% if object %}
       <div class="d-flex flex-wrap column-gap-4 row-gap-1 px-3 py-2 border-top text-muted small">
-        <div>Оплачено: <b>{{ object.paid_amount|floatformat:2 }} ₽</b> ({{ object.payment_status_display }})</div>
-        {% if invoice_money %}{% include "sales/_invoice_money.html" with money=invoice_money %}{% endif %}
-        {% if qr %}<div id="invoice-qr"{% if qr.warn %} class="text-warning-emphasis"{% endif %}>{% include "documents/_qr_note.html" %}</div>{% endif %}
+        {% if debt %}{% include "sales/_invoice_money.html" %}{% endif %}
+        {% if qr %}<div id="invoice-qr"{% if qr.warn %} class="text-warning-emphasis"{% endif %}>{% include "documents/_qr_note.html" with hints_above=True %}</div>{% endif %}
         <div>Отгружено на: <b>{{ object.shipped_amount|floatformat:2 }} ₽</b></div>
       </div>
       {% endif %}

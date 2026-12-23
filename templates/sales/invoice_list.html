@@ -31,7 +31,7 @@
             <th data-col="total"   class="text-end">Сумма</th>
             <th data-col="due_date">План. дата оплаты</th>
             <th data-col="paid"    class="text-end">Оплачено</th>
-            <th data-col="unpaid"  class="text-end">Не оплачено</th>
+            <th data-col="unpaid"  class="text-end">Осталось оплатить</th>
             <th data-col="shipped" class="text-end">Отгружено</th>
             <th data-col="comment">Комментарий</th>
             <th data-col="status"{% sort_aria "status" %}>{% sort_link "status" "Статус" %}</th>
@@ -56,18 +56,25 @@
               {% if inv.due_date %}{{ inv.due_date|date:"d.m.Y" }}{% else %}—{% endif %}
             </td>
             <td data-col="paid" class="text-end">
-              {% if inv.paid_amount %}
+              {# поступило, возвращено и состояние расчётов — разные величины (apps/finance/debt.py) #}
+              {% with debt=inv.row_debt %}
+              {% if debt.received %}
                 <span class="{% if inv.row_paid_pct >= 100 %}text-success fw-semibold{% endif %}">
-                  {{ inv.paid_amount|floatformat:2|intcomma }}
+                  {{ debt.received|floatformat:2|intcomma }}
                 </span>
-                <div class="progress mt-1" style="height:3px;min-width:50px;">
+                {% if debt.refunded %}<div class="text-muted" style="font-size:11px;">возвращено {{ debt.refunded|floatformat:2|intcomma }}</div>{% endif %}
+                {% if not debt.unknown %}<div class="progress mt-1" style="height:3px;min-width:50px;">
                   <div class="progress-bar bg-success" style="width:{{ inv.row_paid_pct }}%"></div>
-                </div>
-              {% else %}<span class="text-muted">—</span>{% endif %}
+                </div>{% endif %}
+              {% elif not debt.unknown %}<span class="text-muted">—</span>{% endif %}
+              {% if debt.unknown %}<div><span class="badge text-bg-warning" title="Проверьте: {{ debt.hints|join:'; ' }}">Требуется сверка</span></div>
+              {% elif debt.state == "closed" %}<div class="text-muted" style="font-size:11px;">задолженности нет</div>{% endif %}
+              {% endwith %}
             </td>
             <td data-col="unpaid" class="text-end">
               {% if inv.row_unpaid %}
                 <span class="text-danger">{{ inv.row_unpaid|floatformat:2|intcomma }}</span>
+              {% elif inv.row_debt.unknown %}<span class="text-muted">не определено</span>
               {% else %}<span class="text-success">—</span>{% endif %}
             </td>
             <td data-col="shipped" class="text-end">
@@ -112,7 +119,7 @@
     {key:'total',        label:'Сумма',               def:true,  available:true},
     {key:'due_date',     label:'План. дата оплаты',   def:false, available:true},
     {key:'paid',         label:'Оплачено',            def:true,  available:true},
-    {key:'unpaid',       label:'Не оплачено',         def:false, available:true},
+    {key:'unpaid',       label:'Осталось оплатить',   def:false, available:true},
     {key:'shipped',      label:'Отгружено',           def:true,  available:true},
     {key:'comment',      label:'Комментарий',         def:false, available:true},
     {key:'status',       label:'Статус',              def:true,  available:true},

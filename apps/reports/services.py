@@ -44,7 +44,8 @@ from django.utils import timezone
 
 from apps.catalog.models import Product
 from apps.core.constants import DOC_POSTED, line_total
-from apps.finance.models import Payment
+from apps.finance.debt import invoice_debt
+from apps.finance.models import Payment, RefundAllocation
 from apps.inventory import costing
 from apps.inventory.models import StockMovement
 from apps.sales.models import CustomerReturn, CustomerReturnLine, Invoice, InvoiceLine, Shipment, ShipmentLine
@@ -308,31 +309,46 @@ def cashflow_by_month(months=6):
 
 
 def overdue_invoices(limit=None):
-    """Выставленные счета с прошедшим сроком, по которым поступило меньше суммы счёта: [Invoice с calc_total].
+    """Выставленные счета с прошедшим сроком и подтверждённой задолженностью: [Invoice с calc_total и row_debt]."""
+    return past_due(limit)[0]
+
+
+def past_due(limit=None):
+    """Выставленные счета, срок оплаты которых прошёл: (просроченные, требующие сверки) — в каждом списке не больше
+    limit самых давних. Сколько осталось оплатить и можно ли это утверждать, решает apps/finance/debt.py.
 
     Сумма — та же, что печатается в счёте: строки округлены до копейки по отдельности (line_total). Сложить её
     в запросе нельзя: база складывает неокруглённые строки, и оплаченный счёт с дробным количеством оставался
     в списке из-за долей копейки. Поэтому запрос отбирает счета, а суммы считает программа.
 
-    Возврат денег покупателю счёт просроченным не делает: обычно вместе с деньгами вернули и товар."""
+    Возврат денег счёт просроченным не делает: будет ли новая оплата, неизвестно — такой счёт попадает во второй
+    список. Оплаченный счёт без возвратов подробно не считается: задолженности по нему быть не может."""
     dates = Invoice.objects.filter(status=Invoice.STATUS_ISSUED, due_date__isnull=False, due_date__lt=timezone.localdate())
     found = list(dates.order_by("due_date", "pk").values_list("pk", "paid_amount"))
-    late = {}
+    late, unclear = [], []
     for start in range(0, len(found), OVERDUE_CHUNK):
         part = found[start:start + OVERDUE_CHUNK]
+        ids = [pk for pk, _ in part]
         totals = defaultdict(lambda: Decimal("0"))
-        for pk, quantity, price, discount in InvoiceLine.objects.filter(
-                invoice__in=[pk for pk, _ in part]).order_by().values_list("invoice_id", "quantity", "price", "discount"):
+        for pk, quantity, price, discount in InvoiceLine.objects.filter(invoice__in=ids).order_by().values_list(
+                "invoice_id", "quantity", "price", "discount"):
             totals[pk] += line_total(quantity, price, discount)
-        late.update((pk, totals[pk]) for pk, paid in part if totals[pk] > paid)
-        if limit and len(late) >= limit:
+        refunded = set(RefundAllocation.objects.filter(
+            source__invoice__in=ids, refund__status=DOC_POSTED).values_list("source__invoice_id", flat=True))
+        ids = [pk for pk, paid in part if totals[pk] > paid or pk in refunded]
+        invoices = Invoice.objects.select_related("customer").in_bulk(ids)
+        ids = [pk for pk in ids if pk in invoices]
+        debts = invoice_debt([invoices[pk] for pk in ids], totals)
+        for pk in ids:
+            invoice, debt = invoices[pk], debts[pk]
+            invoice.calc_total, invoice.row_debt = totals[pk], debt
+            if debt.owed:
+                late.append(invoice)
+            elif debt.unknown and debt.received - debt.refunded < debt.total:
+                unclear.append(invoice)
+        if limit and len(late) >= limit and len(unclear) >= limit:
             break
-    ids = list(late)[:limit]
-    invoices = Invoice.objects.select_related("customer").in_bulk(ids)
-    for pk in ids:
-        if pk in invoices:
-            invoices[pk].calc_total = late[pk]
-    return [invoices[pk] for pk in ids if pk in invoices]
+    return late[:limit], unclear[:limit]
 
 
 # ---------- вспомогательное ----------

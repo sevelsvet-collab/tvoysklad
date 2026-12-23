@@ -1,0 +1,8 @@
+{% comment %}
+«Требуется сверка»: сумму к оплате программа не называет — почему и что делать (apps/finance/debt.py). Видит только
+сотрудник. Ожидает: debt, manual_payment_url.
+{% endcomment %}
+<div class="alert alert-warning py-2" id="invoice-review" role="status"><b>Требуется сверка расчётов.</b> Проверьте:
+  <ul class="mb-1">{% for hint in debt.hints %}<li>{{ hint }}</li>{% endfor %}</ul>
+  <div class="small">Пока это не ясно, в счёте нет QR-кода, платёж не заполняется сам, а в просроченные счёт не попадает. Если деньги действительно получены, <a class="alert-link" href="{{ manual_payment_url }}">создайте входящий платёж вручную</a>.</div>
+</div>

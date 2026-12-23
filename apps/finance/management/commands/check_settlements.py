@@ -64,7 +64,7 @@ class Command(BaseCommand):
                     f"корректировки без стороны {len(item.unsided_corrections)} "
                     f"(итог {money(item.unsided)}); разница {money(item.difference)} — {_state(item)}")
                 if item.invoiced:
-                    out(f"        справочно: выставлено счетов {money(item.invoiced)}, оплачено по счетам "
+                    out(f"        справочно: выставлено счетов {money(item.invoiced)}, поступило по счетам "
                         f"{money(item.invoice_paid)}, отгружено по счетам {money(item.invoice_shipped)}")
 
         documents = [(item, doc) for item in pairs for doc in item.unallocated_docs]
