@@ -63,6 +63,87 @@
     var ts = root.querySelector('.total-sum'); if (ts) ts.textContent = money(totalSum);
     var tq = root.querySelector('.total-qty'); if (tq) tq.textContent = qtyFmt(totalQty);
     var tc = root.querySelector('.total-count'); if (tc) tc.textContent = count;
+    showFreeRows(root);
+    showVatNotice(root);
+  }
+
+  // Номера показанных строк с товаром, для которых test(tr) — истина
+  function rowNumbers(root, test) {
+    var found = [], number = 0;
+    root.querySelectorAll('.line-row').forEach(function (tr) {
+      if (!isActiveRow(tr) || !rowHasProduct(tr)) return;
+      number += 1;
+      if (test(tr)) found.push(number);
+    });
+    return found;
+  }
+  function rowsTitle(numbers) {
+    return (numbers.length === 1 ? 'строке ' : 'строках ') + numbers.join(', ');
+  }
+
+  // ---------- Строки с нулевой стоимостью (счёт, отгрузка) ----------
+
+  // Черновик с ними сохраняется, выставить счёт или провести отгрузку нельзя — те же правила,
+  // что на сервере (apps/core/line_rules.py). Не изменённая строка проведённого документа
+  // не пересматривается.
+  function freeProblem(tr) {
+    var price = tr.querySelector('.line-price');
+    if (!price || price.value.trim() === '') return '';        // пустая цена: своя подсказка, сервер её не примет
+    if (num(price) === 0) return 'Цена 0 ₽ — укажите цену';
+    if (discountPercent(tr) >= 100) return 'Скидка 100 % — строка бесплатная';
+    var sum = rowBase(tr) * (1 - discountPercent(tr) / 100);
+    if (num(tr.querySelector('.line-qty')) > 0 && sum >= 0 && sum <= 0.005) return 'Сумма после округления — 0,00 ₽';
+    return '';
+  }
+  function savedUnchanged(tr) {
+    var mark = tr.querySelector('.line-num');
+    if (!rowIsSaved(tr) || !mark.dataset.savedValues) return false;
+    var saved = mark.dataset.savedValues.split('|').map(parseFloat);
+    return num(tr.querySelector('.line-qty')) === saved[0] && num(tr.querySelector('.line-price')) === saved[1] &&
+      Math.abs(discountPercent(tr) - saved[2]) < 0.0005;
+  }
+  function freeRow(root, tr) {
+    return root.dataset.posted && savedUnchanged(tr) ? '' : freeProblem(tr);
+  }
+  function showFreeRows(root) {
+    if (!root.dataset.freeAction) return;
+    root.querySelectorAll('.line-row').forEach(function (tr) {
+      var text = isActiveRow(tr) && rowHasProduct(tr) ? freeRow(root, tr) : '';
+      var note = tr.querySelector('.line-free-note');
+      tr.classList.toggle('table-warning', !!text && !tr.classList.contains('table-danger'));
+      if (!text) { if (note) note.remove(); return; }
+      if (!note) {
+        note = document.createElement('div');
+        note.className = 'line-free-note text-danger small mt-1';
+        tr.querySelector('.line-price').parentElement.appendChild(note);
+      }
+      if (note.textContent !== text) note.textContent = text;
+    });
+    var rows = rowNumbers(root, function (tr) { return !!freeRow(root, tr); });
+    var summary = root.querySelector('[data-free-summary]');
+    summary.classList.toggle('d-none', !rows.length);
+    if (!rows.length) { summary.classList.replace('alert-danger', 'alert-warning'); return; }
+    summary.textContent = 'Нулевая стоимость в ' + rowsTitle(rows) + '. ' + (root.dataset.posted
+      ? 'Документ уже проведён — с такими изменениями он не сохранится: укажите цену.'
+      : 'Черновик сохранить можно, ' + root.dataset.freeAction + ' — нет, пока не указана цена.');
+  }
+
+  // Кнопка, которая всё равно получит отказ, форму не отправляет: введённое остаётся на странице,
+  // причина — перед глазами. Сервер проверяет то же самое сам.
+  function guardFreeRows(root) {
+    var form = root.closest('form');
+    if (!form || !root.dataset.freeAction) return;
+    form.addEventListener('click', function (e) {
+      var button = e.target.closest && e.target.closest('button[type=submit]');
+      if (!button || button.form !== form || button.name !== 'action') return;
+      if (!root.dataset.posted && button.value !== 'save_post') return;
+      if (!rowNumbers(root, function (tr) { return !!freeRow(root, tr); }).length) return;
+      e.preventDefault();
+      e.stopPropagation();
+      var summary = root.querySelector('[data-free-summary]');
+      summary.classList.replace('alert-warning', 'alert-danger');
+      summary.scrollIntoView({ block: 'center' });
+    }, true);
   }
 
   // ---------- НДС из организации документа ----------
@@ -90,12 +171,53 @@
     if (vatSel && rate) vatSel.value = rate;
   }
 
-  // Сменили организацию — пересчитываем ставки во всех строках
+  // Сохранённая строка с тем же товаром: цена, скидка и ставка НДС в ней — уже данные документа
+  function rowIsSaved(tr) {
+    var mark = tr.querySelector('.line-num');
+    var product = tr.querySelector('.line-product');
+    return !!(mark && mark.dataset.savedProduct && product && product.value === mark.dataset.savedProduct);
+  }
+
+  // Организация сменилась, а в сохранённых строках ставки прежние: программа их не меняет —
+  // показывает, что не сходится, и предлагает заменить по кнопке
+  function showVatNotice(root) {
+    var notice = root.querySelector('[data-vat-notice]');
+    if (!notice) return;
+    var select = document.querySelector('[name=' + (root.dataset.orgField || 'organization') + ']');
+    var org = orgVat(root);
+    var changed = !!root.dataset.savedOrg && !!select && select.value !== root.dataset.savedOrg;
+    var rows = !changed ? [] : rowNumbers(root, function (tr) {
+      var vat = tr.querySelector('select[name$="-vat_rate"]');
+      return rowIsSaved(tr) && !!vat && (vat.value === 'none') === !!org.charges;
+    });
+    notice.classList.toggle('d-none', !rows.length);
+    if (!rows.length) { notice.textContent = ''; return; }
+    notice.textContent = org.charges
+      ? 'Новая организация выставляет НДС, а в ' + rowsTitle(rows) + ' указано «Без НДС». Программа ставки не меняла — проверьте их. '
+      : 'Новая организация не выставляет НДС, а в ' + rowsTitle(rows) + ' указана ставка НДС. Так документ не сохранится: выберите «Без НДС» или верните прежнюю организацию. ';
+    var button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn btn-link btn-sm p-0 align-baseline';
+    button.textContent = org.charges ? 'Поставить ставки товаров' : 'Поставить «Без НДС»';
+    button.addEventListener('click', function () {
+      root.querySelectorAll('.line-row').forEach(function (tr) {
+        if (!isActiveRow(tr) || !rowIsSaved(tr)) return;
+        var vat = tr.querySelector('select[name$="-vat_rate"]');
+        if ((vat.value === 'none') !== !!org.charges) return;
+        setRowVat(tr, lineVat(root, tr.querySelector('.ac').dataset.productVat));
+        vat.dispatchEvent(new Event('change', { bubbles: true }));       // для защиты несохранённых изменений
+      });
+      recalc(root);
+    });
+    notice.appendChild(button);
+  }
+
+  // Сменили организацию — ставки новых строк берутся по ней, сохранённые не меняются
   function applyOrgVat(root) {
     var org = orgVat(root);
     root.dataset.defaultVat = org.charges ? org.rate : 'none';
     root.querySelectorAll('.line-row').forEach(function (tr) {
-      if (!isActiveRow(tr)) return;
+      if (!isActiveRow(tr) || rowIsSaved(tr)) return;
       var ac = tr.querySelector('.ac');
       var productVat = ac && ac.dataset.productVat;
       setRowVat(tr, rowHasProduct(tr) ? lineVat(root, productVat) : root.dataset.defaultVat);
@@ -256,7 +378,7 @@
   // прежнего товара — и сохранённая, и введённая вручную — к новому не относится.
   // Берётся цена нового товара из того же источника, что и при выборе; 0 в карточке
   // не отличается от «цена не указана» — тогда поле пустое и подсказка: цену вводит
-  // пользователь, в том числе 0. Пустую цену не принимает сервер.
+  // пользователь. Пустую цену не принимает сервер, 0 — только в черновике.
   function priceIsKnown(value) {
     return value !== undefined && value !== null && String(value).trim() !== '' && !!parseFloat(value);
   }
@@ -271,7 +393,7 @@
     if (!price || hint) return;
     hint = document.createElement('div');
     hint.className = 'line-price-hint text-danger small mt-1';
-    hint.textContent = 'У товара не указана цена — введите цену (0 тоже можно)';
+    hint.textContent = 'У товара не указана цена — введите цену';
     price.insertAdjacentElement('afterend', hint);
   }
 
@@ -535,7 +657,7 @@
         if (qty && !parseFloat(qty.value)) qty.value = 1;
         // НДС: у неплательщика — «Без НДС», у плательщика — ставка товара
         ac.dataset.productVat = item.vat_rate || '';
-        setRowVat(tr, lineVat(root, item.vat_rate));
+        if (!rowIsSaved(tr)) setRowVat(tr, lineVat(root, item.vat_rate));     // тот же товар — прежняя ставка
         renderRowStock(tr, item.stock, item.available, item.unit);
         // как при вводе цены: скидка в рублях пересчитывается от новой суммы строки
         if (onBaseChange) onBaseChange(); else recalc(root);
@@ -614,6 +736,10 @@
     var addBtn = root.querySelector('.add-line');
     if (addBtn) addBtn.addEventListener('click', function () { addRow(root, true); });
     if (root.dataset.replacePrice === 'product') guardSubmit(root);
+    guardFreeRows(root);
+    root.addEventListener('change', function (e) {
+      if (e.target.name && /-vat_rate$/.test(e.target.name)) showVatNotice(root);
+    });
     ensureTrailingRow(root, false);
     recalc(root);
     refreshStocks(root);

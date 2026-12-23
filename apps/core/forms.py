@@ -2,6 +2,7 @@ from decimal import Decimal
 
 from django import forms
 
+from . import line_rules
 from .models import Organization, Warehouse, current_time
 
 DOC_FORM_ID = "doc-form"  # id основной формы документа: поля шапки стоят в заголовке страницы
@@ -113,7 +114,25 @@ class DocumentHeaderMixin:
         return cleaned
 
 
-class SkipEmptyLineMixin:
+class LineValuesMixin:
+    """Количество, цена и скидка строки — по правилам apps/core/line_rules.py. Сохранённая раньше строка с
+    недопустимыми значениями не мешает сохранить документ, пока её не меняют (проведение она остановит)."""
+
+    def clean(self):
+        cleaned = super().clean()
+        data = self.cleaned_data if cleaned is None else cleaned
+        if line_rules.values_changed(self):
+            problems = line_rules.value_problems(data.get("quantity"), data.get("price"), data.get("discount"))
+            for field, text in problems.items():
+                self.add_error(field, text)
+        return data
+
+
+class LineAdminForm(LineValuesMixin, forms.ModelForm):
+    """Строка документа в административной панели."""
+
+
+class SkipEmptyLineMixin(LineValuesMixin):
     """Строка табличной части без выбранного товара считается пустой и не сохраняется.
 
     Нужно, чтобы внизу документа всегда «жила» пустая строка для ввода (как в МойСклад),
@@ -124,6 +143,9 @@ class SkipEmptyLineMixin:
         super().__init__(*args, **kwargs)
         if "discount" in self.fields:
             self.fields["discount"].required = False
+        for name, text in (("quantity", "Введите количество"), ("price", "Введите цену")):
+            if name in self.fields:
+                self.fields[name].error_messages["required"] = text
 
     def clean_discount(self):
         return self.cleaned_data.get("discount") or Decimal("0")

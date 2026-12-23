@@ -1,5 +1,7 @@
 from django.contrib import admin
 
+from apps.core.forms import LineAdminForm
+
 from .admin_guard import ReadOnlyAdmin, StockDocumentAdmin
 from .models import (
     AdjustmentLine,
@@ -27,6 +29,7 @@ class StockBalanceAdmin(ReadOnlyAdmin):
 
 class TransferLineInline(admin.TabularInline):
     model = TransferLine
+    form = LineAdminForm
     extra = 0
 
 
@@ -38,6 +41,7 @@ class TransferAdmin(StockDocumentAdmin):
 
 class AdjustmentLineInline(admin.TabularInline):
     model = AdjustmentLine
+    form = LineAdminForm
     extra = 0
 
 

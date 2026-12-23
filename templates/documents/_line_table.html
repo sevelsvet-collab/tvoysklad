@@ -1,4 +1,4 @@
-{% comment %}Табличная часть документа. serial_mode: enter (приход) / pick (расход) / pick-optional (счёт). Ожидает: formset, show_price, show_vat, show_discount, show_stock (по умолч. True), price_source, warehouse_field. replace_price=True — при замене товара цена берётся у нового товара (счёт, отгрузка).{% endcomment %}
+{% comment %}Табличная часть документа. serial_mode: enter (приход) / pick (расход) / pick-optional (счёт). Ожидает: formset, show_price, show_vat, show_discount, show_stock (по умолч. True), price_source, warehouse_field. replace_price=True — при замене товара цена берётся у нового товара (счёт, отгрузка). free_action — чего нельзя сделать с бесплатными строками («выставить счёт», «провести отгрузку»); не задано — нулевая цена разрешена (apps/core/line_rules.py).{% endcomment %}
 <div class="doc-lines{% if not no_outer_card %} card{% endif %}"
      data-warehouse-field="{{ warehouse_field|default:'warehouse' }}"
      data-stock-url="{% url 'api_product_stock' %}"
@@ -6,9 +6,14 @@
      data-org-field="{{ org_field|default:'organization' }}"
      data-org-vat="{{ org_vat_json|default:'{}' }}"
      data-serial-mode="{{ serial_mode|default:'' }}"
+     data-saved-org="{% if object.pk %}{{ form.initial.organization|default:'' }}{% endif %}"
      data-serials-url="{% url 'api_serials_available' %}"{% if replace_price %}
-     data-replace-price="product"{% endif %}>
+     data-replace-price="product"{% endif %}{% if free_action %}
+     data-free-action="{{ free_action }}" data-posted="{% if object.is_posted %}1{% endif %}"{% endif %}>
   <div class="card-body p-0">
+    {# заполняет doc-lines.js: бесплатные строки и ставки НДС после смены организации #}
+    {% if free_action %}<div class="alert alert-warning m-2 py-2 small d-none" data-free-summary role="status"></div>{% endif %}
+    {% if show_vat %}<div class="alert alert-warning m-2 py-2 small d-none" data-vat-notice role="status"></div>{% endif %}
     {{ formset.management_form }}
     {% if formset.non_form_errors %}<div class="alert alert-danger m-2">{{ formset.non_form_errors }}</div>{% endif %}
     <div class="table-responsive">
@@ -29,10 +34,10 @@
         <tbody class="lines-body">
           {% for form in formset %}
             {# удалённая до ошибки строка остаётся удалённой и не показывается: она не сохранится #}
-            <tr class="line-row{% if form.DELETE.value %} d-none{% endif %}">
+            <tr class="line-row{% if form.DELETE.value %} d-none{% elif form.errors %} table-danger{% endif %}">
               {% include "documents/_line_cells.html" with show_stock=show_stock %}
             </tr>
-            {% if form.errors and not form.DELETE.value %}<tr><td colspan="10" class="text-danger small">{% for text in form.non_field_errors %}<div>{{ text }}</div>{% endfor %}{% for field in form %}{% for text in field.errors %}<div>{{ field.label }}: {{ text }}</div>{% endfor %}{% endfor %}</td></tr>{% endif %}
+            {% if form.errors and not form.DELETE.value %}<tr class="line-errors"><td colspan="10" class="text-danger small">{% for text in form.non_field_errors %}<div>{{ text }}</div>{% endfor %}{% for field in form %}{% for text in field.errors %}<div>{{ field.label }}: {{ text }}</div>{% endfor %}{% endfor %}</td></tr>{% endif %}
           {% endfor %}
         </tbody>
         <tfoot class="table-light">

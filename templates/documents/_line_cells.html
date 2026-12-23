@@ -4,7 +4,8 @@
 {% endcomment %}
 {% load l10n %}
 {% localize off %}
-<td class="line-num text-center text-muted align-middle" style="width:30px;"></td>
+{# сохранённая строка: её товар и ставка НДС — программа сама их не меняет (doc-lines.js) #}
+<td class="line-num text-center text-muted align-middle" style="width:30px;"{% if form.instance.pk %} data-saved-product="{{ form.initial.product }}" data-saved-values="{{ form.initial.quantity }}|{{ form.initial.price }}|{{ form.initial.discount }}"{% endif %}></td>
 <td style="min-width:240px;">
   {{ form.id }}
   {% comment %}

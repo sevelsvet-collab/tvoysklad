@@ -1,5 +1,6 @@
 from django.contrib import admin
 
+from apps.core.forms import LineAdminForm
 from apps.inventory.admin_guard import StockDocumentAdmin
 
 from .models import Receipt, ReceiptLine, SupplierReturn, SupplierReturnLine
@@ -7,6 +8,7 @@ from .models import Receipt, ReceiptLine, SupplierReturn, SupplierReturnLine
 
 class ReceiptLineInline(admin.TabularInline):
     model = ReceiptLine
+    form = LineAdminForm
     extra = 0
 
 
@@ -19,6 +21,7 @@ class ReceiptAdmin(StockDocumentAdmin):
 
 class SupplierReturnLineInline(admin.TabularInline):
     model = SupplierReturnLine
+    form = LineAdminForm
     extra = 0
 
 

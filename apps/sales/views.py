@@ -9,7 +9,7 @@ from django.utils.functional import cached_property
 from django.views.decorators.http import require_POST
 from django.views.generic import CreateView, ListView, UpdateView
 
-from apps.core import return_to, roles, submit_once
+from apps.core import line_rules, return_to, roles, submit_once
 from apps.core.based_on import create_based_on, create_return
 from apps.core.bulk import InvalidIds, bulk_delete_view, parse_ids, refuse_ids, selected_ids
 from apps.core.document_edit import LineDocumentMixin
@@ -328,6 +328,8 @@ def invoice_post(request, pk):
         messages.error(request, str(exc))
     else:
         messages.success(request, f"{invoice} — выставлен")
+        if empty := line_rules.empty_note(invoice):
+            messages.warning(request, empty)
     return redirect(invoice_return_to(request, pk).card_url("invoice_edit", pk))
 
 
@@ -433,6 +435,9 @@ def invoice_to_shipment(request, pk):
         messages.error(request, "Отгрузка не создана: счёт удалён другим пользователем")
         return redirect("invoice_list" if request.user.has_role(*SALES_ROLES) else "shipment_list")
     messages.success(request, f"Создана отгрузка № {shipment.number} — проверьте и проведите")
+    for note in (line_rules.free_note(shipment), line_rules.vat_note(shipment)):
+        if note:
+            messages.warning(request, note)
     return redirect(reverse("shipment_edit", args=[shipment.pk])
                     + return_to.query_for(return_to.created_from(request, "invoice", invoice.pk)))
 
@@ -558,6 +563,8 @@ def shipment_post(request, pk):
     try:
         shipment.post()
         messages.success(request, f"{shipment} — проведена")
+        if empty := line_rules.empty_note(shipment):
+            messages.warning(request, empty)
     except Exception as exc:  # noqa: BLE001
         messages.error(request, f"Не удалось провести: {exc}")
     return redirect(shipment_return_to(request, pk).card_url("shipment_edit", pk))

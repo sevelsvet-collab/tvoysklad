@@ -61,7 +61,7 @@ class LinePriceOnSaveTests(TestCase):
                 values.update({"lines-0-product": str(self.unpriced.pk), "lines-0-price": ""})
                 response = self.client.post(url, {**values, "action": "save"})
                 self.assertEqual(response.status_code, 200)
-                self.assertIn("Цена: Обязательное поле", html(response))
+                self.assertIn("Цена: Введите цену", html(response))
                 self.assertEqual(self.lines(doc), [(self.old.pk, Decimal("3"), Decimal("95.50"))])
 
     def test_explicit_zero_price_is_saved(self):

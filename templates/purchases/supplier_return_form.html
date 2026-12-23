@@ -15,6 +15,7 @@
     {% include "documents/_doc_toolbar.html" with post_url_name="supplier_return_post" unpost_url_name="supplier_return_unpost" delete_url_name="supplier_return_delete" list_url=list_url %}
   </div>
   {% if form.non_field_errors %}<div class="alert alert-danger">{{ form.non_field_errors }}</div>{% endif %}
+  {% include "documents/_lines_error.html" with what="Возврат" %}
   {% if object.receipt %}
     <div class="alert alert-light border py-2 small">На основании приёмки
       <a href="{% url 'receipt_edit' object.receipt.pk %}">№ {{ object.receipt.number }}</a></div>

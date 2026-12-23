@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError
@@ -75,6 +76,8 @@ class Invoice(models.Model):
     status = models.CharField("Статус", max_length=16, choices=STATUS_CHOICES, default=STATUS_DRAFT)
     paid_amount = models.DecimalField("Оплачено", max_digits=15, decimal_places=2, default=0)
     created_at = models.DateTimeField(auto_now_add=True)
+
+    FORBID_FREE_LINES = True            # счёт с бесплатными строками не выставляется (core/line_rules.py)
 
     objects = InvoiceQuerySet.as_manager()
 
@@ -168,8 +171,10 @@ class Invoice(models.Model):
             super().save(*args, **kwargs)
 
     def _check_status_change(self, fields):
-        """Возврат выставленного счёта в черновики — для любого пути записи статуса. Прежний статус берётся
+        """Возврат выставленного счёта в черновики и выставление — для любого пути записи статуса. Прежний статус берётся
         из базы под блокировкой строки счёта: объект в памяти мог устареть."""
+        from apps.core import line_rules
+
         from . import invoice_links
 
         if not self.pk or self._state.adding or (fields is not None and "status" not in fields):
@@ -179,6 +184,26 @@ class Invoice(models.Model):
         stored = Invoice.objects.filter(pk=self.pk).values_list("status", flat=True).get()
         if stored == self.STATUS_ISSUED and self.status != self.STATUS_ISSUED:
             invoice_links.check_unpost([self.pk])
+        elif stored != self.STATUS_ISSUED and self.status == self.STATUS_ISSUED:
+            line_rules.check(self, "выставить счёт", forbid_free=True)
+
+    @contextmanager
+    def editing(self):
+        """Правка сохранённого счёта вместе со строками: строка счёта блокируется, статус — из базы (форма
+        могла быть открыта давно). У выставленного новые и изменённые строки проверяются, как при
+        выставлении; отказ — StockError и откат всей правки."""
+        from apps.core import line_rules
+
+        from . import invoice_links
+
+        with transaction.atomic():
+            if not invoice_links.lock([self.pk]):
+                raise invoice_links.InvoiceRefused("Счёт уже удалён другим пользователем")
+            self.status = Invoice.objects.filter(pk=self.pk).values_list("status", flat=True).get()
+            before = line_rules.snapshot(self) if self.is_posted else None
+            yield self.is_posted
+            if before is not None:
+                line_rules.check(self, "сохранить выставленный счёт", before, forbid_free=True)
 
     def delete(self, *args, **kwargs):
         """Со связанными платежами и отгрузками счёт не удаляется (invoice_links.InvoiceInUse)."""
@@ -338,6 +363,8 @@ class Shipment(PostableMixin, models.Model):
     torg12_basis = models.TextField("Основание в ТОРГ-12 (вручную)", null=True, blank=True)
     status = models.CharField("Статус", max_length=16, choices=DOC_STATUS_CHOICES, default=DOC_DRAFT)
     created_at = models.DateTimeField(auto_now_add=True)
+
+    FORBID_FREE_LINES = True            # отгрузка с бесплатными строками не проводится (core/line_rules.py)
 
     objects = ShipmentQuerySet.as_manager()
 

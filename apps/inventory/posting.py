@@ -660,6 +660,9 @@ class PostableMixin:
     BASIS_FIELDS = ()
     # Поля, от которых зависит серия номера: при их записи номер регистрируется заново
     NUMBERING_FIELDS = ("number", "organization")
+    # Строки с нулевой стоимостью не проводятся (отгрузка; правила строк — apps/core/line_rules.py)
+    FORBID_FREE_LINES = False
+    _lines_before = None        # строки проведённого документа до правки — внутри editing()
 
     def numbering_scope(self):
         """Разделение серии номеров внутри организации и года (у оприходований и списаний — вид)."""
@@ -856,6 +859,7 @@ class PostableMixin:
         документа и товаров. Перепроведение выполняется один раз, при выходе
         из блока.
         """
+        from apps.core import line_rules
         from apps.inventory import services
 
         fields = [*stock_fields(type(self)), *identity_fields(type(self))]
@@ -882,8 +886,10 @@ class PostableMixin:
             if posted:
                 locked = self._stock_products() | {pk for pk in products if pk}
                 services.lock_products(locked)
-            previous = getattr(self, EDITING, False)
+            previous, lines_before = getattr(self, EDITING, False), self._lines_before
             setattr(self, EDITING, posted)
+            if posted and not previous:         # вложенная правка сравнивается с началом внешней
+                self._lines_before = line_rules.snapshot(self)
             try:
                 # строки проведённого документа меняются только здесь (правило 10)
                 with _document_scope(self, locked, writes=True) if posted else nullcontext():
@@ -897,6 +903,7 @@ class PostableMixin:
                 raise
             finally:
                 setattr(self, EDITING, previous)
+                self._lines_before = lines_before
 
     def change_organization(self, organization):
         """Смена организации сохранённого документа; проведённый перепроводится
@@ -1049,6 +1056,7 @@ class PostableMixin:
         организации (документ из неё уходит) и новой; любой отказ откатывает
         всё: документ, движения, номера, покрытия, себестоимость и остатки.
         """
+        from apps.core import line_rules
         from apps.inventory import transition
 
         transition.require_ready()
@@ -1064,6 +1072,10 @@ class PostableMixin:
                 f"Документ не проведён: {what}. Сохраните документ (проведённый — через форму или "
                 "editing()) или загрузите его заново"
             )
+        # Строки проведённого документа вне editing() не меняются (правило 10) — перепроведение без правки
+        # их не пересматривает; внутри editing() проверяются новые и изменённые.
+        if not self.is_posted or self._lines_before is not None:
+            line_rules.check(self, "провести документ", self._lines_before, self.FORBID_FREE_LINES)
         # строки этого документа пишет и само проведение: возврат покупателя
         # запоминает строку отгрузки и резервную стоимость (правило 10)
         with _document_scope(self, products, writes=True):

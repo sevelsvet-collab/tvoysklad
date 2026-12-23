@@ -13,7 +13,7 @@ from django.shortcuts import redirect
 from apps.inventory.posting import PostableMixin
 from apps.inventory.services import StockError
 
-from . import submit_once
+from . import line_rules, submit_once
 
 
 class LineDocumentMixin:
@@ -39,6 +39,8 @@ class LineDocumentMixin:
         ctx = super().get_context_data(**kwargs)
         if "formset" not in ctx:
             ctx["formset"] = self.get_formset(self.request.POST or None)
+        if ctx["formset"].is_bound:
+            ctx["line_error_rows"] = line_rules.error_rows(ctx["formset"])
         ctx["submit_token"] = self.new_submit_token()
         # НДС строк берётся из организации документа. Карту ставок всех фирм
         # отдаём в JS — при смене организации ставки в строках пересчитываются.
@@ -58,20 +60,18 @@ class LineDocumentMixin:
             return obj.organization
         return None
 
-    def _apply_organization_vat(self, formset):
-        """Неплательщик НДС не может выставить НДС: страхуем на сервере,
-        даже если в строке вручную оставили 20%."""
-        org = self._document_organization()
-        if org is None or org.charges_vat:
-            return
-        field_names = {f.name for f in formset.model._meta.fields}
-        if "vat_rate" in field_names:
-            formset.model.objects.filter(**{formset.fk.name: self.object}).update(vat_rate="none")
+    def _check_lines(self, formset):
+        """Правила строк, которые зависят от самого документа (apps/core/line_rules.py): ошибки — у строк.
+        Возвращает номера строк, где ставка заменена на «Без НДС»."""
+        if self.object.pk and self.object.is_posted and getattr(self.object, "FORBID_FREE_LINES", False):
+            line_rules.forbid_free_rows(formset)
+        return line_rules.apply_vat(formset, self._document_organization())
 
     def form_valid(self, form):
         self.object = form.save(commit=False)
         formset = self.get_formset(self.request.POST)
         formset.instance = self.object
+        replaced = self._check_lines(formset) if formset.is_valid() else []
         if not formset.is_valid():
             if self.object.pk is None:
                 # Документа ещё нет: страница остаётся «новой» (кнопки провести,
@@ -80,7 +80,12 @@ class LineDocumentMixin:
             return self.render_to_response(self.get_context_data(form=form, formset=formset))
         try:
             with transaction.atomic():
-                return self._save_document(form, formset)
+                response = self._save_document(form, formset)
+                if replaced:
+                    messages.warning(self.request, (
+                        f"Ставка НДС в строках {', '.join(map(str, replaced))} заменена на «Без НДС»: организация "
+                        f"«{self.object.organization}» НДС не выставляет"))
+                return response
         except StockError as exc:
             # Проведённый документ нельзя изменить так: откатилось всё — шапка,
             # строки, движения. Форма остаётся с введёнными значениями.
@@ -109,7 +114,8 @@ class LineDocumentMixin:
             with self.object.editing(products=self._line_products(formset)) as was_posted:
                 self._write(formset)
         else:
-            self._write(formset)
+            with self.object.editing():         # счёт: статус — из базы, строки выставленного проверяются
+                self._write(formset)
 
         if was_posted:
             messages.success(self.request, f"{self.object} — сохранён и перепроведён")
@@ -117,6 +123,8 @@ class LineDocumentMixin:
             try:
                 self.object.post()
                 messages.success(self.request, f"{self.object} — проведён")
+                if empty := line_rules.empty_note(self.object):
+                    messages.warning(self.request, empty)
             except StockError as exc:
                 # черновик сохранён, проведение откатилось своей вложенной транзакцией
                 messages.error(self.request, f"Сохранено, но не проведено: {exc}")
@@ -145,7 +153,6 @@ class LineDocumentMixin:
         self.object.save()
         formset.instance = self.object
         formset.save()
-        self._apply_organization_vat(formset)
 
     def _line_products(self, formset):
         """Товары, которые форма запишет в строки. Их, как и товары строк и

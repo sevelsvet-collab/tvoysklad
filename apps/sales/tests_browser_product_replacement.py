@@ -288,7 +288,7 @@ class MissingPriceTests(ReplacementWorld):
                 self.assertEqual(self.total(), "0,00")
 
                 self.save()     # без цены не сохраняется
-                self.page.locator(".lines-body td.text-danger", has_text="Цена: Обязательное поле").wait_for()
+                self.page.locator(".lines-body td.text-danger", has_text="Цена: Введите цену").wait_for()
                 self.assertEqual(self.lines(doc), [(self.old.pk, Decimal("3"), Decimal("95.50"))])
 
                 row = self.row()

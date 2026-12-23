@@ -5,6 +5,7 @@ from decimal import Decimal
 
 from django.contrib.messages import get_messages
 from django.db import connection
+from django.db.models import QuerySet
 from django.test import Client, TestCase
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
@@ -780,7 +781,7 @@ class DeletionTests(ViewsBase):
         client, invoice = self.as_user(self.manager), self.order.invoice
         self.assertKept(client.post(reverse("invoice_delete", args=[invoice.pk])), invoice)
         self.assertKept(client.post(reverse("invoice_bulk_delete"), {"ids": [invoice.pk]}), invoice)
-        Invoice.objects.filter(pk=invoice.pk).update(status="draft")
+        QuerySet(Invoice).filter(pk=invoice.pk).update(status="draft")       # мимо правила: счёт оплачен
         self.as_user(self.boss).post(reverse("admin:sales_invoice_delete", args=[invoice.pk]), {"post": "yes"})
         self.assertTrue(Invoice.objects.filter(pk=invoice.pk).exists())
 

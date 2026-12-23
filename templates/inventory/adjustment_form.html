@@ -11,6 +11,7 @@
     {% include "documents/_doc_toolbar.html" with post_url_name="adjustment_post" unpost_url_name="adjustment_unpost" delete_url_name="adjustment_delete" list_url=list_url %}
   </div>
   {% if form.non_field_errors %}<div class="alert alert-danger">{{ form.non_field_errors }}</div>{% endif %}
+  {% include "documents/_lines_error.html" %}
   <div class="card mb-3">
     <div class="card-body">
       <div class="row g-3">

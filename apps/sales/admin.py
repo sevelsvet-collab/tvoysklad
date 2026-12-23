@@ -2,6 +2,7 @@ from django.contrib import admin, messages
 from django.db import transaction
 from django.http import HttpResponseRedirect
 
+from apps.core.forms import LineAdminForm
 from apps.inventory.admin_guard import StockDocumentAdmin
 
 from . import invoice_links
@@ -17,6 +18,7 @@ from .models import (
 
 class InvoiceLineInline(admin.TabularInline):
     model = InvoiceLine
+    form = LineAdminForm
     extra = 0
 
 
@@ -64,6 +66,7 @@ class InvoiceAdmin(admin.ModelAdmin):
 
 class ShipmentLineInline(admin.TabularInline):
     model = ShipmentLine
+    form = LineAdminForm
     extra = 0
 
 
@@ -78,6 +81,7 @@ class ShipmentAdmin(StockDocumentAdmin):
 
 class CustomerReturnLineInline(admin.TabularInline):
     model = CustomerReturnLine
+    form = LineAdminForm
     extra = 0
 
 

@@ -19,6 +19,7 @@ from datetime import timedelta
 
 from django.core import signing
 
+from apps.core import line_rules
 from apps.core.submit_once import KEEP
 
 from .forms import customers
@@ -77,6 +78,10 @@ def problems(source, lines):
     for number, line in enumerate(lines, start=1):
         if not line.product.is_active:
             found.append(f"Строка {number}: {archived_product(line.product)}")
+        free = line_rules.free_problem(line.quantity, line.price, line.discount)
+        if free:
+            found.append(f"Строка {number}: {free[1][:1].lower()}{free[1][1:]}. Черновик сохранится, но выставить "
+                         "счёт с такой строкой нельзя.")
     if source.organization.is_active and not source.organization.charges_vat \
             and any(line.vat_rate != "none" for line in lines):
         found.append(f"Организация «{source.organization}» сейчас не выставляет НДС: "
