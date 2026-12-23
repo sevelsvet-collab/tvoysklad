@@ -3,10 +3,9 @@ from collections import defaultdict
 from types import SimpleNamespace
 
 from apps.core.constants import DOC_POSTED
-from apps.finance import debt as debts
-from apps.finance import refunds
+from apps.finance.debt import FREE, OVERPAID, PAID, invoice_debt
 from apps.finance.models import Payment
-from apps.reports.services import overdue_invoices
+from apps.reports.services import past_due
 from apps.sales import invoice_links
 from apps.sales.models import CustomerReturnLine, Invoice, Shipment
 
@@ -25,17 +24,18 @@ def scan(world, out):
         for payment in Payment.objects.filter(invoice_id__in=ids).order_by("pk").values(
                 "invoice_id", "kind", "status", "settlement_purpose", "organization_id", "counterparty_id", "amount"):
             payments[payment["invoice_id"]].append(payment)
-        money = refunds.invoice_money(invoices)
+        for invoice in invoices:
+            invoice.lines = lines.get(invoice.pk, [])
+            invoice.total = total_of(invoice.lines)
+        debts = invoice_debt(invoices)              # тот же расчёт, что в карточке счёта, QR-коде и просроченных
         # что видит защита от удаления счёта: она спрашивается сама, правило здесь не повторяется
         guarded = defaultdict(set)
         for document in invoice_links.linked(ids):
             guarded[document.invoice_id].add(document._meta.model_name)
         shipments = _shipments(ids)
         for invoice in invoices:
-            invoice.lines = lines.get(invoice.pk, [])
-            invoice.total = total_of(invoice.lines)
             invoice.payments = payments.get(invoice.pk, [])
-            invoice.money = money[invoice.pk]
+            invoice.debt = debts[invoice.pk]
             invoice.guarded = guarded[invoice.pk]
             invoice.shipments = shipments.get(invoice.pk, [])
             _payments(out, invoice)
@@ -90,46 +90,60 @@ def _payments(out, invoice):
 
 
 def _debt(world, out, invoice):
-    pk, money = invoice.pk, invoice.money
-    if money.received or money.refunded:
+    pk, debt = invoice.pk, invoice.debt
+    net = debt.received - debt.refunded             # осталось у организации
+    if debt.received or debt.refunded:
         out.checked("D-REF-09")
-        if ZERO < abs(invoice.total - money.left) <= SMALL and money.left > 0:
+        if ZERO < abs(invoice.total - net) <= SMALL and net > 0:
             out.hit("D-REF-09", "invoice", pk)
-    if money.refunded:
+    if debt.refunded:
         out.checked("D-REF-07")
-        if invoice.paid != money.left:
+        if invoice.paid != net:
             out.hit("D-REF-07", "invoice", pk)
     goods = any(quantity > 0 for shipment in invoice.shipments if shipment.posted
                 for quantity in shipment.returned.values())
-    if money.received and (goods or money.refunded):
+    if debt.received and (goods or debt.refunded):
         out.checked("D-REF-10")
-        if goods and not money.refunded:
+        if goods and not debt.refunded:
             out.hit("D-REF-10", "invoice", pk, detail="товар вернули, деньги нет")
-        elif money.refunded and not goods:
+        elif debt.refunded and not goods:
             out.hit("D-REF-10", "invoice", pk, detail="деньги вернули, товар нет")
     if not invoice.issued:
         return
 
-    out.checked("D-REF-06")
-    out.checked("D-PRINT-05")
-    out.checked("D-PRINT-06")
-    reasons = debt_unknown(invoice)
-    if reasons:
+    for check_id in ("D-REF-06", "D-REF-11", "D-PRINT-05", "D-PRINT-06", "D-PRINT-11"):
+        out.checked(check_id)
+    _compare(out, invoice, net)
+    with_qr = invoice.organization_id in world.with_qr
+    if debt.unknown:
         out.hit("D-REF-06", "invoice", pk)
-        for reason in reasons:
+        for reason in debt.reasons:
             out.detail("D-REF-06", reason)
-    elif invoice.organization_id in world.with_qr:
-        if money.left >= invoice.total:
-            out.hit("D-PRINT-06", "invoice", pk, detail="переплачен" if money.left > invoice.total else "оплачен полностью")
-        elif money.left > 0:
+        if with_qr:
+            out.hit("D-PRINT-11", "invoice", pk)
+    elif with_qr and debt.owed:
+        if debt.left < invoice.total:
             out.hit("D-PRINT-05", "invoice", pk)
+    elif with_qr and debt.state != FREE:
+        out.hit("D-PRINT-06", "invoice", pk, detail=CLOSED_AS.get(debt.state, "товар возвращён или заказ отменён"))
 
 
-def debt_unknown(invoice):
-    """Почему задолженность по счёту нельзя назвать точно. Пусто — можно. Правило — то же, по которому
-    печатается QR-код счёта (apps/finance/debt.py)."""
-    return debts.unknown_reasons(invoice.total, invoice.money, any(
-        debts.foreign(payment, invoice.organization_id, invoice.customer_id) for payment in invoice.payments))
+CLOSED_AS = {PAID: "оплачен полностью", OVERPAID: "переплачен"}
+
+
+def _compare(out, invoice, net):
+    """Остаток по прежним правилам и по нынешнему. Раньше их было два: платёж из счёта, список и просроченные вычитали
+    «Оплачено», QR-код — ещё и прибавлял возвращённые деньги."""
+    debt, pk = invoice.debt, invoice.pk
+    by_paid, by_money = max(ZERO, invoice.total - invoice.paid), max(ZERO, invoice.total - net)
+    if by_paid == by_money == debt.left and not debt.unknown:
+        return
+    if not (by_paid or by_money):
+        return                                      # долга не было и нет: изменилось только пояснение
+    out.hit("D-REF-11", "invoice", pk, detail="теперь требуется сверка" if debt.unknown else
+            "остаток другой" if debt.owed else "задолженности больше нет")
+    if by_paid != by_money:
+        out.detail("D-REF-11", "раньше QR-код и платёж из счёта называли разные суммы")
 
 
 # ---------- отгрузки по счёту
@@ -211,8 +225,13 @@ def _terms(out, invoice, posted):
 # ---------- список просроченных
 
 def overdue(world, out):
-    """Счета из отчёта «Просроченные», у которых округлённая сумма уже оплачена."""
-    listed = {invoice.pk: invoice.paid_amount for invoice in overdue_invoices()}
+    """Счета из отчёта «Просроченные», у которых округлённая сумма уже оплачена, и счета, срок которых прошёл, а
+    задолженность не определена: в просроченные они не входят."""
+    late, unclear = past_due()
+    out.checked("D-PAY-14", len(late) + len(unclear))
+    for invoice in unclear:
+        out.hit("D-PAY-14", "invoice", invoice.pk)
+    listed = {invoice.pk: invoice.paid_amount for invoice in late}
     out.checked("D-PAY-02", len(listed))
     ids = sorted(listed)
     for start in range(0, len(ids), world.chunk):

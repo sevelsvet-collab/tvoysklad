@@ -123,6 +123,10 @@ class Data:
         return self.document("customer_return", *lines, day=day, **{"shipment": shipment, "org": shipment.organization,
                                                                     "party": shipment.customer} | fields)
 
+    def give_back_loose(self, party, *lines, **fields):
+        """Возврат, в котором отгрузка не указана."""
+        return self.document("customer_return", *lines, day=DAY + timedelta(days=5), party=party, **fields)
+
     # ---------- деньги
 
     def account(self, org=None):

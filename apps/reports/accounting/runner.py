@@ -38,9 +38,9 @@ STEPS = (
     Step("lost_rates", "документы без прежней ставки", documents.lost_rates, ("D-TAX-10",)),
     Step("invoices", "оплата и отгрузка счетов", invoices.scan, (
         "D-PAY-01", "D-PAY-03", "D-PAY-04", "D-PAY-06", "D-PAY-07", "D-PAY-08", "D-REF-06", "D-REF-07", "D-REF-09",
-        "D-REF-10", "D-PRINT-05", "D-PRINT-06", "D-SHIP-01", "D-SHIP-02", "D-SHIP-03", "D-SHIP-04", "D-SHIP-05",
+        "D-REF-10", "D-REF-11", "D-PRINT-05", "D-PRINT-06", "D-PRINT-11", "D-SHIP-01", "D-SHIP-02", "D-SHIP-03", "D-SHIP-04", "D-SHIP-05",
         "D-SHIP-06", "D-SHIP-07", "D-SHIP-08", "D-SHIP-09", "D-SHIP-12", "D-LINK-05", "D-TAX-09")),
-    Step("overdue", "просроченные счета", invoices.overdue, ("D-PAY-02",)),
+    Step("overdue", "просроченные счета", invoices.overdue, ("D-PAY-02", "D-PAY-14")),
     Step("payments", "платежи", links.payments, (
         "D-PAY-05", "D-PAY-09", "D-PAY-10", "D-PAY-11", "D-PAY-12", "D-PAY-13")),
     Step("money_back", "возвраты денег", links.money_back, (

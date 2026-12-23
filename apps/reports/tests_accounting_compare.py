@@ -31,10 +31,22 @@ def report(hits=(), population=(1, 2, 3, 4, 5), with_ids=True, day=1, failed=())
     return output.build(outcome, guard, started=moment, finished=moment, commit="0123abc", with_ids=with_ids, examples=5)
 
 
-# Что изменилось в версии 1.1 (БУХ-А.1): новый смысл — новое правило; номера прежние
-CHANGED = {"D-TAX-02", "D-PAY-08", "D-LINK-05", "D-BANK-06", "D-BANK-07", "D-PRINT-01", "D-PRINT-02", "D-PRINT-03",
-           "D-PRINT-04", "D-PRINT-05", "D-PRINT-06"}
-ADDED = {"D-CALC-09", "D-PRINT-10"}
+# Что изменилось после версии 1.0: новый смысл — новое правило; номера прежние. 1.1 — БУХ-А.1, 1.2 — БУХ-А.1.1
+RULES = dict.fromkeys(("D-TAX-02", "D-PAY-08", "D-LINK-05", "D-BANK-06", "D-BANK-07", "D-PRINT-01", "D-PRINT-02",
+                       "D-PRINT-03", "D-PRINT-04", "D-REF-06"), 2) | {"D-PRINT-05": 3, "D-PRINT-06": 3}
+RULES_1_1 = {key: 2 for key in RULES if key != "D-REF-06"}
+CHANGED = set(RULES)
+ADDED_1_2 = {"D-PAY-14", "D-REF-11", "D-PRINT-11"}
+ADDED = {"D-CALC-09", "D-PRINT-10"} | ADDED_1_2
+
+
+def report_1_1(hits=(), **options):
+    """Отчёт версии 1.1: проверок БУХ-А.1.1 ещё нет, правила — прежние."""
+    made = report(hits, **options)
+    made["checks"] = [check | {"rule": RULES_1_1.get(check["id"], 1)} for check in made["checks"]
+                      if check["id"] not in ADDED_1_2]
+    made["tool_version"] = "1.1"
+    return made
 
 
 def old_report(hits=(), **options):
@@ -109,9 +121,18 @@ class CompareTests(SimpleTestCase):
                          sum(BY_ID[key].category != "info" for key, line in lines.items() if key in BY_ID and "→" in line))
         self.assertIn("Без изменений: 1", text)                     # D-PAY-03
 
+    def test_report_of_version_1_1(self):
+        """Отчёт 1.1 сравним с нынешним: иначе считаются только долг и QR-код, добавлены три проверки."""
+        hits = [(check.id, 1) for check in CHECKS if check.id not in ADDED_1_2]
+        text = self.compare(report_1_1(hits), report(hits, day=2))
+        changed = {line.split()[0] for line in text.splitlines() if "несопоставимы" in line}
+        self.assertEqual(changed, {"D-REF-06", "D-PRINT-05", "D-PRINT-06"})
+        self.assertEqual({key for key in ADDED if f"{key}: проверка есть только во втором отчёте" in text}, ADDED_1_2)
+        self.assertIn(f"Без изменений: {len(CHECKS) - 6}", text)
+
     def test_rules_changed_deliberately(self):
         """Сменили смысл проверки — поднимите rule и добавьте номер сюда и в docs/accounting-diagnostics.md."""
-        self.assertEqual({check.id: check.rule for check in CHECKS if check.rule != 1}, dict.fromkeys(CHANGED, 2))
+        self.assertEqual({check.id: check.rule for check in CHECKS if check.rule != 1}, RULES)
 
     def test_added_check(self):
         before, after = report(), report(day=2)

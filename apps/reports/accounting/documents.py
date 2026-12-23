@@ -16,6 +16,7 @@ from .world import CENTS, KINDS, NEW_RATE_DATE, SMALL, ZERO, chunks, half_up, li
 RATES = dict(VAT_CHOICES)
 IMPORT_BATCH = 10           # столько карточек за минуту вручную не создают
 STATUS = {True: "в проведённых", False: "в черновиках"}
+EMPTY = {"invoice": "выставленный счёт", "shipment": "проведённая отгрузка"}
 
 
 def rate_label(rate):
@@ -110,7 +111,7 @@ def _amounts(out, key, pk, lines, posted):
     if not lines:
         if posted:
             out.checked("D-LINK-04")
-            out.hit("D-LINK-04", key, pk)
+            out.hit("D-LINK-04", key, pk, detail=EMPTY.get(key, "другой документ"))
         return
     total = total_of(lines)
     if posted:

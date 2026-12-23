@@ -15,7 +15,7 @@ from apps.catalog.models import Product
 from apps.core.constants import line_total
 from apps.core.models import Organization
 from apps.finance import refunds, services
-from apps.finance.models import Payment, RefundAllocation
+from apps.finance.models import Payment, RefundAllocation, SettlementCorrection
 from apps.inventory import return_limits
 from apps.partners.models import BankAccount, ContractTemplate, Counterparty
 from apps.sales.models import Invoice, Shipment
@@ -329,8 +329,8 @@ class PaymentTests(RulesTestCase):
         d.payment("33.29", debt)
         found = self.analyse().found["D-PAY-02"]
         self.assertEqual((found.checked, found.cases), (1, 0))                  # в списке только должник
-        with mock.patch("apps.reports.accounting.invoices.overdue_invoices",
-                        lambda: list(Invoice.objects.filter(pk__in=[paid.pk, debt.pk]))):
+        with mock.patch("apps.reports.accounting.invoices.past_due",
+                        lambda: (list(Invoice.objects.filter(pk__in=[paid.pk, debt.pk])), [])):
             collector = self.analyse()                                          # отбор прежней версии
         self.assertEqual(self.ids(collector, "D-PAY-02", "invoice"), {paid.pk})
         self.assertEqual((collector.found["D-PAY-02"].checked, collector.found["D-PAY-02"].cases), (2, 1))
@@ -465,11 +465,16 @@ class RefundTests(RulesTestCase):
         invoice = d.invoice()
         paid = d.payment(200, invoice)
         self.assertEqual(self.analyse().found["D-REF-06"].cases, 0)
-        d.refund(50, (paid, 50))
+        self.assertEqual(self.ids(self.analyse(), "D-PRINT-06", "invoice"), {invoice.pk})
+        d.give_back(d.shipment(invoice=invoice), (d.goods, "0.5", 100))
+        d.refund(50, (paid, 50))                                    # товар на 50 ₽ вернули, деньги за него — тоже
         collector = self.analyse()
         self.assertEqual(collector.found["D-REF-06"].cases, 0)
         self.assertEqual(self.ids(collector, "D-REF-07", "invoice"), {invoice.pk})
-        self.assertEqual(self.ids(collector, "D-PRINT-05", "invoice"), {invoice.pk})   # остаток известен: 50 ₽
+        self.assertEqual(self.ids(collector, "D-PRINT-06", "invoice"), {invoice.pk})
+        self.assertEqual(collector.found["D-PRINT-06"].details, {"товар возвращён или заказ отменён": 1})
+        self.assertEqual(collector.found["D-REF-11"].details, {"задолженности больше нет": 1,
+                                                              "раньше QR-код и платёж из счёта называли разные суммы": 1})
 
     def test_debt_is_unknown(self):
         """Причины не печатать QR-код с суммой наугад. Такой счёт не попадает и в D-PRINT-05/06."""
@@ -489,14 +494,54 @@ class RefundTests(RulesTestCase):
         d.payment(10, document, party=d.customer)
         document, payment = invoice("возвращено больше, чем получено")
         d.refund(150, (payment, 150))
-        invoice("сумма счёта не больше нуля", 0, [(d.goods, 1, 0)])
+        invoice("сумма счёта не больше нуля", 10, [(d.goods, 1, 0)])
+        document, payment = invoice("деньги возвращены, основание возврата не видно")
+        d.refund(50, (payment, 50))
+        document, _ = invoice("часть товара возвращена, счёт отгружен не полностью")
+        d.give_back(d.shipment((d.goods, 1, 100), invoice=document), (d.goods, "0.5", 100))
+        document, _ = invoice("возврат товара без указанной отгрузки")
+        d.shipment(invoice=document)
+        d.give_back_loose(document.customer, (d.goods, 1, 100))
+        document, _ = invoice("корректировка в пользу покупателя, не связанная со счётом")
+        raw(SettlementCorrection, number="СЕКРЕТ-К", organization=d.org, counterparty=document.customer, amount=5,
+            direction=SettlementCorrection.DIR_WE_OWE, side=SettlementCorrection.SIDE_SALES, status="posted")
+        document, _ = invoice("заказ отменён, расчёты по счёту не закрыты")
+        change(d.order(document), status="cancelled")
         invoice(None)                                              # обычная частичная оплата
+        d.invoice((d.goods, 1, 0))                                 # платить нечего, и денег не было
         d.invoice((d.goods, 1, 0), posted=False)                   # черновик не печатают
         collector = self.analyse()
         found = collector.found["D-REF-06"]
         self.assertEqual(found.objects["invoice"], {document.pk for reason, document in cases.items() if reason})
         self.assertEqual(found.details, {reason: 1 for reason in cases if reason})
         self.assertEqual(self.ids(collector, "D-PRINT-05", "invoice"), {cases[None].pk})
+        self.assertEqual(self.ids(collector, "D-PRINT-11", "invoice"), found.objects["invoice"])
+
+    def test_term_has_passed_but_the_debt_is_unknown(self):
+        d = self.data
+        plain, unclear, paid = (d.invoice(party=d.party(), due_date=DAY) for _ in range(3))
+        d.payment(200, paid)
+        d.refund(200, (d.payment(200, unclear), 200))
+        collector = self.analyse()
+        self.assertEqual(self.ids(collector, "D-PAY-14", "invoice"), {unclear.pk})
+        self.assertEqual((collector.found["D-PAY-14"].checked, collector.found["D-PAY-02"].checked), (2, 1))     # + plain
+
+    def test_changed_remainder(self):
+        """Где сумма к оплате после обновления станет другой. Обычные счета сюда не попадают."""
+        d = self.data
+        plain, paid, over = (d.invoice(party=d.party()) for _ in range(3))
+        d.payment(200, paid)
+        d.payment(250, over)
+        d.payment(50, plain)
+        less, refunded, cancelled = (d.invoice(party=d.party()) for _ in range(3))
+        d.give_back(d.shipment(invoice=less), (d.goods, 1, 100))                    # осталось 100, а не 200
+        d.refund(200, (d.payment(200, refunded), 200))
+        change(d.order(cancelled), status="cancelled")
+        collector = self.analyse()
+        self.assertEqual(self.ids(collector, "D-REF-11", "invoice"), {less.pk, refunded.pk, cancelled.pk})
+        self.assertEqual(collector.found["D-REF-11"].details, {
+            "остаток другой": 1, "теперь требуется сверка": 1, "задолженности больше нет": 1,
+            "раньше QR-код и платёж из счёта называли разные суммы": 1})
 
     def test_uncertainty_stays_with_its_customer(self):
         """Непонятный возврат одного покупателя не делает неизвестным долг другого и другой организации."""
