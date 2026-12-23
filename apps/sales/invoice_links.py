@@ -31,6 +31,11 @@ from apps.inventory.services import StockError
 
 SHOWN = 5           # документов в одном сообщении
 
+# Текст владельца от 23.12.2026. Удалить или отвязать платёж программа не советует: это обход защиты
+REFUSED = "Удаление счёта невозможно"
+LINKED = ("С этим счётом связаны платежи или отгрузки. Удаление может нарушить взаиморасчёты и историю документов.")
+WHAT_TO_DO = "Проверьте связанные документы или обратитесь к администратору."
+
 INVOICE_GONE = "Счёт-основание удалён другим пользователем — документ не сохранён. Обновите страницу"
 
 
@@ -48,7 +53,7 @@ class InvoiceInUse(ProtectedError):
 
     def __init__(self, documents, others=()):
         self.documents, self.others = list(documents), list(others)
-        super().__init__("Счёт не удалён: с ним связаны платежи или отгрузки", [*self.documents, *self.others])
+        super().__init__(f"{REFUSED}. {LINKED} {WHAT_TO_DO}", [*self.documents, *self.others])
 
     def __str__(self):
         return self.args[0]
@@ -122,10 +127,8 @@ def _status(document):
     return "проведена" if posted else "черновик"
 
 
-def documents_text(user, documents, back=""):
-    """«Входящий платёж № 3 от 01.02.2026 (проведён), Отгрузка № 5 …» — со ссылками на карточки. back —
-    место возврата: «Закрыть» открытого документа вернёт в счёт. Документы, карточку которых пользователь
-    открыть не может, только считаются: ни номера, ни даты, ни вида."""
+def _document_parts(user, documents, back):
+    """Документы по одному — см. documents_text."""
     opens = {kind: return_to.card_opens(user, kind) for kind in ("payment", "shipment")}
     shown = [doc for doc in documents if opens[doc._meta.model_name]]
     parts = [format_html(
@@ -137,27 +140,49 @@ def documents_text(user, documents, back=""):
     hidden = len(documents) - len(shown)
     if hidden:
         parts.append(f"документы, к которым у вас нет доступа: {hidden}")
-    return format_html_join(", ", "{}", ((part,) for part in parts))
+    return parts
 
 
-def _advice(documents):
-    kinds = {doc._meta.model_name for doc in documents}
-    steps = []
-    if "payment" in kinds:
-        steps.append("платёж отвяжите от счёта в его карточке или удалите")
-    if "shipment" in kinds:
-        steps.append("отгрузку удалите: без счёта она не остаётся")
-    return "Чтобы удалить счёт, сначала " + "; ".join(steps) + "."
+def documents_text(user, documents, back=""):
+    """«Входящий платёж № 3 от 01.02.2026 (проведён), Отгрузка № 5 …» — со ссылками на карточки. back —
+    место возврата: «Закрыть» открытого документа вернёт в счёт. Документы, карточку которых пользователь
+    открыть не может, только считаются: ни номера, ни даты, ни вида."""
+    return format_html_join(", ", "{}", ((part,) for part in _document_parts(user, documents, back)))
 
 
-def delete_refusal(user, exc, back="", refused="Счёт не удалён"):
-    """Почему счёт (или отмеченные счета) не удалён."""
-    text = format_html("{}: связь с другими документами пропала бы. Связаны: {}.", refused,
-                       documents_text(user, exc.documents, back))
+def delete_refusal(user, exc, back=""):
+    """Почему счёт не удалён: одно сообщение со списком документов, которые пользователь может открыть."""
+    parts = _document_parts(user, exc.documents, back)
     if exc.others:
-        # без совета отвязать документы: счёт всё равно не удалится
-        return format_html("{} Кроме того, {}", text, protected_details(ProtectedError("", exc.others)))
-    return format_html("{} {}", text, _advice(exc.documents))
+        parts.append(_others_text(exc.others))
+    return _refusal(REFUSED, LINKED, parts)
+
+
+def bulk_delete_refusal(user, exc, invoices):
+    """То же для отмеченных в списке счетов — invoices: {id: счёт}. Не удалён ни один, даже свободный."""
+    own = {}
+    for document in exc.documents:
+        own.setdefault(document.invoice_id, []).append(document)
+    found = [pk for pk in sorted(own) if pk in invoices]
+    parts = [format_html("{}: {}", invoices[pk], documents_text(user, own[pk], return_to.card_value("invoice", pk)))
+             for pk in found[:SHOWN]]
+    if len(found) > SHOWN:
+        parts.append(f"ещё счетов со связанными документами: {len(found) - SHOWN}")
+    if exc.others:
+        parts.append(_others_text(exc.others))
+    return _refusal("Удаление счетов невозможно",
+                    "Ни один из отмеченных счетов не удалён. " + LINKED.replace("этим счётом", "некоторыми из них"), parts)
+
+
+def _others_text(others):
+    """Задачи, заказ и возвраты — без номеров: открыть их может не каждый, кто удаляет счёт."""
+    text = protected_details(ProtectedError("", others), names=False)
+    return text[0].upper() + text[1:]
+
+
+def _refusal(title, why, parts):
+    return format_html('<strong>{}</strong><div>{}</div><div>{}</div><ul class="mb-0 mt-1 ps-3">{}</ul>',
+                       title, why, WHAT_TO_DO, format_html_join("", "<li>{}</li>", ((part,) for part in parts)))
 
 
 def unpost_refusal(user, exc, back=""):

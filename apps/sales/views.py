@@ -374,10 +374,11 @@ def invoice_bulk_delete(request):
             with transaction.atomic():
                 deleted, _ = Invoice.objects.filter(pk__in=ids).delete()
         except invoice_links.InvoiceInUse as exc:
-            _bulk_delete_refused(request, exc)
+            messages.error(request, invoice_links.bulk_delete_refusal(
+                request.user, exc, Invoice.objects.in_bulk({doc.invoice_id for doc in exc.documents})))
             return redirect("invoice_list")
         except ProtectedError as exc:
-            messages.error(request, protected_reason(exc, "Отмеченные счета не удалены"))
+            messages.error(request, protected_reason(exc, "Удаление счетов невозможно"))
             return redirect("invoice_list")
         except IntegrityError:
             messages.error(request, concurrent_reason("Отмеченные счета не удалены"))
@@ -386,24 +387,6 @@ def invoice_bulk_delete(request):
     else:
         messages.warning(request, "Не выбрано ни одного счёта")
     return redirect("invoice_list")
-
-
-def _bulk_delete_refused(request, exc):
-    """Каким отмеченным счетам что мешает. Ни один из отмеченных не удалён."""
-    messages.error(request, "Отмеченные счета не удалены — ни один: у некоторых есть связанные документы.")
-    by_invoice = {}
-    for document in exc.documents:
-        by_invoice.setdefault(document.invoice_id, []).append(document)
-    invoices = Invoice.objects.in_bulk(by_invoice)
-    shown = [pk for pk in sorted(by_invoice) if pk in invoices]
-    for pk in shown[:invoice_links.SHOWN]:
-        own = invoice_links.InvoiceInUse(by_invoice[pk])
-        messages.error(request, invoice_links.delete_refusal(
-            request.user, own, return_to.card_value("invoice", pk), refused=f"{invoices[pk]} не удалён"))
-    if len(shown) > invoice_links.SHOWN:
-        messages.error(request, f"…и ещё счетов со связанными документами: {len(shown) - invoice_links.SHOWN}")
-    if exc.others:
-        messages.error(request, protected_reason(ProtectedError("", exc.others), "Кроме того"))
 
 
 @require_POST
@@ -419,7 +402,7 @@ def invoice_delete(request, pk):
             request.user, exc, return_to.nest("invoice", pk, back.value)))
         return redirect(back.card_url("invoice_edit", pk))
     except ProtectedError as exc:
-        messages.error(request, protected_reason(exc, "Счёт не удалён"))
+        messages.error(request, protected_reason(exc, invoice_links.REFUSED))
         return redirect(back.card_url("invoice_edit", pk))
     except IntegrityError:
         messages.error(request, concurrent_reason("Счёт не удалён"))
@@ -548,7 +531,6 @@ class ShipmentUpdateView(ShipmentEditBase, UpdateView):
             value = form.basis()
         shipment.torg12_basis = value
         shipment.save(update_fields=["torg12_basis"])       # только это поле: без нумерации и перепроведения
-        ctx["unpost_warning"] = line_rules.repost_warning(self.object)
         if value is None:
             auto = shipment.torg12_basis_auto
             messages.success(self.request, f"Основание в ТОРГ-12 — снова автоматическое: «{auto}»" if auto else
@@ -559,7 +541,6 @@ class ShipmentUpdateView(ShipmentEditBase, UpdateView):
 
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
-    card = shipment_return_to(request, pk).card_url("shipment_edit", pk)
         if "basis_form" not in ctx:
             # основание не входит в форму документа: у объекта оно всегда как в базе
             ctx["basis_form"] = Torg12BasisForm(shipment=self.object)
@@ -567,6 +548,7 @@ class ShipmentUpdateView(ShipmentEditBase, UpdateView):
         # объекта могут стоять незаписанные организация и покупатель
         from apps.documents.closing import print_notes
 
+        ctx["unpost_warning"] = line_rules.repost_warning(self.object)
         ctx["print_notes"] = print_notes(Shipment.objects.select_related("organization").get(pk=self.object.pk))
         if "torg12_section" not in ctx:
             ctx["torg12_section"] = Torg12Section(self.object)
@@ -577,6 +559,7 @@ class ShipmentUpdateView(ShipmentEditBase, UpdateView):
 @role_required(*SHIP_ROLES)
 def shipment_post(request, pk):
     shipment = get_object_or_404(Shipment, pk=pk)
+    card = shipment_return_to(request, pk).card_url("shipment_edit", pk)
     try:
         shipment.post()
     except Exception as exc:  # noqa: BLE001

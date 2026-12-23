@@ -801,7 +801,7 @@ class ReturnTests(CopyTestCase):
                             link_type="invoice", invoice=copy)
         delete = re.search(r'formaction="([^"]*/delete/[^"]*)"', html(self.client.get(location))).group(1)
         response = self.client.post(delete.replace("&amp;", "&"))
-        self.assertIn("не удалён", texts(response))
+        self.assertIn("Удаление счёта невозможно", texts(response))
         self.assertEqual(close_url(self.client.get(response["Location"])), self.card(self.source))
 
 

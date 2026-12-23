@@ -12,8 +12,9 @@ def protected_reason(exc, refused="Документ не удалён"):
     return f"{refused} — {protected_details(exc)}"
 
 
-def protected_details(exc):
-    """Причина отказа без начала фразы: «есть связанные задачи (2). …»"""
+def protected_details(exc, names=True):
+    """Причина отказа без начала фразы: «есть связанные задачи (2). …». names=False — номера возвратов не называть:
+    сообщение увидит и тот, кому платежи закрыты."""
     objects = list(getattr(exc, "protected_objects", ()) or ())
     tasks = sum(1 for obj in objects if obj._meta.label == "tasks.Task")
     refunds = {obj.refund_id: str(obj.refund) for obj in objects if obj._meta.label == "finance.RefundAllocation"}
@@ -21,9 +22,11 @@ def protected_details(exc):
     reasons = []
     if tasks:
         reasons.append(f"есть связанные задачи ({tasks})")
-    if refunds:
-        names = ", ".join(sorted(refunds.values())[:3])
-        reasons.append(f"по оплате оформлен возврат покупателю ({names}): сначала уберите её из его распределения")
+    if refunds and not names:
+        reasons.append("по оплате оформлен возврат покупателю")
+    elif refunds:
+        numbers = ", ".join(sorted(refunds.values())[:3])
+        reasons.append(f"по оплате оформлен возврат покупателю ({numbers}): сначала уберите её из его распределения")
     if orders:
         reasons.append("есть связь с заказом покупателя")
     known = ("tasks.Task", "finance.RefundAllocation")

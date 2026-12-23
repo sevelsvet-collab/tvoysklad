@@ -12,6 +12,7 @@ from apps.core.models import User
 from apps.finance.models import Payment
 from apps.finance.services import PaymentError
 from apps.inventory.services import StockError
+from apps.partners.models import Counterparty
 from apps.reports.accounting.testing import Data
 
 from . import invoice_links
@@ -102,13 +103,38 @@ class DeleteTests(LinksWorld):
         free, (first, payment), (second, shipment) = (
             self.invoice(), self.linked("payment", True), self.linked("shipment", False))
         response = self.client.post(reverse("invoice_bulk_delete"), {"ids": [free.pk, first.pk, second.pk]})
-        text = " ".join(self.texts(response))
+        text, = self.texts(response)                            # одно сообщение, а не по одному на счёт
+        self.assertIn("<strong>Удаление счетов невозможно</strong>", text)
+        self.assertIn("Ни один из отмеченных счетов не удалён", text)
         for invoice, document in ((first, payment), (second, shipment)):
             self.assertKept(invoice, document)
-            self.assertIn(f"{invoice} не удалён", text)
+            self.assertIn(f"<li>{invoice}: <a ", text)
             self.assertIn(f"№ {document.number}", text)
         self.assertTrue(Invoice.objects.filter(pk=free.pk).exists())
-        self.assertNotIn(f"{free} не удалён", text)
+        self.assertNotIn(str(free), text)
+
+    def test_text_of_the_owner(self):
+        """Формулировка владельца; удалить или отвязать финансовый документ программа не советует."""
+        for kind, posted in (("payment", True), ("payment", False), ("shipment", True), ("shipment", False)):
+            invoice, _ = self.linked(kind, posted)
+            for url, data in ((reverse("invoice_delete", args=[invoice.pk]), {}),
+                              (reverse("invoice_bulk_delete"), {"ids": [invoice.pk]})):
+                text, = self.texts(self.client.post(url, data))
+                plain = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", text))
+                for part in ("Удаление счет" if data else "Удаление счёта невозможно",
+                             "связаны платежи или отгрузки. Удаление может нарушить взаиморасчёты и историю документов.",
+                             "Проверьте связанные документы или обратитесь к администратору."):
+                    self.assertIn(part, plain)
+                    self.assertEqual(plain.count(part), 1)
+                self.assertNotRegex(plain.lower(), "отвяж|удалите|снимите|сначала")
+
+    def test_refusal_keeps_what_others_may_not_see(self):
+        """Возврат по оплате и задача: в отказе нет ни номера возврата, ни названия задачи."""
+        invoice, payment = self.linked("payment", True)
+        refund = self.data.refund(5, (payment, 5))
+        text, = self.texts(self.client.post(reverse("invoice_delete", args=[invoice.pk])))
+        self.assertIn("оформлен возврат покупателю", text)
+        self.assertNotIn(refund.number, text)
 
     def test_many_documents_are_counted(self):
         invoice = self.invoice()
@@ -137,15 +163,40 @@ class DeleteTests(LinksWorld):
         self.assertTrue(Payment.objects.filter(pk=payment.pk, amount=50).exists())
 
     def test_task_and_order_are_named_together_with_documents(self):
-        """Если счёт всё равно не удалить, программа не советует отвязывать документы."""
+        """Все причины — в одном сообщении."""
         invoice, _ = self.linked("payment", True)
         self.data.order(invoice)
         text, = self.texts(self.client.post(reverse("invoice_delete", args=[invoice.pk])))
-        self.assertIn("заказ", text)
-        self.assertNotIn("отвяжите", text)
-        invoice, _ = self.linked("payment", True)
-        text, = self.texts(self.client.post(reverse("invoice_delete", args=[invoice.pk])))
-        self.assertIn("отвяжите", text)
+        self.assertIn("<li>Есть связь с заказом покупателя.</li>", text)
+
+    def test_direct_requests_by_role(self):
+        """Прямой запрос: администратору — тот же отказ, остальным — ни удаления, ни сведений о счёте и связанном."""
+        invoice, payment = self.linked("payment", True)
+        shipment = self.data.shipment((self.data.service, 1, 100), invoice=invoice)
+        Counterparty.objects.filter(pk=invoice.customer_id).update(name="Вымышленный покупатель")
+        requests = [(reverse(name, args=[invoice.pk]), {}) for name in ("invoice_delete", "invoice_unpost", "invoice_edit")]
+        requests.append((reverse("invoice_bulk_delete"), {"ids": [invoice.pk]}))
+        self.client.force_login(make_user("links-admin", roles.ROLE_ADMIN))
+        for url, data in (requests[0], requests[3]):
+            text, = self.texts(self.client.post(url, data))
+            self.assertIn(payment.number, text)
+        secrets = (f"№ {payment.number}", f"№ {shipment.number}", f"№ {invoice.number}", "Вымышленный покупатель",
+                   reverse("payment_edit", args=[payment.pk]))
+        for user in (self.keeper, make_user("links-accountant", roles.ROLE_ACCOUNTANT),
+                     User.objects.create_user("links-nobody", password="x")):
+            self.client.force_login(user)
+            for url, data in requests:
+                with self.subTest(user=user.username, url=url):
+                    page = self.client.post(url, data)
+                    self.assertEqual(page.status_code, 403)
+                    for secret in secrets:
+                        self.assertNotIn(secret, page.content.decode())
+                    self.assertEqual(self.texts(page), [])
+        self.client.logout()
+        for url, data in requests:
+            self.assertIn("/login", self.client.post(url, data)["Location"])
+        self.assertKept(invoice, payment)
+        self.assertKept(invoice, shipment)
 
     def test_hidden_documents_are_only_counted(self):
         """Кому карточка платежа закрыта, тот не увидит ни номера, ни даты, ни вида документа."""

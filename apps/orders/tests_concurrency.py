@@ -429,7 +429,8 @@ class LinkTests(ConcurrentBase):
                                                lambda: responses.append(client.post(url, data)), pause_on=TOUCH)
                 self.assertEqual(results, [None, None])
                 self.assertEqual(responses[0].status_code, 302)
-                self.assertIn("не удал", " ".join(str(m) for m in get_messages(responses[0].wsgi_request)).lower())
+                self.assertRegex(" ".join(str(m) for m in get_messages(responses[0].wsgi_request)),
+                                 "Удаление сч(ёта|етов) невозможно")
                 self.assertEqual(OrderInvoice.objects.get(invoice=invoice).order, order)
                 self.assertTrue(invoice.lines.exists())
 
