@@ -1,5 +1,5 @@
 {% comment %}Табличная часть документа. serial_mode: enter (приход) / pick (расход) / pick-optional (счёт). Ожидает: formset, show_price, show_vat, show_discount, show_stock (по умолч. True), price_source, warehouse_field. replace_price=True — при замене товара цена берётся у нового товара (счёт, отгрузка). free_action — чего нельзя сделать с бесплатными строками («выставить счёт», «провести отгрузку»); не задано — нулевая цена разрешена (apps/core/line_rules.py).{% endcomment %}
-<div class="doc-lines{% if not no_outer_card %} card{% endif %}"
+<div class="doc-lines{% if not no_outer_card %} card{% endif %}{% if formset.non_form_errors %} border border-danger{% endif %}" id="doc-lines"
      data-warehouse-field="{{ warehouse_field|default:'warehouse' }}"
      data-stock-url="{% url 'api_product_stock' %}"
      data-default-vat="{{ default_vat_rate|default:'20' }}"
@@ -9,13 +9,14 @@
      data-saved-org="{% if object.pk %}{{ form.initial.organization|default:'' }}{% endif %}"
      data-serials-url="{% url 'api_serials_available' %}"{% if replace_price %}
      data-replace-price="product"{% endif %}{% if free_action %}
-     data-free-action="{{ free_action }}" data-posted="{% if object.is_posted %}1{% endif %}"{% endif %}>
+     data-free-action="{{ free_action }}" data-posted="{% if object.is_posted %}1{% endif %}"
+     data-saved="{% if object.pk %}1{% endif %}"{% if object.is_posted and not formset.initial_form_count %} data-was-empty="1"{% endif %}{% endif %}>
   <div class="card-body p-0">
     {# заполняет doc-lines.js: бесплатные строки и ставки НДС после смены организации #}
-    {% if free_action %}<div class="alert alert-warning m-2 py-2 small d-none" data-free-summary role="status"></div>{% endif %}
+    {% if free_action %}<div class="alert {% if formset.non_form_errors %}alert-danger{% else %}alert-warning d-none{% endif %} m-2 py-2 small" data-free-summary role="status">{% for text in formset.non_form_errors %}<div>{{ text }}</div>{% endfor %}</div>{% endif %}
     {% if show_vat %}<div class="alert alert-warning m-2 py-2 small d-none" data-vat-notice role="status"></div>{% endif %}
     {{ formset.management_form }}
-    {% if formset.non_form_errors %}<div class="alert alert-danger m-2">{{ formset.non_form_errors }}</div>{% endif %}
+    {% if formset.non_form_errors and not free_action %}<div class="alert alert-danger m-2 py-2 small">{% for text in formset.non_form_errors %}<div>{{ text }}</div>{% endfor %}</div>{% endif %}
     <div class="table-responsive">
       <table class="table table-sm align-middle mb-0 doc-table">
         <thead class="table-light">

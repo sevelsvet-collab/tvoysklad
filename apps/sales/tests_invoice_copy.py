@@ -935,7 +935,9 @@ class RepeatTests(CopyTestCase):
         page = self.client.get(reverse("invoice_create"))
         form = PageForm(html(page))
         self.assertEqual(form.buttons, ["save", "save_post"])
-        data = {**form.values, "customer": self.customer.pk, "action": "save_post"}
+        data = {**form.values, "customer": self.customer.pk, "action": "save_post", "lines-TOTAL_FORMS": 1,
+                "lines-0-product": self.work.pk, "lines-0-quantity": "1", "lines-0-price": "700",
+                "lines-0-discount": "0", "lines-0-vat_rate": "none"}         # пустой счёт не выставить
         first = self.client.post(reverse("invoice_create"), data)
         second = self.client.post(reverse("invoice_create"), data)
         self.assertEqual(first["Location"], second["Location"])

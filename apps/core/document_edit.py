@@ -41,6 +41,7 @@ class LineDocumentMixin:
             ctx["formset"] = self.get_formset(self.request.POST or None)
         if ctx["formset"].is_bound:
             ctx["line_error_rows"] = line_rules.error_rows(ctx["formset"])
+            ctx["lines_posting"] = self._posting()          # что не получилось: сохранить или провести
         ctx["submit_token"] = self.new_submit_token()
         # НДС строк берётся из организации документа. Карту ставок всех фирм
         # отдаём в JS — при смене организации ставки в строках пересчитываются.
@@ -63,8 +64,12 @@ class LineDocumentMixin:
     def _check_lines(self, formset):
         """Правила строк, которые зависят от самого документа (apps/core/line_rules.py): ошибки — у строк.
         Возвращает номера строк, где ставка заменена на «Без НДС»."""
-        if self.object.pk and self.object.is_posted and getattr(self.object, "FORBID_FREE_LINES", False):
-            line_rules.forbid_free_rows(formset)
+        if getattr(self.model, "FORBID_FREE_LINES", False):
+            posting = self._posting()
+            if posting or self.object.pk and self.object.is_posted:
+                # провести не выйдет — отказ до записи: ни лишнего черновика, ни половины изменений
+                line_rules.forbid_free_rows(formset, every=posting)
+                line_rules.require_rows(formset, self.object, self.model.POST_ACTION)
         return line_rules.apply_vat(formset, self._document_organization())
 
     def form_valid(self, form):
@@ -123,8 +128,6 @@ class LineDocumentMixin:
             try:
                 self.object.post()
                 messages.success(self.request, f"{self.object} — проведён")
-                if empty := line_rules.empty_note(self.object):
-                    messages.warning(self.request, empty)
             except StockError as exc:
                 # черновик сохранён, проведение откатилось своей вложенной транзакцией
                 messages.error(self.request, f"Сохранено, но не проведено: {exc}")
@@ -148,6 +151,11 @@ class LineDocumentMixin:
 
     def posts_on_save(self):
         return self.request.POST.get("action") == "save_post"
+
+    def _posting(self):
+        """Нажато «Сохранить и провести» у документа, который ещё не проведён."""
+        saved = getattr(self, "object", None)
+        return self.posts_on_save() and not (saved is not None and saved.pk and saved.is_posted)
 
     def _write(self, formset):
         self.object.save()

@@ -105,6 +105,10 @@
   function freeRow(root, tr) {
     return root.dataset.posted && savedUnchanged(tr) ? '' : freeProblem(tr);
   }
+  // Ни одной позиции: пустые и удалённые строки не считаются. Старый документ, проведённый пустым, не трогаем.
+  function noPositions(root) {
+    return !root.dataset.wasEmpty && !rowNumbers(root, function () { return true; }).length;
+  }
   function showFreeRows(root) {
     if (!root.dataset.freeAction) return;
     root.querySelectorAll('.line-row').forEach(function (tr) {
@@ -121,8 +125,18 @@
     });
     var rows = rowNumbers(root, function (tr) { return !!freeRow(root, tr); });
     var summary = root.querySelector('[data-free-summary]');
-    summary.classList.toggle('d-none', !rows.length);
-    if (!rows.length) { summary.classList.replace('alert-danger', 'alert-warning'); return; }
+    var empty = noPositions(root);
+    // пустая таблица — обычное начало нового документа: о ней говорит только отказ (guardFreeRows)
+    var quiet = !root.dataset.saved && !summary.classList.contains('alert-danger');
+    summary.classList.toggle('d-none', !rows.length && (!empty || quiet));
+    if (!rows.length && !empty) { summary.classList.replace('alert-danger', 'alert-warning'); return; }
+    if (empty) {
+      summary.textContent = root.dataset.posted
+        ? 'В проведённом документе должна остаться хотя бы одна позиция с указанной стоимостью.'
+        : 'В документе нет ни одной позиции. Черновик сохранить можно, ' + root.dataset.freeAction +
+          ' — нет: добавьте хотя бы одну позицию с указанной стоимостью.';
+      return;
+    }
     summary.textContent = 'Нулевая стоимость в ' + rowsTitle(rows) + '. ' + (root.dataset.posted
       ? 'Документ уже проведён — с такими изменениями он не сохранится: укажите цену.'
       : 'Черновик сохранить можно, ' + root.dataset.freeAction + ' — нет, пока не указана цена.');
@@ -137,12 +151,18 @@
       var button = e.target.closest && e.target.closest('button[type=submit]');
       if (!button || button.form !== form || button.name !== 'action') return;
       if (!root.dataset.posted && button.value !== 'save_post') return;
-      if (!rowNumbers(root, function (tr) { return !!freeRow(root, tr); }).length) return;
+      var empty = noPositions(root);
+      if (!empty && !rowNumbers(root, function (tr) { return !!freeRow(root, tr); }).length) return;
       e.preventDefault();
       e.stopPropagation();
       var summary = root.querySelector('[data-free-summary]');
       summary.classList.replace('alert-warning', 'alert-danger');
+      showFreeRows(root);
       summary.scrollIntoView({ block: 'center' });
+      if (empty) {                                            // сразу к выбору товара
+        var row = lastActiveRow(root) || addRow(root, false), search = row.querySelector('.ac-input');
+        if (search) search.focus({ preventScroll: true });
+      }
     }, true);
   }
 
@@ -746,6 +766,8 @@
 
     var wh = warehouseSelect(root);
     if (wh) wh.addEventListener('change', function () { refreshStocks(root); });
+    // сервер отказал провести из-за позиций (sales/views.py: lines_anchor) — показываем, где исправить
+    if (location.hash === '#doc-lines') root.classList.add('border', 'border-danger');
 
     var orgSelect = document.querySelector('[name=' + (root.dataset.orgField || 'organization') + ']');
     if (orgSelect) orgSelect.addEventListener('change', function () { applyOrgVat(root); refreshStocks(root); });

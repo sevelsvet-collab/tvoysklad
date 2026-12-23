@@ -2,6 +2,7 @@
 
 Формы отправляются так, как их отправил бы браузер: поля берутся из разметки страницы (PageForm).
 """
+import re
 from decimal import Decimal as D
 
 from django.test import TestCase
@@ -185,12 +186,18 @@ class FreeLineTests(LinesWorld):
                     model = KINDS[kind].model
                     model.objects.all().delete()
                     response = self.new(kind, line, action="save_post", comment="введено")
-                    self.assertEqual(response.status_code, 302)
+                    # проводить нечего — не записано ничего: ни черновика, ни номера; введённое — на странице
+                    self.assertEqual((response.status_code, model.objects.count()), (200, 0))
+                    self.assertEqual(response.context["line_error_rows"], [1])
+                    self.assertContains(response, text)
+                    self.assertContains(response, "введено")
+                    self.assertContains(response, "Счёт не выставлен" if kind == "invoice" else "Отгрузка не проведена")
+                    self.assertEqual(self.new(kind, line, comment="введено").status_code, 302)      # черновиком — можно
                     doc = model.objects.get()
                     self.assertEqual((doc.status, doc.comment, doc.lines.count()), ("draft", "введено", 1))
-                    self.assertIn("не проведено", self.texts(response))
-                    self.assertIn("строка 1", self.texts(response))
-                    self.assertIn(text.lower(), self.texts(response).lower())
+                    response = self.save(kind, doc, action="save_post", comment="правка")           # строка не менялась
+                    self.assertEqual((response.status_code, response.context["line_error_rows"]), (200, [1]))
+                    self.assertEqual(model.objects.get().comment, "введено")
                     response = self.client.post(reverse(f"{kind}_post", args=[doc.pk]))     # прямой запрос
                     self.assertIn("строка 1", self.texts(response))
                     self.assertEqual(self.status(doc), "draft")
@@ -213,20 +220,6 @@ class FreeLineTests(LinesWorld):
             doc = self.doc(kind, (self.data.service, 1, "0.01"), (self.data.service, "0.001", 6))
             self.client.post(reverse(f"{kind}_post", args=[doc.pk]))
             self.assertNotEqual(self.status(doc), "draft")
-
-    def test_document_without_lines_is_posted_with_a_warning(self):
-        """Прежнее поведение сохранено: пустой документ проводится, но сотрудник это видит."""
-        for kind in SALES:
-            doc = self.doc(kind)
-            doc.lines.all().delete()
-            text = self.texts(self.client.post(reverse(f"{kind}_post", args=[doc.pk])))
-            self.assertIn("нет ни одной позиции", text)
-            self.assertNotEqual(self.status(doc), "draft")
-        empty = self.doc("shipment")
-        empty.lines.all().delete()
-        self.assertIn("нет ни одной позиции", self.texts(self.save("shipment", empty, action="save_post")))
-        full = self.doc("shipment")
-        self.assertNotIn("позиции", self.texts(self.save("shipment", full, action="save_post")))
 
     def test_other_documents_may_have_zero_price(self):
         for kind in ("receipt", "customer_return", "supplier_return"):
@@ -463,3 +456,143 @@ class DiscountStorageTests(LinesWorld):
     def test_total_is_what_the_rules_see(self):
         self.assertIsNone(line_rules.free_problem(D("1"), D("0.01"), D("0")))
         self.assertIsNotNone(line_rules.free_problem(D("0.5"), D("0.01"), D("0")))
+
+
+class EmptyDocumentTests(LinesWorld):
+    """Без позиций счёт не выставляется, отгрузка не проводится. Черновик сохранить можно (решение владельца 23.12.2026)."""
+
+    NEEDS = {"invoice": "Чтобы выставить счёт, добавьте хотя бы одну позицию с указанной стоимостью",
+             "shipment": "Для проведения документа добавьте хотя бы одну позицию с указанной стоимостью"}
+
+    def empty(self, kind, posted=False):
+        doc = self.doc(kind, posted=posted)
+        doc.lines.all()._raw_delete("default")          # мимо защиты: так выглядит документ прежней версии
+        return doc
+
+    def assertRefusedPage(self, response, kind):
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, self.NEEDS[kind])
+        self.assertContains(response, 'id="lines-error"')
+        self.assertContains(response, "введённый комментарий")
+
+    def test_empty_draft_is_saved(self):
+        for kind in SALES:
+            response = self.new(kind, {"product": ""}, comment="пока без товара")
+            self.assertEqual(response.status_code, 302)
+            doc = KINDS[kind].model.objects.get()
+            self.assertEqual((doc.status, doc.comment, doc.lines.count()), ("draft", "пока без товара", 0))
+            self.assertEqual(self.save(kind, doc, comment="ещё правка").status_code, 302)
+            self.assertEqual(self.client.get(self.url(kind, doc)).status_code, 200)
+
+    def test_new_empty_document_is_not_created_by_posting(self):
+        for kind in SALES:
+            response = self.new(kind, {"product": ""}, action="save_post", comment="введённый комментарий")
+            self.assertRefusedPage(response, kind)
+            self.assertFalse(KINDS[kind].model.objects.exists())
+        self.assertFalse(StockMovement.objects.exists())
+
+    def test_button_and_code_refuse(self):
+        for kind in SALES:
+            doc = self.empty(kind)
+            response = self.client.post(reverse(f"{kind}_post", args=[doc.pk]))
+            self.assertIn(self.NEEDS[kind], self.texts(response))
+            self.assertTrue(response["Location"].endswith("#doc-lines"), response["Location"])     # к таблице позиций
+            self.assertEqual(self.status(doc), "draft")
+            with self.assertRaises(StockError):
+                type(doc).objects.get(pk=doc.pk).post()
+            self.assertEqual(self.status(doc), "draft")
+        self.assertFalse(StockMovement.objects.exists())
+
+    def test_deleted_rows_are_not_positions(self):
+        """Последняя строка отмечена на удаление: проводить нечего, и сама строка остаётся."""
+        for kind in SALES:
+            doc = self.doc(kind)
+            response = self.save(kind, doc, action="save_post", lines_0_DELETE="on", comment="введённый комментарий")
+            self.assertRefusedPage(response, kind)
+            self.assertEqual((self.status(doc), doc.lines.count(), type(doc).objects.get(pk=doc.pk).comment),
+                             ("draft", 1, doc.comment))
+
+    def test_blank_rows_are_ignored_next_to_a_real_one(self):
+        for kind in SALES:
+            data = self.page(kind)
+            data.update({"organization": self.data.org.pk, "warehouse": self.data.warehouse.pk,
+                         "customer": self.data.customer.pk, "action": "save_post", "lines-TOTAL_FORMS": 3,
+                         "lines-0-product": "", "lines-1-product": self.data.service.pk, "lines-1-quantity": "1",
+                         "lines-1-price": "10", "lines-1-discount": "0", "lines-1-vat_rate": "none",
+                         "lines-2-product": ""})
+            self.assertEqual(self.client.post(self.url(kind), data).status_code, 302)
+            doc = KINDS[kind].model.objects.get()
+            self.assertEqual((doc.lines.count(), doc.is_posted), (1, True))
+
+    def test_a_real_row_does_not_hide_a_free_one(self):
+        for kind in SALES:
+            doc = self.doc(kind, (self.data.service, 1, 100), (self.data.service, 1, 0))
+            response = self.save(kind, doc, action="save_post")
+            self.assertEqual((response.status_code, response.context["line_error_rows"]), (200, [2]))
+            self.assertEqual(self.status(doc), "draft")
+
+    def test_one_real_position_is_enough(self):
+        for kind in SALES:
+            line = {"product": self.data.service.pk, "quantity": "1", "price": "0.01"}
+            self.assertEqual(self.new(kind, line, action="save_post").status_code, 302)
+            self.assertTrue(KINDS[kind].model.objects.get().is_posted)
+
+    def test_posted_document_keeps_at_least_one_position(self):
+        """Удалить последнюю строку проведённого документа нельзя: страницей, запросом и кодом."""
+        for kind in SALES:
+            doc = self.doc(kind, posted=True)
+            before = self.values(doc)
+            response = self.save(kind, doc, lines_0_DELETE="on", comment="введённый комментарий")
+            self.assertEqual(response.status_code, 200)
+            self.assertContains(response, "должна остаться хотя бы одна позиция")
+            self.assertContains(response, "введённый комментарий")
+            with self.assertRaises(StockError):
+                loaded = type(doc).objects.get(pk=doc.pk)
+                with loaded.editing():
+                    loaded.lines.all().delete()
+            self.assertEqual((self.values(doc), type(doc).objects.get(pk=doc.pk).is_posted), (before, True))
+
+    def test_old_empty_posted_document_is_not_blocked(self):
+        for kind in SALES:
+            doc = self.empty(kind, posted=True)
+            self.assertEqual(self.save(kind, doc, comment="исправлен комментарий").status_code, 302)
+            stored = type(doc).objects.get(pk=doc.pk)
+            self.assertEqual((stored.comment, stored.is_posted), ("исправлен комментарий", True))
+        stored.change_organization(self.payer)              # перепроведение без правки строк
+        self.assertTrue(type(stored).objects.get(pk=stored.pk).is_posted)
+
+    def test_warning_before_unposting(self):
+        """Старый документ потом не провести без исправления — об этом сказано до снятия с проведения."""
+        for kind in SALES:
+            for doc, text in ((self.empty(kind, posted=True), "нет ни одной позиции"),
+                              (self.doc(kind, (self.data.service, 1, 0), posted=True), "нулев")):
+                page = self.client.get(self.url(kind, doc))
+                self.assertContains(page, 'id="unpost-warning"')
+                note = page.context["unpost_warning"]
+                self.assertIn(text, note)
+                self.assertIn("только после исправления", note)
+                button = re.search(r'<button[^>]*_?unpost/[^>]*>', page.content.decode())[0]
+                self.assertIn("data-confirm=", button)
+            good = self.client.get(self.url(kind, self.doc(kind, posted=True)))
+            self.assertNotContains(good, 'id="unpost-warning"')
+            self.assertNotIn("data-confirm", re.search(r'<button[^>]*_?unpost/[^>]*>', good.content.decode())[0])
+
+    def test_shipment_made_from_an_empty_invoice(self):
+        source = self.empty("invoice", posted=True)
+        response = self.client.post(reverse("invoice_to_shipment", args=[source.pk]))
+        self.assertIn("нет ни одной позиции", self.texts(response))
+        with self.assertRaises(StockError):
+            Shipment.objects.get().post()
+
+    def test_copy_of_an_empty_invoice_is_a_draft(self):
+        source = self.empty("invoice", posted=True)
+        data = PageForm(html(self.client.get(reverse("invoice_copy", args=[source.pk])))).values
+        self.client.post(reverse("invoice_copy", args=[source.pk]), data | {"action": "save_post"})
+        copy = Invoice.objects.exclude(pk=source.pk).get()
+        self.assertEqual((copy.status, copy.lines.count()), ("draft", 0))
+
+    def test_other_documents_are_posted_without_lines_as_before(self):
+        for kind in ("receipt", "customer_return", "supplier_return"):
+            doc = self.empty(kind)
+            type(doc).objects.get(pk=doc.pk).post()
+            self.assertEqual(self.status(doc), "posted", kind)

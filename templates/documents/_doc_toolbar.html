@@ -5,6 +5,8 @@ save_post_label, post_label, posted_label.
 action_query (опц.) — хвост адреса «?back=…» для «Провести», «Снять с проведения» и «Удалить»:
 карточка, открытая из другого документа, после этих действий закрывается туда же (платежи, счета).
 draft_only (опц.) — первое сохранение только черновиком (копия счёта).
+unpost_warning (опц.) — почему после снятия с проведения документ не провести снова (line_rules.repost_warning):
+показывается до снятия, снятие нужно подтвердить.
 {% endcomment %}
 <div class="d-flex align-items-center gap-2 flex-wrap">
   {# одноразовый токен: двойной клик по «Сохранить» не создаст второй документ #}
@@ -15,7 +17,7 @@ draft_only (опц.) — первое сохранение только черн
   {% endif %}
   {% if object %}
     {% if object.is_posted %}
-      <button type="submit" form="doc-action" formaction="{% url unpost_url_name object.pk %}{{ action_query }}" class="btn btn-outline-warning btn-sm"><i class="bi bi-arrow-counterclockwise me-1"></i>Снять с проведения</button>
+      <button type="submit" form="doc-action" formaction="{% url unpost_url_name object.pk %}{{ action_query }}" class="btn btn-outline-warning btn-sm"{% if unpost_warning %} data-confirm="{{ unpost_warning }} Снять с проведения?" data-confirm-ok="Снять с проведения"{% endif %}><i class="bi bi-arrow-counterclockwise me-1"></i>Снять с проведения</button>
     {% else %}
       <button type="submit" form="doc-action" formaction="{% url post_url_name object.pk %}{{ action_query }}" class="btn btn-outline-primary btn-sm"><i class="bi bi-check2-all me-1"></i>{{ post_label|default:"Провести" }}</button>
     {% endif %}

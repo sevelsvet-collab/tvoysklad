@@ -132,6 +132,14 @@ class NavBase(TestCase):
                                        settlement_purpose=Payment.PURPOSE_UNALLOCATED,
                                        date=date(2026, 1, 1) + timedelta(days=start + i)) for i in range(count)]
 
+    @staticmethod
+    def add_service(*documents):
+        """Позиция, с которой документ можно провести без остатков на складе."""
+        unit = Unit.objects.get_or_create(name="усл")[0]
+        service = Product.objects.get_or_create(name="Услуга", unit=unit, item_type=Product.TYPE_SERVICE)[0]
+        for document in documents:
+            document.lines.create(product=service, quantity=1, price=100, vat_rate="none")
+
     def get(self, url_name, params=None, **kwargs):
         url = reverse(url_name) + ("?" + urlencode(params) if params else "")
         return self.client.get(url, **kwargs)
@@ -409,6 +417,7 @@ class RowReturnTests(NavBase):
     def test_card_actions_keep_the_return(self):
         invoice, = self.make_invoices(1)
         shipment, = self.make_shipments(1)
+        self.add_service(invoice, shipment)                     # пустые документы не проводятся
         for card_name, pk, list_name, actions in (("invoice_edit", invoice.pk, "invoice_list", ("post", "unpost")),
                                                   ("shipment_edit", shipment.pk, "shipment_list", ("post",))):
             back = "list?" + urlencode({"status": "draft", "per_page": "50"})
@@ -490,6 +499,7 @@ class VanishedRowTests(NavBase):
 
     def test_document_no_longer_matching_filter_keeps_filter(self):
         invoices = self.make_invoices(3)
+        self.add_service(invoices[1])                           # пустой счёт не выставить
         state = {"status": "draft", "per_page": "20"}
         card = self.open_from_list(state, invoices[1].pk)
         found = re.search(rf'formaction="([^"]*/{invoices[1].pk}/post/[^"]*)"', text(self.client.get(card)))

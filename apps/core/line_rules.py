@@ -7,9 +7,14 @@
 отгрузку — нет. Строка бесплатная, если цена 0, скидка 100 % или сумма после округления 0,00 ₽ — иначе
 запрет обходился бы скидкой. Поступления, возвраты и складские документы с ценой 0 проводятся, как раньше.
 
+Без позиций (те же счёт и отгрузка): черновик сохранить можно, выставить и провести — нет. Пустые и отмеченные на
+удаление строки формы позициями не считаются. Из проведённого документа нельзя убрать последнюю позицию.
+
 Записанное раньше не пересматривается. Строка проведённого документа, в которой товар, количество, цена и
 скидка те же, что в базе, не проверяется: старый документ с нулевой ценой открывается, печатается, а его
-комментарий сохраняется. Проверяются новые и изменённые строки.
+комментарий сохраняется. Проверяются новые и изменённые строки. Так же и с проведённым раньше пустым
+документом. Но снятый с проведения старый документ снова проводится только по общим правилам — об этом
+пользователь предупреждён заранее (repost_warning).
 
 Ставка НДС. Организация без НДС выставить налог не может, поэтому новая строка и строка с заменённым
 товаром получают «Без НДС» — с сообщением пользователю. Сохранённая строка свою ставку не теряет:
@@ -23,6 +28,12 @@ NO_VAT = "none"
 VAT_TITLES = dict(VAT_CHOICES)
 SHOWN = 5                                       # строк в одном сообщении
 VALUES = ("product_id", "quantity", "price", "discount")
+POST, ISSUE = "провести документ", "выставить счёт"                 # чего нельзя сделать: check(), require_rows()
+NEEDS_LINES = {
+    ISSUE: "Чтобы выставить счёт, добавьте хотя бы одну позицию с указанной стоимостью",
+    POST: "Для проведения документа добавьте хотя бы одну позицию с указанной стоимостью",
+}
+LAST_LINE = "В {} должна остаться хотя бы одна позиция с указанной стоимостью"
 
 
 class LinesRefused(StockError):
@@ -71,13 +82,17 @@ def snapshot(document):
     return {line.pk: _values(line) for line in document.lines.all()}
 
 
+def _stored_lines(document):
+    """Строки из базы, по порядку: прочитанные раньше (prefetch) могли устареть."""
+    return type(document).lines.rel.related_model._base_manager.filter(
+        **{type(document).lines.rel.field.name: document}).select_related("product").order_by("pk")
+
+
 def stored_problems(document, before=None, forbid_free=False):
     """Недопустимые строки сохранённого документа: [(номер, товар, причина)]. before — snapshot() до
     правки: не изменившиеся строки не проверяются."""
     found = []
-    lines = type(document).lines.rel.related_model._base_manager.filter(
-        **{type(document).lines.rel.field.name: document}).select_related("product").order_by("pk")
-    for number, line in enumerate(lines, start=1):
+    for number, line in enumerate(_stored_lines(document), start=1):
         if before is not None and before.get(line.pk) == _values(line):
             continue
         values = (line.quantity, getattr(line, "price", None), getattr(line, "discount", None))
@@ -96,23 +111,40 @@ def problems_text(problems):
 
 
 def check(document, what, before=None, forbid_free=False):
-    """Проверка перед проведением: what — чего нельзя сделать («провести документ»)."""
+    """Проверка перед проведением: what — чего нельзя сделать (POST, ISSUE). forbid_free — документ продажи:
+    нужна хотя бы одна позиция, бесплатных быть не должно. before — строки уже проведённого документа до правки."""
     problems = stored_problems(document, before, forbid_free)
     if problems:
         raise LinesRefused(f"С такими строками нельзя {what}: {problems_text(problems)}", problems)
+    if forbid_free and before != {} and not _stored_lines(document).exists():       # {} — был проведён пустым
+        raise LinesRefused(NEEDS_LINES[what] if before is None else last_line_text(document), [])
+
+
+def last_line_text(document):
+    return LAST_LINE.format("выставленном счёте" if document.DOC_TYPE == "invoice" else "проведённом документе")
 
 
 def free_note(document):
-    """Предупреждение о бесплатных строках черновика — пусто, если их нет."""
+    """Предупреждение о черновике, который пока не провести: нет позиций или они бесплатные. Иначе — пусто."""
+    if not _stored_lines(document).exists():
+        return "В документе нет ни одной позиции. Перед проведением добавьте товары или услуги."
     problems = [(n, name, "цена 0 ₽ или нулевая сумма") for n, name, _ in stored_problems(document, forbid_free=True)]
     return f"Нулевая стоимость: {problems_text(problems)}. Перед проведением укажите цену." if problems else ""
 
 
-def empty_note(document):
-    """Предупреждение: счёт или отгрузка проведены без единой позиции. Программа это разрешает — решать сотруднику."""
-    if not getattr(document, "FORBID_FREE_LINES", False) or document.lines.exists():
+def repost_warning(document):
+    """Для проведённого документа: почему после снятия с проведения его нельзя будет провести снова. Пусто — можно."""
+    if not (getattr(document, "FORBID_FREE_LINES", False) and document.is_posted):
         return ""
-    return "В документе нет ни одной позиции: проверьте, не забыты ли товары и услуги."
+    if not _stored_lines(document).exists():
+        what = "нет ни одной позиции"
+    else:
+        problems = stored_problems(document, forbid_free=True)
+        if not problems:
+            return ""
+        what = f"есть позиции с нулевой стоимостью или неверными значениями: {problems_text(problems)}"
+    again = "выставить этот счёт снова" if document.DOC_TYPE == "invoice" else "провести этот документ снова"
+    return f"В документе {what}. Если вернуть его в черновики, {again} можно будет только после исправления."
 
 
 def vat_note(document):
@@ -154,11 +186,23 @@ def values_changed(form):
     return not form.instance.pk or bool({"product", "quantity", "price", "discount"} & set(form.changed_data))
 
 
-def forbid_free_rows(formset):
-    """Проведённый документ продажи: новые и изменённые строки не могут быть бесплатными."""
+def require_rows(formset, document, what):
+    """Документ продажи без позиций не проводится, а у проведённого последнюю не убрать. Ошибка — у таблицы.
+    what — POST или ISSUE."""
+    if filled_forms(formset):
+        return
+    if not (document.pk and document.is_posted):
+        formset.non_form_errors().append(NEEDS_LINES[what])
+    elif _stored_lines(document).exists():                      # старый пустой документ остаётся как есть
+        formset.non_form_errors().append(last_line_text(document))
+
+
+def forbid_free_rows(formset, every=False):
+    """Документ продажи: строки не могут быть бесплатными. У проведённого проверяются новые и изменённые; every —
+    документ сейчас проводят, проверяются все."""
     for _, form in filled_forms(formset):
         data = form.cleaned_data
-        if values_changed(form) and {"quantity", "price"} <= set(data) and not value_problems(
+        if (every or values_changed(form)) and {"quantity", "price"} <= set(data) and not value_problems(
                 data["quantity"], data["price"], data.get("discount")):
             problem = free_problem(data["quantity"], data["price"], data.get("discount"))
             if problem:

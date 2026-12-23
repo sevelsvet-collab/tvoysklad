@@ -5,10 +5,12 @@
 """
 from decimal import Decimal
 
+from django.urls import reverse
+
 from apps.core.models import Organization
 from apps.reports.accounting.testing import change
 
-from .tests_browser_product_replacement import KINDS, ReplacementWorld
+from .tests_browser_product_replacement import KINDS, MODELS, ReplacementWorld
 
 
 class FreeRowsTests(ReplacementWorld):
@@ -89,6 +91,124 @@ class FreeRowsTests(ReplacementWorld):
         box = self.summary().bounding_box()
         self.assertGreater(box["width"], 200)
         self.assertLessEqual(box["x"] + box["width"], 376)
+
+
+class EmptyDocumentTests(ReplacementWorld):
+    """Без позиций счёт не выставляется, отгрузка не проводится: причина, подсветка, переход к таблице."""
+
+    def summary(self):
+        return self.page.locator("[data-free-summary]")
+
+    def press(self, action):
+        self.page.locator(f"button[name=action][value={action}]").click()
+
+    def assertInView(self, selector):
+        """Прокрутка плавная — ждём её конца."""
+        self.page.wait_for_function("""selector => {
+          const box = document.querySelector(selector).getBoundingClientRect();
+          return box.top >= 0 && box.bottom <= window.innerHeight;
+        }""", arg=selector)
+
+    def test_new_document(self):
+        for kind in KINDS:
+            with self.subTest(kind):
+                self.open(f"{kind}_create")
+                self.assertFalse(self.summary().is_visible())                   # новый документ не ругает заранее
+                self.page.locator("[name=comment]").fill("введённый комментарий")
+                url = self.page.url
+                self.press("save_post")
+                self.assertEqual(self.page.url, url)
+                self.assertIn("хотя бы одну позицию с указанной стоимостью", self.summary().inner_text())
+                self.assertIn("alert-danger", self.summary().get_attribute("class"))
+                self.assertInView("[data-free-summary]")
+                self.assertEqual(self.page.evaluate("document.activeElement.classList.contains('ac-input') && "
+                                                    "!!document.activeElement.closest('.doc-lines')"), True)
+                self.assertEqual(self.page.locator("[name=comment]").input_value(), "введённый комментарий")
+                self.assertFalse(MODELS[kind][0].objects.exists())
+                self.assertNoPageProblems()
+
+    def test_last_row_is_removed(self):
+        for kind in KINDS:
+            with self.subTest(kind):
+                doc = self.make(kind, (self.old, "1", "100"))
+                self.open_doc(kind, doc)
+                self.assertFalse(self.summary().is_visible())
+                self.row(0).locator(".line-del").click()
+                self.assertIn("нет ни одной позиции", self.summary().inner_text())
+                self.assertIn("Черновик сохранить можно", self.summary().inner_text())
+                self.press("save_post")
+                self.assertIn("alert-danger", self.summary().get_attribute("class"))
+                self.assertEqual((doc.lines.count(), type(doc).objects.get(pk=doc.pk).status), (1, "draft"))
+                self.save_ok()                                                  # черновиком — можно
+                self.assertEqual(doc.lines.count(), 0)
+                self.assertTrue(self.summary().is_visible())
+                self.assertNoPageProblems()
+
+    def test_server_refuses_and_opens_the_table(self):
+        """Кнопка «Провести» отправляет сохранённый документ: отказывает сервер, открыта таблица позиций."""
+        for kind, text in (("invoice", "Чтобы выставить счёт, добавьте хотя бы одну позицию"),
+                           ("shipment", "Для проведения документа добавьте хотя бы одну позицию")):
+            with self.subTest(kind):
+                doc = self.make(kind)
+                self.open_doc(kind, doc)
+                self.page.locator("button[form=doc-action][formaction*='/post/']").click()
+                self.page.locator(".alert-danger", has_text=text).first.wait_for()
+                self.assertTrue(self.page.url.endswith("#doc-lines"), self.page.url)
+                table = self.page.locator("#doc-lines")
+                self.assertIn("border-danger", table.get_attribute("class"))
+                self.assertGreaterEqual(table.bounding_box()["y"], -1)
+                self.assertEqual(type(doc).objects.get(pk=doc.pk).status, "draft")
+                self.assertNoPageProblems()
+
+    def test_without_javascript(self):
+        """Защита не зависит от JavaScript: форма возвращается с причиной и введённым."""
+        context = self.browser.new_context(java_script_enabled=False)
+        context.add_cookies(self.context.cookies())
+        self.addCleanup(context.close)
+        page = context.new_page()
+        for kind in KINDS:
+            page.goto(self.live_server_url + reverse(f"{kind}_create"))
+            page.locator("[name=comment]").fill("введённый комментарий")
+            page.evaluate("document.querySelector('[name=customer]').value = '%s'" % self.party.pk)
+            page.locator("button[name=action][value=save_post]").click()
+            page.locator("#lines-error").wait_for()
+            self.assertIn("добавьте хотя бы одну позицию", page.locator("#lines-error").inner_text())
+            self.assertEqual(page.locator("#doc-lines .alert-danger:visible").count(), 1)
+            self.assertEqual(page.locator("[name=comment]").input_value(), "введённый комментарий")
+            self.assertFalse(MODELS[kind][0].objects.exists())
+
+    def test_unposting_of_an_old_document_is_confirmed(self):
+        """Старый проведённый документ без позиций: до снятия сказано, что провести его снова не выйдет."""
+        for kind in KINDS:
+            with self.subTest(kind):
+                doc = change(self.make(kind), status="issued" if kind == "invoice" else "posted")
+                self.open_doc(kind, doc)
+                self.assertFalse(self.summary().is_visible())
+                self.assertIn("только после исправления", self.page.locator("#unpost-warning").inner_text())
+                self.page.locator("button[formaction*='/unpost/']").click()
+                window = self.page.locator(".modal.show")
+                window.wait_for()
+                self.assertIn("нет ни одной позиции", window.inner_text())
+                window.get_by_role("button", name="Отмена").click()
+                window.wait_for(state="hidden")
+                self.assertNotEqual(type(doc).objects.get(pk=doc.pk).status, "draft")
+                self.page.locator("button[formaction*='/unpost/']").click()
+                window.wait_for()
+                with self.page.expect_navigation():
+                    window.get_by_role("button", name="Снять с проведения").click()
+                self.assertEqual(type(doc).objects.get(pk=doc.pk).status, "draft")
+                self.assertNoPageProblems()
+
+    def test_phone_width(self):
+        for width in (390, 360):
+            self.open("invoice_create")
+            self.page.set_viewport_size({"width": width, "height": 800})
+            self.press("save_post")
+            box = self.summary().bounding_box()
+            self.assertGreater(box["width"], 200)
+            self.assertLessEqual(box["x"] + box["width"], width + 1)
+            self.assertInView("[data-free-summary]")
+            self.assertLessEqual(self.page.evaluate("document.documentElement.scrollWidth"), width)
 
 
 class RefusedRowsTests(ReplacementWorld):

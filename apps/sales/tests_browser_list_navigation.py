@@ -86,6 +86,10 @@ class ListNavigationBrowserTests(BrowserWorld):
         return [Invoice.objects.create(organization=self.org, warehouse=self.wh, customer=customer or self.party,
                                        date=date(2026, 1, 1) + timedelta(days=start + i)) for i in range(count)]
 
+    def add_line(self, invoice_id):
+        product = Product.objects.get_or_create(name="Товар для счёта", unit=self.unit)[0]
+        Invoice.objects.get(pk=invoice_id).lines.create(product=product, quantity=1, price=100, vat_rate="none")
+
     def make_shipments(self, count, customer=None, start=0):
         return [Shipment.objects.create(organization=self.org, warehouse=self.wh, customer=customer or self.party,
                                         date=date(2026, 1, 1) + timedelta(days=start + i)) for i in range(count)]
@@ -499,6 +503,7 @@ class ListNavigationBrowserTests(BrowserWorld):
         self.filter_by(status="draft")
         self.go_page(2)
         only, = self.state()["rows"]
+        self.add_line(only)                                     # пустой счёт не выставить
         self.open_row(only)
         self.click(self.page.locator('button[form="doc-action"][formaction*="/post/"]'))   # «Выставить»
         self.close()
@@ -558,6 +563,7 @@ class ListNavigationBrowserTests(BrowserWorld):
         docs = self.make_invoices(5)
         self.open("invoice_list")
         target = docs[2].pk
+        self.add_line(target)                                   # пустой счёт не выставить
         self.page.locator(f'tr[data-row-id="{docs[0].pk}"] .list-check').check()
         self.assertEqual(self.page.locator(".list-bulk-count").first.inner_text(), "1")
         self.open_row(target)

@@ -284,6 +284,7 @@ class InvoiceUpdateView(InvoiceEditBase, UpdateView):
         from apps.finance.models import Account
 
         if self.object is not None and self.object.pk:
+            ctx["unpost_warning"] = line_rules.repost_warning(self.object)
             # «Закрыть» в копии вернёт в этот счёт, а из него — по месту возврата счёта
             ctx["copy_url"] = (reverse("invoice_copy", args=[self.object.pk]) + return_to.query_for(
                 return_to.nest("invoice", self.object.pk, self.return_to.value)))
@@ -324,6 +325,11 @@ def invoice_copy_selected(request):
     return redirect(reverse("invoice_copy", args=[source.pk]) + return_to.query_for(back.value or return_to.LIST))
 
 
+def lines_anchor(exc):
+    """Отказ из-за позиций: карточка открывается сразу на их таблице (static/js/doc-lines.js)."""
+    return "#doc-lines" if isinstance(exc, line_rules.LinesRefused) else ""
+
+
 @require_POST
 @role_required(*SALES_ROLES)
 def invoice_post(request, pk):
@@ -332,10 +338,8 @@ def invoice_post(request, pk):
         invoice.post()
     except StockError as exc:
         messages.error(request, str(exc))
-    else:
-        messages.success(request, f"{invoice} — выставлен")
-        if empty := line_rules.empty_note(invoice):
-            messages.warning(request, empty)
+        return redirect(invoice_return_to(request, pk).card_url("invoice_edit", pk) + lines_anchor(exc))
+    messages.success(request, f"{invoice} — выставлен")
     return redirect(invoice_return_to(request, pk).card_url("invoice_edit", pk))
 
 
@@ -544,6 +548,7 @@ class ShipmentUpdateView(ShipmentEditBase, UpdateView):
             value = form.basis()
         shipment.torg12_basis = value
         shipment.save(update_fields=["torg12_basis"])       # только это поле: без нумерации и перепроведения
+        ctx["unpost_warning"] = line_rules.repost_warning(self.object)
         if value is None:
             auto = shipment.torg12_basis_auto
             messages.success(self.request, f"Основание в ТОРГ-12 — снова автоматическое: «{auto}»" if auto else
@@ -554,6 +559,7 @@ class ShipmentUpdateView(ShipmentEditBase, UpdateView):
 
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
+    card = shipment_return_to(request, pk).card_url("shipment_edit", pk)
         if "basis_form" not in ctx:
             # основание не входит в форму документа: у объекта оно всегда как в базе
             ctx["basis_form"] = Torg12BasisForm(shipment=self.object)
@@ -573,12 +579,11 @@ def shipment_post(request, pk):
     shipment = get_object_or_404(Shipment, pk=pk)
     try:
         shipment.post()
-        messages.success(request, f"{shipment} — проведена")
-        if empty := line_rules.empty_note(shipment):
-            messages.warning(request, empty)
     except Exception as exc:  # noqa: BLE001
         messages.error(request, f"Не удалось провести: {exc}")
-    return redirect(shipment_return_to(request, pk).card_url("shipment_edit", pk))
+        return redirect(card + lines_anchor(exc))
+    messages.success(request, f"{shipment} — проведена")
+    return redirect(card)
 
 
 @require_POST

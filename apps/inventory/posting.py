@@ -1075,7 +1075,7 @@ class PostableMixin:
         # Строки проведённого документа вне editing() не меняются (правило 10) — перепроведение без правки
         # их не пересматривает; внутри editing() проверяются новые и изменённые.
         if not self.is_posted or self._lines_before is not None:
-            line_rules.check(self, "провести документ", self._lines_before, self.FORBID_FREE_LINES)
+            line_rules.check(self, line_rules.POST, self._lines_before, self.FORBID_FREE_LINES)
         # строки этого документа пишет и само проведение: возврат покупателя
         # запоминает строку отгрузки и резервную стоимость (правило 10)
         with _document_scope(self, products, writes=True):

@@ -5,6 +5,7 @@ from django.core.exceptions import ValidationError
 from django.db import connection, models, transaction
 from django.utils import timezone
 
+from apps.core import line_rules
 from apps.core.constants import (
     DOC_DRAFT,
     DOC_STATUS_CHOICES,
@@ -78,7 +79,8 @@ class Invoice(models.Model):
     paid_amount = models.DecimalField("Оплачено", max_digits=15, decimal_places=2, default=0)
     created_at = models.DateTimeField(auto_now_add=True)
 
-    FORBID_FREE_LINES = True            # счёт с бесплатными строками не выставляется (core/line_rules.py)
+    FORBID_FREE_LINES = True            # без позиций и с бесплатными строками не выставляется (core/line_rules.py)
+    POST_ACTION = line_rules.ISSUE
 
     objects = InvoiceQuerySet.as_manager()
 
@@ -174,8 +176,6 @@ class Invoice(models.Model):
     def _check_status_change(self, fields):
         """Возврат выставленного счёта в черновики и выставление — для любого пути записи статуса. Прежний статус берётся
         из базы под блокировкой строки счёта: объект в памяти мог устареть."""
-        from apps.core import line_rules
-
         from . import invoice_links
 
         if not self.pk or self._state.adding or (fields is not None and "status" not in fields):
@@ -186,15 +186,13 @@ class Invoice(models.Model):
         if stored == self.STATUS_ISSUED and self.status != self.STATUS_ISSUED:
             invoice_links.check_unpost([self.pk])
         elif stored != self.STATUS_ISSUED and self.status == self.STATUS_ISSUED:
-            line_rules.check(self, "выставить счёт", forbid_free=True)
+            line_rules.check(self, line_rules.ISSUE, forbid_free=True)
 
     @contextmanager
     def editing(self):
         """Правка сохранённого счёта вместе со строками: строка счёта блокируется, статус — из базы (форма
         могла быть открыта давно). У выставленного новые и изменённые строки проверяются, как при
         выставлении; отказ — StockError и откат всей правки."""
-        from apps.core import line_rules
-
         from . import invoice_links
 
         with transaction.atomic():
@@ -248,6 +246,8 @@ class Invoice(models.Model):
         total = Decimal("0")
         for shipment in self.shipments.filter(status="posted"):
             total += shipment.total
+        return total
+
     @property
     def debt(self):
         """Расчёты по счёту: состояние, поступило, возвращено, осталось оплатить (apps/finance/debt.py). Для многих
@@ -255,8 +255,6 @@ class Invoice(models.Model):
         from apps.finance import debt
 
         return debt.invoice_debt([self])[self.pk]
-
-        return total
 
     @property
     def payment_status(self):
@@ -369,7 +367,8 @@ class Shipment(PostableMixin, models.Model):
     status = models.CharField("Статус", max_length=16, choices=DOC_STATUS_CHOICES, default=DOC_DRAFT)
     created_at = models.DateTimeField(auto_now_add=True)
 
-    FORBID_FREE_LINES = True            # отгрузка с бесплатными строками не проводится (core/line_rules.py)
+    FORBID_FREE_LINES = True            # без позиций и с бесплатными строками не проводится (core/line_rules.py)
+    POST_ACTION = line_rules.POST
 
     objects = ShipmentQuerySet.as_manager()
 
