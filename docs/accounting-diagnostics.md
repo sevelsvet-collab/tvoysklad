@@ -68,6 +68,7 @@ python manage.py accounting_report --expected-database sklad_diag --output /па
 
 - **Проверено** — сколько объектов посмотрела проверка.
 - **Найдено** — число случаев. В одном документе их может быть несколько.
+- **Подробно** — разбивка случаев и связанные числа. Они могут относиться и к документам вне списка: например, счета, которые удалить не даст заказ.
 - **Без повторов** — сколько разных документов затронуто. В сводке документ считается один раз, сколько бы проверок его ни нашли.
 
 ### Чего диагностика не знает
@@ -223,7 +224,7 @@ D-BANK-05  Договоры с неоднозначным банковским �
     потенциальный риск, P1; задача: ACC-02
     Проверено договоров по шаблону: 20. Найдено договоров: 3
     Без повторов: договоры — 3
-    Из них: основной не отмечен — 3
+    Подробно: основной не отмечен — 3
 ```
 
 ### Поля JSON
@@ -293,6 +294,7 @@ python manage.py accounting_report_compare ДО.json ПОСЛЕ.json
      -v sklad_diag_data:/var/lib/postgresql/data postgres:16-alpine
    docker exec -i sklad-diag-db sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --no-owner --no-acl --exit-on-error' < <папка копий>/prod_<дата>.dump
    ```
+   Перед восстановлением дождаться готовности базы: `docker exec sklad-diag-db sh -c 'pg_isready -U "$POSTGRES_USER"'`.
    В `.env.diag-db` — новые `POSTGRES_USER`, `POSTGRES_PASSWORD` и `POSTGRES_DB=sklad_diag`.
 5. **Пользователь только для чтения.** В `psql` этой базы. Пароль задать командой `\password sklad_reader`: он не попадёт в историю.
    ```sql

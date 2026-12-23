@@ -233,4 +233,3 @@ class ReadOnlyGuard:
     def __exit__(self, *exc):
         self._close()
         return False
-

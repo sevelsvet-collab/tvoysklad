@@ -216,7 +216,7 @@ def _check_text(check):
     if check["objects"]:
         lines.append(f"    Без повторов: {_objects(check['objects'])}")
     if check["details"]:
-        lines += _wrap("Из них: " + "; ".join(f"{text} — {number}" for text, number in check["details"].items()), "    ")
+        lines += _wrap("Подробно: " + "; ".join(f"{text} — {number}" for text, number in check["details"].items()), "    ")
     lines += _wrap(f"Причина: {check['reason']}.", "    ")
     lines += _wrap(f"Последствия: {check['impact']}.", "    ")
     lines += _wrap(f"Что делать: {check['action']}.", "    ")
