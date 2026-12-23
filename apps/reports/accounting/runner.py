@@ -12,7 +12,7 @@ from .world import World
 
 LINES = ("D-TAX-01", "D-TAX-02", "D-TAX-04", "D-TAX-05", "D-TAX-08", "D-CALC-01", "D-CALC-02", "D-CALC-03", "D-CALC-04",
          "D-CALC-05", "D-CALC-06", "D-CALC-08", "D-LINK-04")
-PRINTED = ("D-PRINT-04", "D-PRINT-07", "D-PRINT-09")
+PRINTED = ("D-CALC-09", "D-PRINT-04", "D-PRINT-07", "D-PRINT-09")
 
 
 @dataclass(frozen=True)
@@ -31,7 +31,7 @@ STEPS = (
     Step("products", "карточки товаров", documents.products, ("D-TAX-05", "D-TAX-06", "D-TAX-07")),
     Step("invoice_lines", "строки счетов", _scan("invoice"), (*LINES, "D-TAX-03", *PRINTED)),
     Step("shipment_lines", "строки отгрузок", _scan("shipment"),
-         (*LINES, "D-TAX-03", *PRINTED, "D-PRINT-01", "D-PRINT-02", "D-PRINT-03", "D-PRINT-08")),
+         (*LINES, "D-TAX-03", *PRINTED, "D-PRINT-01", "D-PRINT-02", "D-PRINT-03", "D-PRINT-08", "D-PRINT-10")),
     Step("customer_return_lines", "строки возвратов покупателей", _scan("customer_return"), LINES),
     Step("receipt_lines", "строки приёмок", _scan("receipt"), (*LINES, "D-TAX-03")),
     Step("supplier_return_lines", "строки возвратов поставщикам", _scan("supplier_return"), LINES),

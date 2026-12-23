@@ -12,7 +12,7 @@ from django.core.management import CommandError, call_command
 from django.test import SimpleTestCase
 
 from .accounting import output
-from .accounting.registry import CHECKS, NOT_DONE
+from .accounting.registry import BY_ID, CHECKS, CURRENT, DATA, ERROR, NOT_DONE, ORIGINS
 from .accounting.results import Collector, affected, parse_ranges, ranges
 
 
@@ -29,6 +29,21 @@ def report(hits=(), population=(1, 2, 3, 4, 5), with_ids=True, day=1, failed=())
     guard = SimpleNamespace(connection=SimpleNamespace(vendor="sqlite"), server_version="3", queries=1, confirmed=[])
     moment = datetime(2026, 1, day, tzinfo=timezone.utc)
     return output.build(outcome, guard, started=moment, finished=moment, commit="0123abc", with_ids=with_ids, examples=5)
+
+
+# Что изменилось в версии 1.1 (БУХ-А.1): новый смысл — новое правило; номера прежние
+CHANGED = {"D-TAX-02", "D-PAY-08", "D-LINK-05", "D-BANK-06", "D-BANK-07", "D-PRINT-01", "D-PRINT-02", "D-PRINT-03",
+           "D-PRINT-04", "D-PRINT-05", "D-PRINT-06"}
+ADDED = {"D-CALC-09", "D-PRINT-10"}
+
+
+def old_report(hits=(), **options):
+    """Отчёт версии 1.0: все правила — первые, новых проверок и происхождения случаев ещё нет."""
+    made = report(hits, **options)
+    made["checks"] = [{key: value for key, value in check.items() if key != "origin"} | {"rule": 1}
+                      for check in made["checks"] if check["id"] not in ADDED]
+    made["tool_version"] = "1.0"
+    return made
 
 
 class CompareTests(SimpleTestCase):
@@ -78,6 +93,26 @@ class CompareTests(SimpleTestCase):
         self.assertRegex(text, "D-PAY-01 .*сравнить нельзя")
         self.assertRegex(text, "D-PAY-02 .*правило изменилось")
 
+    def test_report_of_the_previous_version(self):
+        """Отчёт до исправлений БУХ-А.1 и после. Случаи пересмотренных проверок пропали, потому что изменилось правило, —
+        «исправленными» они не называются. Правило прежнее, а случай пропал — исправлено на самом деле."""
+        hits = [(check.id, 1) for check in CHECKS if check.id not in ADDED]
+        text = self.compare(old_report(hits), report([("D-PAY-03", 1)], day=2))
+        lines = {line.split()[0]: line for line in text.splitlines() if line.startswith("  D-")}
+        for check_id in CHANGED:
+            self.assertIn("правило изменилось, 1 и 0 несопоставимы", lines[check_id])
+        self.assertEqual({key for key, line in lines.items() if "несопоставимы" in line}, CHANGED)
+        for check_id in ADDED:
+            self.assertIn("проверка есть только во втором отчёте", lines[f"{check_id}:"])
+        self.assertIn("1 → 0 (-1)", lines["D-PAY-02"])
+        self.assertEqual(text.count("исправлено 1"),
+                         sum(BY_ID[key].category != "info" for key, line in lines.items() if key in BY_ID and "→" in line))
+        self.assertIn("Без изменений: 1", text)                     # D-PAY-03
+
+    def test_rules_changed_deliberately(self):
+        """Сменили смысл проверки — поднимите rule и добавьте номер сюда и в docs/accounting-diagnostics.md."""
+        self.assertEqual({check.id: check.rule for check in CHECKS if check.rule != 1}, dict.fromkeys(CHANGED, 2))
+
     def test_added_check(self):
         before, after = report(), report(day=2)
         before["checks"] = [check for check in before["checks"] if check["id"] != "D-PAY-01"]
@@ -126,12 +161,30 @@ class ResultsTests(SimpleTestCase):
             self.assertEqual(check.severity == "", check.category == "info", check.id)
             self.assertTrue(check.tasks, check.id)
 
+    def test_origin(self):
+        """Подтверждённая ошибка — не «особенность данных»; недостаток нынешней версии назван в отчёте таким."""
+        for check in CHECKS:
+            self.assertIn(check.origin, ORIGINS, check.id)
+            if check.category == ERROR:
+                self.assertNotEqual(check.origin, DATA, check.id)
+        made = report([("D-PRINT-10", 1), ("D-SHIP-04", 1), ("D-SHIP-06", 1), ("D-PAY-03", 1)])
+        summary = "\n".join(output.summary(made))
+        self.assertRegex(summary, rf"{ORIGINS[CURRENT]} +1\n")
+        self.assertRegex(summary, rf"{ORIGINS[DATA]} +2(\n|$)")      # наблюдение D-PAY-03 не считается
+        self.assertIn(f"Откуда: {ORIGINS[CURRENT]}", output.as_text(made))
+        self.assertNotIn("Откуда это", "\n".join(output.summary(report())))
+
     def test_documentation_lists_every_check(self):
-        """docs/accounting-diagnostics.md: номер, название, тяжесть и задача — те же, что в программе."""
+        """docs/accounting-diagnostics.md: номер, название, вид, тяжесть, задача и происхождение — как в программе."""
         document = Path(settings.BASE_DIR) / "docs" / "accounting-diagnostics.md"
         if not document.exists():
             self.skipTest("в образе программы документации нет")
         rows = {cells[1]: cells for line in document.read_text(encoding="utf-8").splitlines() if line.startswith("| D-")
                 for cells in [[cell.strip() for cell in line.split("|")]]}
-        self.assertEqual({key: (row[2], row[4], row[5]) for key, row in rows.items()},
-                         {check.id: (check.title, check.severity or "—", ", ".join(check.tasks)) for check in CHECKS})
+        kinds = {"error": "ошибка", "risk": "риск", "manual": "проверить вручную", "info": "наблюдение",
+                 "unknown": "не установить"}
+        origins = {"current": "нынешняя версия", "old": "прежняя версия", "data": "данные", "cannot": "неизвестно"}
+        self.assertEqual({key: tuple(row[2:7]) for key, row in rows.items() if len(row) == 8},
+                         {check.id: (check.title, kinds[check.category] + (f" (правило {check.rule})" if check.rule > 1 else ""),
+                                     check.severity or "—", ", ".join(check.tasks), origins[check.origin])
+                          for check in CHECKS})

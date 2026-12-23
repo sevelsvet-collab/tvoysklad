@@ -8,17 +8,20 @@ import os
 import re
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 
 from django.conf import settings
 
 from . import FORMAT, FORMAT_VERSION, TOOL_VERSION
-from .registry import CATEGORIES, CHECKS, ERROR, INFO, LIMITS, MANUAL, NOT_DONE, RISK, SECTIONS, SEVERITIES, UNKNOWN
+from .registry import (CATEGORIES, CHECKS, ERROR, INFO, LIMITS, MANUAL, NOT_DONE, ORIGINS, RISK, SECTIONS, SEVERITIES,
+                       UNKNOWN)
 from .results import KINDS, affected, ranges
 
 COMMIT = re.compile(r"[0-9a-f]{7,40}")
 STATE = {"complete": "полностью", "partial": "не полностью: часть проверок не выполнена", "interrupted": "прервано"}
 WIDTH = 100
+COUNTED = (ERROR, RISK, MANUAL, UNKNOWN)        # наблюдения в сводку не входят
 
 
 class OutputError(Exception):
@@ -87,7 +90,7 @@ def build(outcome, guard, *, started, finished, commit, with_ids, examples):
         found, done = collector.found[check.id], outcome.statuses[check.id] != NOT_DONE
         row = {
             "id": check.id, "rule": check.rule, "section": check.section, "title": check.title,
-            "category": check.category if done else NOT_DONE, "severity": check.severity,
+            "category": check.category if done else NOT_DONE, "severity": check.severity, "origin": check.origin,
             "status": "done" if done else NOT_DONE, "tasks": list(check.tasks),
             "unit": check.unit, "case": check.cases,
             "reason": check.reason, "impact": check.impact, "action": check.action,
@@ -143,7 +146,7 @@ def _objects(objects):
 
 
 def _counts(report):
-    rows = {category: [0, 0] for category in (ERROR, RISK, MANUAL, UNKNOWN)}
+    rows = {category: [0, 0] for category in COUNTED}
     for check in report["checks"]:
         if check["category"] in rows and check["cases"]:
             rows[check["category"]][0] += 1
@@ -161,6 +164,10 @@ def summary(report):
     for category, (checks, cases) in _counts(report).items():
         documents = sum(report["affected_documents"].get(category, {}).values())
         lines.append(f"  {CATEGORIES[category]:<46} {checks:>8} {cases:>9} {documents:>12}")
+    origins = Counter(check["origin"] for check in report["checks"] if check["category"] in COUNTED and check["cases"])
+    if origins:
+        lines += ["", "Откуда это, проверок:"]
+        lines += [f"  {text:<46} {origins[origin]:>8}" for origin, text in ORIGINS.items() if origins[origin]]
     failed = [check["id"] for check in report["checks"] if check["status"] == NOT_DONE]
     if failed:
         lines += ["", f"Не выполнено проверок: {len(failed)} — {', '.join(failed)}"]
@@ -212,6 +219,7 @@ def _check_text(check):
         return lines + [f"    ПРОВЕРКА НЕ ВЫПОЛНЕНА: {check['failure']}"]
     level = f", {check['severity']}" if check["severity"] else ""
     lines.append(f"    {CATEGORIES[check['category']]}{level}; задача: {', '.join(check['tasks'])}")
+    lines.append(f"    Откуда: {ORIGINS[check['origin']]}")
     lines.append(f"    Проверено {check['unit']}: {check['checked']}. Найдено {check['case']}: {check['cases']}")
     if check["objects"]:
         lines.append(f"    Без повторов: {_objects(check['objects'])}")

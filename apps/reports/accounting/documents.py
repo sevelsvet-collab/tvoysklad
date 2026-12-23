@@ -2,11 +2,14 @@
 from collections import Counter
 from datetime import timedelta
 
-from django.db.models import Count
+from django.db.models import Count, Min
 from django.db.models.functions import TruncMinute
 
 from apps.catalog.models import Product
-from apps.core.constants import VAT_0, VAT_20, VAT_CHOICES, VAT_NONE, VAT_RATES, vat_amount
+from apps.core import line_rules
+from apps.core.constants import DOC_POSTED, VAT_0, VAT_20, VAT_CHOICES, VAT_NONE, VAT_RATES, line_total, vat_amount
+from apps.documents import closing
+from apps.finance.models import Payment
 
 from .world import CENTS, KINDS, NEW_RATE_DATE, SMALL, ZERO, chunks, half_up, lines_of, taxed, total_of
 
@@ -28,6 +31,7 @@ def scan(world, out, key):
     ids = set()
     for rows in chunks(kind.model._base_manager, ("organization_id", "date", "status", *extra), world.chunk):
         lines = lines_of(kind, [row[0] for row in rows])
+        advances = _advances({row[5] for row in rows if row[5]}) if key == "shipment" else {}
         for pk, organization_id, day, status, *rest in rows:
             posted = status == kind.posted
             total += 1
@@ -40,9 +44,17 @@ def scan(world, out, key):
             _amounts(out, key, pk, own, posted)
             if posted and key in ("invoice", "shipment") and own:
                 _prints(world, out, key, pk, own, org, rest)
+                if key == "shipment":
+                    _upd(out, pk, own, org, advance=rest[1] in advances and advances[rest[1]] <= day)
     out.population[key] = {"всего": total, "проведено": posted_total}
     if world.with_ids:
         out.population_ids[key] = ids
+
+
+def _advances(invoice_ids):
+    """{счёт: день первого проведённого поступления} — был ли аванс к дню отгрузки."""
+    return dict(Payment.objects.filter(invoice_id__in=invoice_ids, status=DOC_POSTED, kind=Payment.KIND_IN).order_by()
+                .values_list("invoice_id").annotate(first=Min("date")))
 
 
 def _rates(out, key, pk, lines, org, day, posted):
@@ -59,7 +71,6 @@ def _rates(out, key, pk, lines, org, day, posted):
         out.hit("D-TAX-01", key, pk)
         if not org.charges_vat:
             out.hit("D-TAX-02", key, pk, detail=STATUS[posted])
-            # строки «Без НДС» не изменятся, остальные потеряют ставку
             out.detail("D-TAX-02", "строк со ставкой", sum(used[rate] for rate in charged))
     if VAT_0 in known:
         out.hit("D-TAX-04", key, pk)
@@ -82,6 +93,13 @@ def _amounts(out, key, pk, lines, posted):
         out.checked(check_id, len(lines))
         if number:
             out.hit(check_id, key, pk, number, detail=STATUS[posted])
+
+    if KINDS[key].model.FORBID_FREE_LINES:
+        out.checked("D-CALC-09", len(lines))
+        free = sum(not line_rules.value_problems(line.quantity, line.price, line.discount)
+                   and line_rules.free_problem(line.quantity, line.price, line.discount) is not None for line in lines)
+        if free:
+            out.hit("D-CALC-09", key, pk, free, detail=STATUS[posted])
 
     for line in lines:
         if line.discount:
@@ -126,8 +144,12 @@ def _kopecks(difference):
     return "больше чем на 5 коп."
 
 
+def _discounted(lines):
+    """Колонка скидки в счёте и акте: есть, если скидка изменила сумму (documents.views._discounts)."""
+    return any(line.discount and line_total(line.quantity, line.price) != line.total for line in lines)
+
+
 def _prints(world, out, key, pk, lines, org, rest):
-    discounted = any(line.discount for line in lines)
     out.checked("D-PRINT-07")
     if not taxed(lines) and any(line.rate == VAT_0 for line in lines):
         out.hit("D-PRINT-07", key, pk)
@@ -136,27 +158,39 @@ def _prints(world, out, key, pk, lines, org, rest):
         out.hit("D-PRINT-09", key, pk)
     if key == "invoice":
         out.checked("D-PRINT-04")
-        if discounted:
+        if _discounted(lines):
             out.hit("D-PRINT-04", key, pk, detail="в счетах")
         return
-    customer_id, invoice_id = rest
-    out.checked("D-PRINT-01")
-    if not taxed(lines):
-        out.hit("D-PRINT-01", key, pk)
-    out.checked("D-PRINT-02")
-    if invoice_id:
-        out.hit("D-PRINT-02", key, pk)
+    customer_id, _ = rest
     services = [line for line in lines if line.is_service]
     if services:
         out.checked("D-PRINT-03")
-        out.hit("D-PRINT-03", key, pk)
+        signer = closing.executor(org)
+        if not (signer["name"] and signer["position"]):
+            out.hit("D-PRINT-03", key, pk, detail="нет должности" if signer["name"] else "нет руководителя")
         out.checked("D-PRINT-04")
-        if any(line.discount for line in services):
+        if _discounted(services):
             out.hit("D-PRINT-04", key, pk, detail="в актах")
     if len(services) < len(lines):
         out.checked("D-PRINT-08")
         if world.bank_unclear(customer_id):
             out.hit("D-PRINT-08", key, pk)
+
+
+def _upd(out, pk, lines, org, advance):
+    """УПД отгрузки: статус — тот, который поставит форма (documents/closing.py)."""
+    codes = {line.rate for line in lines}
+    invoice = closing.upd_status(codes, org) == closing.UPD_INVOICE
+    if codes == {VAT_NONE}:
+        out.checked("D-PRINT-01")
+        if invoice:
+            out.hit("D-PRINT-01", "shipment", pk)
+    out.checked("D-PRINT-10")
+    if invoice:
+        out.hit("D-PRINT-10", "shipment", pk)
+        out.checked("D-PRINT-02")
+        if advance:
+            out.hit("D-PRINT-02", "shipment", pk)
 
 
 def products(world, out):

@@ -17,6 +17,7 @@ from apps.catalog.models import Product
 from apps.core.constants import DOC_POSTED, VAT_NONE, VAT_RATES, line_total
 from apps.core.models import Organization
 from apps.documents.qr import build_payment_payload
+from apps.partners import requisites
 from apps.partners.models import BankAccount
 from apps.purchases.models import Receipt, ReceiptLine, SupplierReturn, SupplierReturnLine
 from apps.sales.models import CustomerReturn, CustomerReturnLine, Invoice, InvoiceLine, Shipment, ShipmentLine
@@ -138,6 +139,6 @@ class World:
         return {pk: (total, main) for pk, total, main in rows}
 
     def bank_unclear(self, counterparty_id):
-        """Счетов несколько, а единственного основного нет — правило torg12.counterparty_bank."""
-        total, main = self.bank_states.get(counterparty_id, (0, 0))
-        return total > 1 and main != 1
+        """Счетов несколько, а единственного основного нет — правило печатных форм (requisites.bank_state)."""
+        return requisites.bank_state(*self.bank_states.get(counterparty_id, (0, 0))) in (
+            requisites.NO_MAIN, requisites.SEVERAL_MAIN)

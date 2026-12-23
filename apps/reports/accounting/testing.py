@@ -77,7 +77,7 @@ class Data:
     def party(self, accounts=1, main=0, **fields):
         """Контрагент; accounts — сколько банковских счетов, main — сколько из них основных."""
         values = dict(name=f"Вымышленный покупатель {self._next()}", inn="7700000019", kpp="770001001",
-                      legal_address="Несуществующая улица, 2", phone="79990000000", email="buyer@example.test",
+                      ogrn="1237700000019", legal_address="Несуществующая улица, 2", phone="79990000000", email="buyer@example.test",
                       director_name="Придуманов Пётр Петрович", partner_type=Counterparty.TYPE_CUSTOMER)
         party = raw(Counterparty, **values | fields)
         for index in range(accounts):

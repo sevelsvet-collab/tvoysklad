@@ -12,6 +12,7 @@ from apps.finance.models import Payment, RefundAllocation
 from apps.inventory import return_limits
 from apps.orders.models import OrderInvoice
 from apps.partners import contracts as contract_text
+from apps.partners import requisites
 from apps.partners.models import Contract, ContractTemplate, Counterparty
 from apps.purchases.models import Receipt
 from apps.sales.models import CustomerReturnLine, Invoice, Shipment
@@ -283,12 +284,9 @@ def _return_rates(world, out):
 
 # ---------- банковские счета и договоры
 
-BANK_PLACEHOLDERS = {"Банк контрагента", "Расчётный счёт контрагента", "БИК контрагента", "Корр. счёт контрагента"}
 VAT_PLACEHOLDER = "Ставка НДС"
-OURS = {"Наша организация": "name", "Наш ИНН": "inn", "Наш адрес": "legal_address", "Наш банк": "bank_name",
-        "Наш расчётный счёт": "bank_account", "Наш БИК": "bik", "Наш руководитель": "director_name",
-        "Мы в лице": "director_name"}
-THEIRS = {"ИНН контрагента": "inn", "Адрес контрагента": "legal_address"}
+SIDES = {"organization": "реквизиты организации", "counterparty": "реквизиты контрагента"}
+SIMPLIFIED = re.compile(r"\bУСН\b|упрощ[её]нн", re.IGNORECASE)          # утверждение о налоговом режиме
 
 
 def banks(world, out):
@@ -328,20 +326,9 @@ def banks(world, out):
         out.population_ids["organization"] = set(world.organizations)
 
 
-def _placeholders(text):
-    return {name.strip() for name in contract_text.PLACEHOLDER_RE.findall(text or "")}
-
-
 def contracts(world, out):
     """Договоры по шаблону: что подставит печать. Сам текст договора не собирается."""
-    templates = {}
-    for template in ContractTemplate.objects.all():
-        used = _placeholders(template.intro) | _placeholders(template.outro)
-        if template.kind in contract_text._PARTY_ROLES:             # таблица реквизитов печатается всегда
-            for _, our, their in contract_text._REQUISITE_ROWS:
-                used |= {our, their}
-            used |= {"Наша организация", "Наш руководитель", "Контрагент", "Руководитель контрагента"}
-        templates[template.pk] = used
+    templates = {template.pk: template for template in ContractTemplate.objects.all()}
     total = 0
     ids = set()
     size = max(1, world.chunk // 5)                                 # с договором читаются тексты его пунктов
@@ -349,7 +336,7 @@ def contracts(world, out):
     last = 0
     while True:
         part = list(contracts_all.filter(pk__gt=last).order_by("pk").select_related("counterparty")
-                    .prefetch_related("answers__option")[:size])
+                    .prefetch_related("answers__option", "counterparty__bank_accounts")[:size])
         if not part:
             break
         last = part[-1].pk
@@ -359,57 +346,44 @@ def contracts(world, out):
                 ids.add(contract.pk)
             if contract.template_id is None:                        # без шаблона печатать нечего
                 continue
-            used = set(templates[contract.template_id])
-            for answer in contract.answers.all():
-                used |= _placeholders(answer.text)
-            _one_contract(world, out, contract, used)
+            _one_contract(world, out, contract, templates[contract.template_id],
+                          [answer.text for answer in contract.answers.all()])
     out.population["contract"] = {"всего": total}
     if world.with_ids:
         out.population_ids["contract"] = ids
 
 
-def _one_contract(world, out, contract, used):
+def _one_contract(world, out, contract, template, texts):
+    """Чего не хватает и однозначен ли счёт, решает то же правило, что в карточке договора (partners/requisites.py)."""
     pk, party = contract.pk, contract.counterparty
     org = world.organizations.get(contract.organization_id)
     for check_id in ("D-BANK-05", "D-BANK-06", "D-BANK-07", "D-BANK-08"):
         out.checked(check_id)
-    if used & BANK_PLACEHOLDERS and world.bank_unclear(party.pk):
-        out.hit("D-BANK-05", "contract", pk, detail="основной не отмечен" if world.bank_states[party.pk][1] == 0
+    sides = {side.key: side for side in requisites.contract_gaps(template, texts, org, party)}
+    unclear = sides["counterparty"].bank if "counterparty" in sides else ""
+    if unclear:
+        out.hit("D-BANK-05", "contract", pk, detail="основной не отмечен" if unclear == requisites.NO_MAIN
                 else "основных несколько")
-    empty = _empty(used, org, party, world.bank_states.get(party.pk, (0, 0))[0])
+    used = requisites.used_placeholders(template, texts)
+    empty = [text for key, text in SIDES.items() if key in sides and sides[key].missing]
+    if org is None and any(name.startswith("Наш") or name == "Мы в лице" for name in used):
+        empty.append("не выбрана организация")
     if empty:
         out.hit("D-BANK-06", "contract", pk)
         for side in empty:
             out.detail("D-BANK-06", side)
-    if VAT_PLACEHOLDER in used and "упрощённой" in contract_text._vat_label(org):
+    wording = [template.intro, *texts]
+    if template.kind not in contract_text._PARTY_ROLES:             # иначе вместо него — таблица реквизитов
+        wording.append(template.outro)
+    if VAT_PLACEHOLDER in used:
+        wording.append(contract_text._vat_label(org))
+    if any(SIMPLIFIED.search(text or "") for text in wording):
         out.hit("D-BANK-07", "contract", pk, detail="договор без организации" if org is None else None)
     out.hit("D-BANK-08", "contract", pk)
     if contract.scan:
         out.detail("D-BANK-08", "есть скан подписанного")
     if contract.created_at and party.updated_at > contract.created_at + timedelta(minutes=1):
         out.detail("D-BANK-08", "карточку контрагента меняли после создания договора")
-
-
-def _empty(used, org, party, accounts):
-    """Чего не хватает. Гражданину не нужны ИНН, банковский счёт и руководитель, ИП — руководитель."""
-    sides = []
-    if org is None:
-        if used & set(OURS):
-            sides.append("не выбрана организация")
-    elif any(not getattr(org, name) for text, name in OURS.items() if text in used):
-        sides.append("реквизиты организации")
-    needed = dict(THEIRS)
-    if party.kind == Counterparty.KIND_PERSON:
-        needed.pop("ИНН контрагента")
-    missing = any(not getattr(party, name) for text, name in needed.items() if text in used)
-    if party.kind != Counterparty.KIND_PERSON and used & BANK_PLACEHOLDERS and not accounts:
-        missing = True
-    if party.kind == Counterparty.KIND_LEGAL and not party.director_name and used & {
-            "Руководитель контрагента", "Контрагент в лице"}:
-        missing = True
-    if missing:
-        sides.append("реквизиты контрагента")
-    return sides
 
 
 # ---------- целостность

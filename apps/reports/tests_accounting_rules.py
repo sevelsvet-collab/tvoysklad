@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from unittest import mock
 
+from django.db.models import ProtectedError
 from django.test import TestCase
 from django.utils import timezone
 
@@ -52,9 +53,8 @@ class RulesTestCase(TestCase):
         actual = {key.replace("-", "_"): item.cases for key, item in found.items() if item.cases and key not in QUIET}
         for key in QUIET & {key.replace("_", "-") for key in expected}:
             actual[key.replace("-", "_")] = found[key].cases
-        # Отгрузка печатается с ошибками формы, что бы в ней ни было: об этом — отдельные тесты
-        for key in ("D_PRINT_01", "D_PRINT_02", "D_PRINT_03", "D_PAY_08", "D_LINK_05", "D_PRINT_05", "D_PRINT_06",
-                    "D_PAY_12"):
+        # Следуют из самой оплаты или ставки: об этом — отдельные тесты
+        for key in ("D_PRINT_05", "D_PRINT_10", "D_PAY_12"):
             if key not in expected:
                 actual.pop(key, None)
         self.assertEqual(actual, expected)
@@ -79,7 +79,9 @@ class CleanTests(RulesTestCase):
         d.shipment()
         d.invoice(posted=False)
         collector = self.analyse()
-        self.assertFound(collector, D_PRINT_01=2, D_PRINT_02=1, D_PRINT_03=1, D_PRINT_06=1, D_PAY_08=1, D_LINK_05=1)
+        self.assertFound(collector, D_PRINT_06=1)
+        checked = {key: collector.found[key].checked for key in ("D-PRINT-01", "D-PRINT-03", "D-PAY-08", "D-LINK-05")}
+        self.assertEqual(checked, {"D-PRINT-01": 2, "D-PRINT-03": 1, "D-PAY-08": 1, "D-LINK-05": 1})
         self.assertEqual(collector.population["shipment"], {"всего": 2, "проведено": 2})
         self.assertEqual(collector.population["invoice"], {"всего": 2, "проведено": 1})
 
@@ -99,8 +101,8 @@ class CleanTests(RulesTestCase):
 
 
 class TaxTests(RulesTestCase):
-    def test_rate_will_be_erased(self):
-        """Старая ставка у организации без НДС — риск; у плательщика — нет."""
+    def test_rate_of_a_non_payer(self):
+        """Старая ставка у организации без НДС — повод показать бухгалтеру; у плательщика — нет."""
         d = self.data
         old = d.invoice((d.goods, 1, 120, 0, "20"), (d.goods, 1, 110, 0, "10"), (d.goods, 1, 100))
         draft = d.shipment((d.goods, 1, 120, 0, "20"), posted=False)
@@ -114,8 +116,8 @@ class TaxTests(RulesTestCase):
                                                                 "строк со ставкой": 3})
         self.assertEqual(collector.rates["invoice", "20%", "строк"], 2)
 
-    def test_payer_without_rate_loses_rates_too(self):
-        """charges_vat — признак плательщика и ставка вместе: «Без НДС» по умолчанию тоже стирает."""
+    def test_payer_without_rate_does_not_charge(self):
+        """charges_vat — признак плательщика и ставка вместе: при «Без НДС» по умолчанию НДС не выставляется."""
         d = self.data
         org = d.organization(vat_payer=True, default_vat_rate="none")
         d.invoice((d.goods, 1, 120, 0, "20"), org=org)
@@ -209,7 +211,7 @@ class TaxTests(RulesTestCase):
         d = self.data
         d.invoice((d.goods, 1, 100, 0, "0"))
         d.invoice()
-        self.assertFound(D_TAX_02=1, D_TAX_04=1, D_PRINT_07=1)     # но сама ставка 0 % при сохранении сотрётся
+        self.assertFound(D_TAX_02=1, D_TAX_04=1, D_PRINT_07=1)     # ставка 0 % у неплательщика
 
 
 class AmountTests(RulesTestCase):
@@ -231,7 +233,22 @@ class AmountTests(RulesTestCase):
         d = self.data
         d.invoice((d.goods, "0.001", 100000), (d.goods, 1, 0), (d.goods, 1, 100, 100))
         d.document("customer_return", (d.goods, 1, 0), (d.goods, 1, 5))
-        self.assertFound(D_PRINT_04=1)
+        self.assertFound(D_PRINT_04=1, D_CALC_09=2)
+
+    def test_free_lines(self):
+        """Правило то же, что при проведении: новый счёт или отгрузка с такой строкой не проводятся. Возвраты и
+        приёмки по нулевой цене законны; недопустимые значения — не бесплатные строки, о них D-CALC-01…03."""
+        d = self.data
+        invoice = d.invoice((d.goods, 1, 100), (d.goods, 1, 0), (d.goods, 1, 100, 100), (d.goods, "0.001", 1))
+        draft = d.shipment((d.goods, 2, 0), posted=False)
+        d.invoice((d.goods, -1, 0), (d.goods, 5, 100))
+        d.document("receipt", (d.goods, 1, 0))
+        collector = self.analyse()
+        self.assertFound(collector, D_CALC_01=1, D_CALC_08=1, D_CALC_09=4, D_PRINT_04=1)
+        found = collector.found["D-CALC-09"]
+        self.assertEqual(found.objects, {"invoice": {invoice.pk}, "shipment": {draft.pk}})
+        self.assertEqual(found.details, {"в проведённых": 3, "в черновиках": 1})
+        self.assertEqual(found.checked, 7)
 
     def test_half_kopeck_is_not_an_error(self):
         """0,125 → 0,12 сейчас и 0,13 по предложению: отдельное наблюдение, не ошибка."""
@@ -276,7 +293,7 @@ class AmountTests(RulesTestCase):
         d.document("shipment", posted=False)
         d.shipment((d.goods, 1, 0))
         collector = self.analyse()
-        self.assertFound(collector, D_LINK_04=1, D_CALC_08=1)
+        self.assertFound(collector, D_LINK_04=1, D_CALC_08=1, D_CALC_09=1)
         self.assertEqual(self.ids(collector, "D-LINK-04", "shipment"), {empty.pk})
 
 
@@ -298,7 +315,7 @@ class PaymentTests(RulesTestCase):
             if amount:
                 d.payment(amount, invoice)
         collector = self.analyse()
-        self.assertFound(collector, D_PAY_03=2, D_PAY_04=1, D_PRINT_05=2, D_PRINT_06=2, D_PAY_08=4, D_REF_09=2)
+        self.assertFound(collector, D_PAY_03=2, D_PAY_04=1, D_PRINT_05=2, D_PRINT_06=2, D_REF_09=2)
         self.assertEqual(collector.found["D-PRINT-06"].details, {"оплачен полностью": 1, "переплачен": 1})
         self.assertEqual(collector.found["D-REF-09"].checked, 4)
 
@@ -350,20 +367,29 @@ class PaymentTests(RulesTestCase):
         d.payment(10, d.invoice(posted=False))
         d.payment(10, d.invoice(posted=False), posted=False)
         d.invoice(posted=False)
-        self.assertFound(D_PAY_06=1, D_PAY_07=1, D_PAY_08=2)
+        self.assertFound(D_PAY_06=1, D_PAY_07=1)
 
-    def test_invoice_that_cannot_be_deleted(self):
-        """Счёт заказа, счёт с задачей и счёт с распределением возврата удалить не даст внешний ключ."""
+    def test_protection_of_linked_invoices(self):
+        """WH-01: программа не удалит счёт, пока с ним связан платёж или отгрузка, хотя бы черновик. Проверка
+        спрашивает саму защиту: перестала видеть платежи или отгрузки — это ошибка программы."""
         d = self.data
-        free, ordered, task, refunded = (d.invoice() for _ in range(4))
-        payments = [d.payment(200, invoice) for invoice in (free, ordered, task, refunded)]
-        d.order(ordered)
-        user = d.user()
-        raw(Task, title="Вымышленная задача", creator=user, assignee=user, link_type="invoice", invoice=task)
-        d.refund(200, (payments[3], 200))
+        paid, planned, shipped = d.invoice(), d.invoice(), d.invoice()
+        d.payment(200, paid)
+        d.payment(200, planned, posted=False)
+        d.shipment(invoice=shipped)
+        d.invoice()
         collector = self.analyse()
-        self.assertEqual(self.ids(collector, "D-PAY-08", "invoice"), {free.pk})
-        self.assertEqual(collector.found["D-PAY-08"].details["защищены заказом, задачей или распределением возврата"], 3)
+        self.assertEqual([(collector.found[key].checked, collector.found[key].cases) for key in ("D-PAY-08", "D-LINK-05")],
+                         [(2, 0), (1, 0)])
+        for invoice in (paid, planned, shipped):
+            with self.assertRaises(ProtectedError):
+                invoice.delete()
+        with mock.patch("apps.sales.invoice_links.linked", lambda ids: []):
+            collector = self.analyse()
+        self.assertFound(collector, D_PAY_08=2, D_LINK_05=1, D_PRINT_06=1)
+        self.assertEqual(self.ids(collector, "D-PAY-08", "invoice"), {paid.pk, planned.pk})
+        self.assertEqual(collector.found["D-PAY-08"].details, {"с проведёнными платежами": 1, "только с черновиками": 1})
+        self.assertEqual(self.ids(collector, "D-LINK-05", "invoice"), {shipped.pk})
 
     def test_payment_without_invoice(self):
         """Четыре разных случая: доказанная потеря, подозрение, неизвестность, обычный платёж."""
@@ -664,14 +690,33 @@ class BankTests(RulesTestCase):
         self.assertEqual(self.ids(collector, "D-BANK-05", "contract"), expected)
         self.assertEqual(collector.found["D-BANK-05"].checked, 5)
 
-    def test_contract_uses_the_first_account_now(self):
-        """Причина проверки D-BANK-05: печать действительно берёт первый введённый счёт."""
+    def test_contract_does_not_guess_the_account(self):
+        """D-BANK-05: неоднозначный счёт в договор не попадает, отмеченный основным — попадает."""
         from apps.partners.contracts import build_values
 
         d = self.data
         contract = d.contract(d.template(self.BANK), d.party(accounts=2))
-        first = contract.counterparty.bank_accounts.order_by("pk").first()
-        self.assertEqual(build_values(contract)["Расчётный счёт контрагента"], first.account)
+        self.assertEqual(self.analyse().found["D-BANK-05"].cases, 1)
+        self.assertEqual(build_values(contract)["Расчётный счёт контрагента"], "")
+        second = contract.counterparty.bank_accounts.order_by("pk").last()
+        change(second, is_default=True)
+        self.assertEqual(self.analyse().found["D-BANK-05"].cases, 0)
+        self.assertEqual(build_values(contract)["Расчётный счёт контрагента"], second.account)
+
+    def test_gaps_are_those_of_the_card(self):
+        """D-BANK-06 и предупреждение в карточке договора находят одни и те же договоры."""
+        from apps.partners.requisites import contract_gaps
+
+        d = self.data
+        supply = d.template(kind=ContractTemplate.KIND_SUPPLY)
+        parties = [d.party(), d.party(kpp=""), d.party(accounts=2), d.party(kpp="", kind=Counterparty.KIND_ENTREPRENEUR),
+                   d.party(legal_address=""), d.party(ogrn="")]
+        made = [d.contract(supply, party) for party in parties]
+        expected = {contract.pk for contract in made
+                    if any(side.missing for side in contract_gaps(supply, [], contract.organization, contract.counterparty))}
+        self.assertTrue(expected)
+        self.assertNotEqual(expected, {contract.pk for contract in made})
+        self.assertEqual(self.ids(self.analyse(), "D-BANK-06", "contract"), expected)
 
     def test_missing_requisites(self):
         d = self.data
@@ -691,14 +736,21 @@ class BankTests(RulesTestCase):
                                          "не выбрана организация": 1})
 
     def test_simplified_tax_statement(self):
+        """Плашка [Ставка НДС] об упрощённой системе больше не говорит. Остались слова в шаблоне и условиях.
+        Заключительный текст шаблона поставки не печатается: вместо него — таблица реквизитов."""
         d = self.data
-        vat = d.template("Цена [Ставка НДС]", kind=ContractTemplate.KIND_OTHER)
-        d.contract(vat)
-        d.contract(vat, org=None)
-        d.contract(vat, org=d.organization(vat_payer=True, default_vat_rate="20"))
-        d.contract(d.template("Без ставки", kind=ContractTemplate.KIND_OTHER))
+        other = ContractTemplate.KIND_OTHER
+        d.contract(d.template("Цена [Ставка НДС]", kind=other))
+        d.contract(d.template("Цена [Ставка НДС]", kind=other), org=None)
+        d.contract(d.template("Упрощать условия нельзя", "Код КУСНУ-1", kind=other))
+        d.contract(d.template(kind=ContractTemplate.KIND_SUPPLY, outro="Поставщик применяет УСН"))
+        self.assertEqual(self.analyse().found["D-BANK-07"].cases, 0)
+        expected = {d.contract(d.template("НДС не облагается: применяется Упрощённая система", kind=other)).pk,
+                    d.contract(d.template("упрощенной системы", kind=other), org=None).pk,
+                    d.contract(d.template(kind=other, intro="Организация на УСН.")).pk,
+                    d.contract(d.template(kind=other, outro="Поставщик применяет УСН")).pk}
         collector = self.analyse()
-        self.assertEqual(collector.found["D-BANK-07"].cases, 2)
+        self.assertEqual(self.ids(collector, "D-BANK-07", "contract"), expected)
         self.assertEqual(collector.found["D-BANK-07"].details, {"договор без организации": 1})
 
     def test_organization_requisites(self):
@@ -719,20 +771,64 @@ class BankTests(RulesTestCase):
 
 class PrintTests(RulesTestCase):
     def test_forms(self):
-        """Черновики не печатают; УПД плательщика с налогом — без замечания о статусе."""
+        """Черновики не печатают; у УПД со ставкой — статус 1 и его ограничения, без ставок — статус 2."""
         d = self.data
         payer = d.organization(vat_payer=True, default_vat_rate="20", stamp="organizations/stamps/x.png")
-        taxed = d.shipment((d.goods, 1, 120, 0, "20"), org=payer)
+        taxed = d.shipment((d.goods, 1, 120, 0, "20"), (d.goods, 1, 100), org=payer)
         invoice = d.invoice((d.goods, 1, 100, 10))
         plain = d.shipment((d.goods, 1, 100, 10), invoice=invoice)
         act = d.shipment((d.service, 1, 100, 10))
         d.shipment((d.service, 1, 100, 10), posted=False)
         collector = self.analyse()
-        self.assertEqual(self.ids(collector, "D-PRINT-01", "shipment"), {plain.pk, act.pk})
-        self.assertEqual(self.ids(collector, "D-PRINT-02", "shipment"), {plain.pk})
-        self.assertEqual(self.ids(collector, "D-PRINT-03", "shipment"), {act.pk})
+        self.assertFound(collector, D_TAX_01=1, D_TAX_08=1, D_PRINT_04=2, D_PRINT_09=1, D_PRINT_10=1)
+        self.assertEqual([collector.found[key].checked for key in ("D-PRINT-01", "D-PRINT-03", "D-PRINT-10")], [2, 1, 3])
+        self.assertEqual(self.ids(collector, "D-PRINT-10", "shipment"), {taxed.pk})
         self.assertEqual(collector.found["D-PRINT-04"].objects, {"invoice": {invoice.pk}, "shipment": {act.pk}})
         self.assertEqual(self.ids(collector, "D-PRINT-09", "shipment"), {taxed.pk})
+
+    def test_upd_status_is_the_printed_one(self):
+        """D-PRINT-01 — сторож: спрашивает правило самой формы (documents/closing.py)."""
+        d = self.data
+        plain = d.shipment()
+        d.shipment((d.goods, 1, 120, 0, "0"))                      # 0 % — это НДС: статус 1 законен
+        self.assertEqual(self.analyse().found["D-PRINT-01"].cases, 0)
+        with mock.patch("apps.documents.closing.upd_status", lambda codes, org: "1"):
+            collector = self.analyse()
+        self.assertEqual(self.ids(collector, "D-PRINT-01", "shipment"), {plain.pk})
+        self.assertEqual(collector.found["D-PRINT-01"].checked, 1)
+
+    def test_payment_document_in_upd(self):
+        """Строка 5 нужна, если аванс проведён не позже отгрузки, и только в УПД со статусом 1."""
+        d = self.data
+        payer = d.organization(vat_payer=True, default_vat_rate="20")
+        rows = [(d.goods, 1, 120, 0, "20")]
+
+        def shipped(day=None, posted=True, lines=rows, org=payer, with_invoice=True):
+            invoice = d.invoice(*lines, org=org)
+            if day is not None:
+                d.payment(50, invoice, posted=posted, date=day)
+            return d.shipment(*lines, org=org, invoice=invoice if with_invoice else None).pk
+
+        expected = {shipped(DAY - timedelta(days=1)), shipped(DAY)}
+        shipped(DAY + timedelta(days=1))                            # оплатили после отгрузки
+        shipped(DAY, posted=False)
+        shipped()
+        shipped(DAY, with_invoice=False)
+        shipped(DAY, lines=[(d.goods, 1, 120)], org=d.org)          # без НДС: статус 2, строки 5 нет
+        collector = self.analyse()
+        self.assertEqual(self.ids(collector, "D-PRINT-02", "shipment"), expected)
+        self.assertEqual(collector.found["D-PRINT-02"].checked, 6)
+
+    def test_act_without_signer(self):
+        d = self.data
+        act = [(d.service, 1, 100)]
+        d.shipment(*act)
+        nobody = d.shipment(*act, org=d.organization(director_name=""))
+        no_position = d.shipment(*act, org=d.organization(director_position=""))
+        d.shipment(org=d.organization(director_name=""))           # только товар: акта нет
+        found = self.analyse().found["D-PRINT-03"]
+        self.assertEqual((found.checked, found.objects), (3, {"shipment": {nobody.pk, no_position.pk}}))
+        self.assertEqual(found.details, {"нет руководителя": 1, "нет должности": 1})
 
     def test_waybill_without_bank(self):
         d = self.data
@@ -815,30 +911,19 @@ class IntegrityTests(RulesTestCase):
         collector = self.analyse()
         self.assertEqual(self.ids(collector, "D-LINK-07", "invoice"), {wrong.pk, also.pk})
 
-    def test_deleting_an_invoice_loses_shipments(self):
-        d = self.data
-        free, ordered = d.invoice(), d.invoice()
-        d.shipment(invoice=free)
-        d.shipment(invoice=ordered)
-        d.order(ordered)
-        d.invoice()
-        collector = self.analyse()
-        self.assertEqual(self.ids(collector, "D-LINK-05", "invoice"), {free.pk})
-        self.assertEqual(collector.found["D-LINK-05"].checked, 2)
-
 
 class CountTests(RulesTestCase):
     def test_a_document_is_counted_once(self):
-        """Документ с тремя рисками — один затронутый документ, а случаев — три."""
+        """Документ, найденный тремя проверками, — один затронутый документ, а случаев — три."""
         from .accounting.results import affected
 
         d = self.data
-        invoice = d.invoice((d.goods, 1, 100, 10, "20"))
+        invoice = d.invoice((d.goods, 1, 100, 10, "20"), (d.goods, 1, 0), day=datetime(2026, 2, 1).date())
         d.payment(10, invoice)
         outcome = run(NoGuard())
         cases = {key for key, item in outcome.collector.found.items() if invoice.pk in item.objects.get("invoice", ())}
-        self.assertGreaterEqual(cases, {"D-TAX-02", "D-PRINT-04", "D-PRINT-05", "D-PAY-08"})
-        self.assertEqual(affected(outcome.collector, outcome.statuses)["risk"], {"invoice": 1})
+        self.assertGreaterEqual(cases, {"D-TAX-02", "D-TAX-03", "D-CALC-09", "D-PRINT-05"})
+        self.assertEqual(affected(outcome.collector, outcome.statuses)["manual"], {"invoice": 1})
 
     def test_unfinished_step_gives_no_numbers(self):
         """Ошибка базы в одном шаге: остальные посчитаны, а его проверки — «не выполнены», а не «ноль»."""

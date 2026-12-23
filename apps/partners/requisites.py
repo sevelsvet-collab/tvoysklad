@@ -30,7 +30,7 @@ def bank_state(total, main):
 
 def bank_account(counterparty):
     """(счёт контрагента или None, состояние)."""
-    accounts = list(counterparty.bank_accounts.order_by("pk"))
+    accounts = sorted(counterparty.bank_accounts.all(), key=lambda account: account.pk)      # берёт и заранее прочитанные
     main = [account for account in accounts if account.is_default]
     state = bank_state(len(accounts), len(main))
     return ((main if len(main) == 1 else accounts)[0] if state == ONE_BANK else None), state

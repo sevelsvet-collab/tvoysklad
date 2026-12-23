@@ -5,11 +5,10 @@ from types import SimpleNamespace
 from apps.core.constants import DOC_POSTED
 from apps.finance import debt as debts
 from apps.finance import refunds
-from apps.finance.models import Payment, RefundAllocation
-from apps.orders.models import OrderInvoice
+from apps.finance.models import Payment
 from apps.reports.services import overdue_invoices
+from apps.sales import invoice_links
 from apps.sales.models import CustomerReturnLine, Invoice, Shipment
-from apps.tasks.models import Task
 
 from .world import KINDS, SMALL, ZERO, by_product, chunks, lines_of, total_of
 
@@ -27,25 +26,21 @@ def scan(world, out):
                 "invoice_id", "kind", "status", "settlement_purpose", "organization_id", "counterparty_id", "amount"):
             payments[payment["invoice_id"]].append(payment)
         money = refunds.invoice_money(invoices)
-        locked = _locked(ids)
+        # что видит защита от удаления счёта: она спрашивается сама, правило здесь не повторяется
+        guarded = defaultdict(set)
+        for document in invoice_links.linked(ids):
+            guarded[document.invoice_id].add(document._meta.model_name)
         shipments = _shipments(ids)
         for invoice in invoices:
             invoice.lines = lines.get(invoice.pk, [])
             invoice.total = total_of(invoice.lines)
             invoice.payments = payments.get(invoice.pk, [])
             invoice.money = money[invoice.pk]
-            invoice.locked = invoice.pk in locked
+            invoice.guarded = guarded[invoice.pk]
             invoice.shipments = shipments.get(invoice.pk, [])
             _payments(out, invoice)
             _debt(world, out, invoice)
             _shipped(out, invoice)
-
-
-def _locked(ids):
-    """Счета, которые не даст удалить внешний ключ: заказ, задача, распределение возврата."""
-    return (set(OrderInvoice.objects.filter(invoice_id__in=ids).values_list("invoice_id", flat=True))
-            | set(Task.objects.filter(invoice_id__in=ids).values_list("invoice_id", flat=True))
-            | set(RefundAllocation.objects.filter(source_invoice_id__in=ids).values_list("source_invoice_id", flat=True)))
 
 
 def _shipments(ids):
@@ -90,9 +85,7 @@ def _payments(out, invoice):
             out.hit("D-PAY-07", "invoice", pk)
     if linked:
         out.checked("D-PAY-08")
-        if invoice.locked:
-            out.detail("D-PAY-08", "защищены заказом, задачей или распределением возврата")
-        else:
+        if "payment" not in invoice.guarded:
             out.hit("D-PAY-08", "invoice", pk, detail="с проведёнными платежами" if posted else "только с черновиками")
 
 
@@ -154,9 +147,7 @@ def _shipped(out, invoice):
     if not shipments:
         return
     out.checked("D-LINK-05")
-    if invoice.locked:
-        out.detail("D-LINK-05", "защищены заказом, задачей или распределением возврата")
-    else:
+    if "shipment" not in invoice.guarded:
         out.hit("D-LINK-05", "invoice", pk)
     out.checked("D-SHIP-07", len(shipments))
     for shipment in shipments:
