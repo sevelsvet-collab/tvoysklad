@@ -32,16 +32,18 @@
     <td>
       <div class="title">Счёт на оплату № {{ doc.number }} от {{ doc.date|date:"d.m.Y" }} г.</div>
       <div class="small muted mt">Отсканируйте QR-код в мобильном приложении банка —<br>реквизиты и сумма подставятся автоматически.</div>
+      {% if debt.state == "partial" %}<div class="mt">Счёт оплачен частично. QR-код — на оставшуюся сумму: <span class="bold nowrap">{{ debt.left|floatformat:2|intcomma }} руб.</span></div>{% endif %}
     </td>
     <td class="center">
       <img src="{{ payment_qr }}" style="width:120pt;height:120pt">
-      <div class="small muted center">Оплата по QR</div>
+      <div class="small muted center">Оплата по QR{% if debt.state == "partial" %}: {{ debt.left|floatformat:2|intcomma }} руб.{% endif %}</div>
     </td>
   </tr>
 </table>
 <hr>
 {% else %}
 <div class="mt title">Счёт на оплату № {{ doc.number }} от {{ doc.date|date:"d.m.Y" }} г.</div>
+{% if debt.state == "paid" or debt.state == "overpaid" %}<div style="margin-top:6pt"><span class="bold" style="border:1.5pt solid #000;padding:2pt 8pt;font-size:12pt">Оплачено</span></div>{% endif %}
 <hr>
 {% endif %}
 
@@ -83,8 +85,16 @@
   {% else %}
   <tr><td class="right" style="padding-right:8pt">Без НДС</td><td></td></tr>
   {% endif %}
+  {% if debt.paid %}
+  <tr><td class="right bold" style="padding-right:8pt">Сумма счёта:</td><td class="right bold" style="width:120pt">{{ total|floatformat:2|intcomma }}</td></tr>
+  <tr><td class="right" style="padding-right:8pt">Оплачено:</td><td class="right" style="width:120pt">{{ debt.paid|floatformat:2|intcomma }}</td></tr>
+  {% if debt.over %}<tr><td class="right" style="padding-right:8pt">Переплата:</td><td class="right" style="width:120pt">{{ debt.over|floatformat:2|intcomma }}</td></tr>{% endif %}
+  <tr><td class="right bold" style="padding-right:8pt">Осталось оплатить:</td><td class="right bold" style="width:120pt">{{ debt.left|floatformat:2|intcomma }}</td></tr>
+  {% else %}
   <tr><td class="right bold" style="padding-right:8pt">Всего к оплате:</td><td class="right bold" style="width:120pt">{{ total|floatformat:2|intcomma }}</td></tr>
+  {% endif %}
 </table>
+{% if debt.paid %}<div class="right small muted" style="padding-right:0">Сведения об оплате — на {{ debt_date|date:"d.m.Y" }} г.</div>{% endif %}
 
 <div class="mt">Всего наименований {{ count }}, на сумму {{ total|floatformat:2|intcomma }} руб.</div>
 <div class="bold">{{ total_words }}</div>

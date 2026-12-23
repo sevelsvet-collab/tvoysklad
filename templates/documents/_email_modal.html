@@ -11,6 +11,7 @@
           <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Закрыть"></button>
         </div>
         <div class="modal-body">
+          {% if qr and not qr.left %}<div class="alert alert-warning py-2 small" id="email-no-qr">{% include "documents/_qr_note.html" %}</div>{% endif %}
           {% if not invoice.customer.email %}
           <div class="alert alert-warning py-2 small">
             У контрагента не указан e-mail — впишите адрес получателя вручную.
@@ -33,7 +34,7 @@
             {% if form.message.errors %}<div class="text-danger small">{{ form.message.errors|striptags }}</div>{% endif %}
           </div>
           <div class="small text-muted">
-            <i class="bi bi-paperclip me-1"></i>Вложение: PDF-файл счёта{% if with_qr %} с QR-кодом{% endif %}.
+            <i class="bi bi-paperclip me-1"></i>Вложение: PDF-файл счёта{% if qr.left %} с QR-кодом на {{ qr.left|floatformat:2 }} ₽{% if qr.partial %} (остаток){% endif %}{% elif with_qr %} без QR-кода{% endif %}.
           </div>
         </div>
         <div class="modal-footer">

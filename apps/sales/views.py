@@ -295,6 +295,10 @@ class InvoiceUpdateView(InvoiceEditBase, UpdateView):
             from apps.finance import refunds
 
             ctx["invoice_money"] = refunds.invoice_money([self.object])[self.object.pk]
+            # какая сумма будет в QR-коде печатного счёта и почему его может не быть
+            from apps.documents.views import qr_state
+
+            ctx["qr"] = qr_state(self.object)
         return ctx
 
 

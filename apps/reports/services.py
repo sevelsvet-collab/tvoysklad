@@ -38,7 +38,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 
-from django.db.models import DecimalField, ExpressionWrapper, F, Q, Sum
+from django.db.models import DecimalField, Q, Sum
 from django.db.models.functions import Coalesce, TruncMonth
 from django.utils import timezone
 
@@ -47,11 +47,12 @@ from apps.core.constants import DOC_POSTED, line_total
 from apps.finance.models import Payment
 from apps.inventory import costing
 from apps.inventory.models import StockMovement
-from apps.sales.models import CustomerReturn, CustomerReturnLine, Invoice, Shipment, ShipmentLine
+from apps.sales.models import CustomerReturn, CustomerReturnLine, Invoice, InvoiceLine, Shipment, ShipmentLine
 
 MONEY = DecimalField(max_digits=18, decimal_places=2)
 _ZERO = Decimal("0")
 _CENTS = Decimal("0.01")
+OVERDUE_CHUNK = 500         # счетов за один запрос строк
 
 
 @dataclass
@@ -306,22 +307,32 @@ def cashflow_by_month(months=6):
     return income, outcome
 
 
-def overdue_invoices():
-    today = timezone.localdate()
-    return (
-        Invoice.objects.filter(status=Invoice.STATUS_ISSUED, due_date__isnull=False, due_date__lt=today)
-        .annotate(calc_total=Coalesce(Sum(_revenue_expr_invoice()), _ZERO, output_field=MONEY))
-        .filter(calc_total__gt=F("paid_amount"))
-        .select_related("customer")
-        .order_by("due_date")
-    )
+def overdue_invoices(limit=None):
+    """Выставленные счета с прошедшим сроком, по которым поступило меньше суммы счёта: [Invoice с calc_total].
 
+    Сумма — та же, что печатается в счёте: строки округлены до копейки по отдельности (line_total). Сложить её
+    в запросе нельзя: база складывает неокруглённые строки, и оплаченный счёт с дробным количеством оставался
+    в списке из-за долей копейки. Поэтому запрос отбирает счета, а суммы считает программа.
 
-def _revenue_expr_invoice():
-    return ExpressionWrapper(
-        F("lines__quantity") * F("lines__price") * (Decimal("1") - F("lines__discount") / Decimal("100")),
-        output_field=MONEY,
-    )
+    Возврат денег покупателю счёт просроченным не делает: обычно вместе с деньгами вернули и товар."""
+    dates = Invoice.objects.filter(status=Invoice.STATUS_ISSUED, due_date__isnull=False, due_date__lt=timezone.localdate())
+    found = list(dates.order_by("due_date", "pk").values_list("pk", "paid_amount"))
+    late = {}
+    for start in range(0, len(found), OVERDUE_CHUNK):
+        part = found[start:start + OVERDUE_CHUNK]
+        totals = defaultdict(lambda: Decimal("0"))
+        for pk, quantity, price, discount in InvoiceLine.objects.filter(
+                invoice__in=[pk for pk, _ in part]).order_by().values_list("invoice_id", "quantity", "price", "discount"):
+            totals[pk] += line_total(quantity, price, discount)
+        late.update((pk, totals[pk]) for pk, paid in part if totals[pk] > paid)
+        if limit and len(late) >= limit:
+            break
+    ids = list(late)[:limit]
+    invoices = Invoice.objects.select_related("customer").in_bulk(ids)
+    for pk in ids:
+        if pk in invoices:
+            invoices[pk].calc_total = late[pk]
+    return [invoices[pk] for pk in ids if pk in invoices]
 
 
 # ---------- вспомогательное ----------

@@ -7,11 +7,13 @@ from django.core.mail import EmailMessage
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.template.loader import render_to_string
+from django.utils import timezone
 
 from apps.core import roles
 from apps.core.constants import VAT_NONE, VAT_RATES, vat_amount
 from apps.core.constants import line_total as line_total_amount
 from apps.core.permissions import role_required
+from apps.finance import debt as debts
 from apps.inventory.serials import parse as parse_serials
 from apps.sales.models import Invoice, Shipment
 
@@ -19,7 +21,7 @@ from .filenames import content_disposition, document_title, pdf_filename
 from .forms import InvoiceEmailForm
 from .money import amount_to_words
 from .pdf import render_pdf
-from .qr import invoice_qr_data_uri
+from .qr import invoice_qr_data_uri, missing_bank_details
 from .torg12 import torg12_context
 
 
@@ -124,7 +126,9 @@ def _respond(request, template, context, title):
 # ---------- Счёт на оплату (из счёта покупателю) ----------
 
 def _invoice_payment_context(invoice, with_qr=False):
-    """Контекст для печатной формы счёта на оплату (+ QR при with_qr)."""
+    """Контекст для печатной формы счёта на оплату. with_qr — форма с QR-кодом и сведениями об оплате:
+    QR — на фактический остаток на момент печати, у оплаченного счёта его нет (РЕШ-03, apps/finance/debt.py).
+    Форма без QR показывает первоначальный счёт и от оплаты не зависит."""
     rows, total, vat_total, has_vat = _lines_payload(_card_order(invoice.lines))
     context = _base_context(invoice, invoice.organization, invoice.customer)
     context.update({
@@ -137,9 +141,30 @@ def _invoice_payment_context(invoice, with_qr=False):
         "count": len(rows),
     })
     if with_qr:
-        # QR по ГОСТ Р 56042-2014: банк подставит реквизиты при сканировании.
-        context["payment_qr"] = invoice_qr_data_uri(invoice.organization, invoice, total)
+        debt = debts.invoice_debt([invoice])[invoice.pk]
+        context.update({"debt": debt, "debt_date": timezone.localdate()})
+        if debt.left > 0:
+            # QR по ГОСТ Р 56042-2014: банк подставит реквизиты при сканировании.
+            context["payment_qr"] = invoice_qr_data_uri(invoice.organization, invoice, debt.left)
     return context, total
+
+
+def qr_state(invoice):
+    """Что будет в счёте с QR-кодом — для сотрудника: {"left": сумма QR или None, "note": почему QR-кода нет,
+    "warn": нужно ли внимание, "hints": что проверить}. Правила — те же, что у самой печатной формы."""
+    debt = debts.invoice_debt([invoice])[invoice.pk]
+    state = {"left": None, "note": "", "warn": False, "hints": [], "partial": debt.state == debts.PARTIAL}
+    if debt.state == debts.UNKNOWN:
+        state.update(warn=True, hints=debt.hints, note="задолженность по счёту нельзя определить точно")
+    elif debt.state == debts.FREE:
+        state["note"] = "сумма счёта — ноль"
+    elif debt.state in (debts.PAID, debts.OVERPAID):
+        state["note"] = "счёт оплачен полностью" if debt.state == debts.PAID else "счёт переплачен"
+    elif missing := missing_bank_details(invoice.organization):
+        state.update(warn=True, note="в карточке организации не заполнены: " + ", ".join(missing))
+    else:
+        state["left"] = debt.left
+    return state
 
 
 def _invoice_title(invoice, with_qr=False):
@@ -150,7 +175,7 @@ def _invoice_title(invoice, with_qr=False):
 def _invoice_pdf(request, invoice, with_qr=False):
     """Готовый (pdf_bytes, filename) счёта — для вложения в письмо."""
     context, _ = _invoice_payment_context(invoice, with_qr)
-    title = _invoice_title(invoice, with_qr)
+    title = _invoice_title(invoice, bool(context.get("payment_qr")))     # нет QR-кода — нет его и в имени файла
     html = render_to_string("documents/print/invoice_payment.html", {**context, "print_title": title},
                             request=request)
     pdf, _engine = render_pdf(html, base_url=request.build_absolute_uri("/"))
@@ -161,13 +186,14 @@ def _invoice_pdf(request, invoice, with_qr=False):
 def invoice_payment(request, pk, with_qr=False):
     invoice = get_object_or_404(Invoice.objects.select_related("organization", "customer"), pk=pk)
     context, _ = _invoice_payment_context(invoice, with_qr)
-    return _respond(request, "documents/print/invoice_payment.html", context, _invoice_title(invoice, with_qr))
+    return _respond(request, "documents/print/invoice_payment.html", context,
+                    _invoice_title(invoice, bool(context.get("payment_qr"))))
 
 
 # ---------- Отправка счёта на email ----------
 
 def _email_defaults(invoice, with_qr):
-    """Тема и текст письма по умолчанию (редактируются в окне отправки)."""
+    """Тема и текст письма по умолчанию (редактируются в окне отправки). with_qr — QR-код действительно будет."""
     org = invoice.organization
     date = invoice.date.strftime("%d.%m.%Y")
     subject = f"Счёт на оплату № {invoice.number} от {date}"
@@ -206,11 +232,13 @@ def invoice_send_email(request, pk, with_qr=False):
             return redirect("invoice_edit", pk=pk)
         # Форма невалидна — вернуть окно с ошибками.
         return render(request, "documents/_email_modal.html",
-                      {"form": form, "invoice": invoice, "with_qr": with_qr})
+                      {"form": form, "invoice": invoice, "with_qr": with_qr,
+                       "qr": qr_state(invoice) if with_qr else None})
 
-    form = InvoiceEmailForm(initial=_email_defaults(invoice, with_qr))
+    state = qr_state(invoice) if with_qr else None
+    form = InvoiceEmailForm(initial=_email_defaults(invoice, bool(state and state["left"])))
     return render(request, "documents/_email_modal.html",
-                  {"form": form, "invoice": invoice, "with_qr": with_qr})
+                  {"form": form, "invoice": invoice, "with_qr": with_qr, "qr": state})
 
 
 # ---------- Формы из отгрузки: ТОРГ-12, Акт, УПД ----------

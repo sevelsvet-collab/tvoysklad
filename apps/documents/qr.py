@@ -18,6 +18,11 @@ SEPARATOR = "|"
 REQUIRED_KEYS = ("Name", "PersonalAcc", "BankName", "BIC", "CorrespAcc")
 
 
+# Те же реквизиты словами карточки организации
+REQUIRED_LABELS = {"PersonalAcc": "расчётный счёт", "BankName": "банк", "BIC": "БИК",
+                   "CorrespAcc": "корреспондентский счёт"}
+
+
 def _clean(value):
     """Значение поля → строка без разделителя и переводов строк."""
     if value is None:
@@ -32,19 +37,29 @@ def _digits(value):
     return "".join(ch for ch in str(value or "") if ch.isdigit())
 
 
-def build_payment_payload(org, doc, total):
-    """Собирает строку ST00012 из реквизитов организации и счёта.
-
-    Возвращает None, если нет обязательных банковских реквизитов —
-    тогда QR показывать нельзя (банк его не распознает).
-    """
-    fields = [
+def _required(org):
+    return [
         ("Name", _clean(org.full_name or org.name)),
         ("PersonalAcc", _digits(org.bank_account)),
         ("BankName", _clean(org.bank_name)),
         ("BIC", _digits(org.bik)),
         ("CorrespAcc", _digits(org.corr_account)),
     ]
+
+
+def missing_bank_details(org):
+    """Каких реквизитов организации не хватает для QR-кода: [«БИК», …]. Пусто — QR-код будет."""
+    return [REQUIRED_LABELS.get(key, "название") for key, value in _required(org) if not value]
+
+
+def build_payment_payload(org, doc, total):
+    """Собирает строку ST00012 из реквизитов организации и счёта. total — сумма к оплате: у частично оплаченного
+    счёта это остаток, а не сумма счёта (views._invoice_payment_context).
+
+    Возвращает None, если нет обязательных банковских реквизитов —
+    тогда QR показывать нельзя (банк его не распознает).
+    """
+    fields = _required(org)
     values = dict(fields)
     if not all(values.get(key) for key in REQUIRED_KEYS):
         return None

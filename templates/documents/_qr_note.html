@@ -1,0 +1,2 @@
+{% comment %}Что будет с QR-кодом в печатном счёте (documents.views.qr_state). Ожидает: qr{% endcomment %}
+{% load humanize %}{% if qr.left %}QR-код в счёте: <b>{{ qr.left|floatformat:2|intcomma }} ₽</b>{% if qr.partial %} — остаток{% endif %}{% else %}В счёте не будет QR-кода: {{ qr.note }}.{% for hint in qr.hints %}{% if forloop.first %} Проверьте расчёты: {% endif %}{{ hint }}{% if forloop.last %}.{% else %}; {% endif %}{% endfor %}{% endif %}

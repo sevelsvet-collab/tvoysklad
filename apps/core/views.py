@@ -70,7 +70,7 @@ class DashboardView(RoleRequiredMixin, TemplateView):
         month_start = today.replace(day=1)
         ctx["sales_month"] = services.sales_summary(month_start, today)
         ctx["top_products"] = services.top_products(month_start, today, limit=5)
-        ctx["overdue"] = services.overdue_invoices()[:10]
+        ctx["overdue"] = services.overdue_invoices(limit=10)
 
         by_month = services.sales_by_month(6)
         ctx["chart_labels"] = [r["label"] for r in by_month]

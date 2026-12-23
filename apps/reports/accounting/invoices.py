@@ -3,6 +3,7 @@ from collections import defaultdict
 from types import SimpleNamespace
 
 from apps.core.constants import DOC_POSTED
+from apps.finance import debt as debts
 from apps.finance import refunds
 from apps.finance.models import Payment, RefundAllocation
 from apps.orders.models import OrderInvoice
@@ -132,24 +133,10 @@ def _debt(world, out, invoice):
 
 
 def debt_unknown(invoice):
-    """Почему задолженность по счёту нельзя назвать точно. Пусто — можно.
-
-    Условия те же, что у публичной страницы счёта в feature/document-sharing (apps/sharing/page.py, _paid):
-    при переносе QR-кода правило должно остаться одно."""
-    money, reasons = invoice.money, []
-    if invoice.total <= 0:
-        reasons.append("сумма счёта не больше нуля")
-    own = (Payment.KIND_IN, Payment.PURPOSE_CUSTOMER_PAYMENT, invoice.organization_id, invoice.customer_id)
-    if any((payment["kind"], payment["settlement_purpose"], payment["organization_id"], payment["counterparty_id"]) != own
-           for payment in invoice.payments if payment["status"] == DOC_POSTED):
-        reasons.append("по счёту проведён чужой платёж")
-    if money.uncertain:
-        reasons.append("возврат покупателю без полной исходной оплаты")
-    if money.unclassified_out > 0:
-        reasons.append("исходящий платёж покупателю без назначения")
-    if money.left < 0:
-        reasons.append("возвращено больше, чем получено")
-    return reasons
+    """Почему задолженность по счёту нельзя назвать точно. Пусто — можно. Правило — то же, по которому
+    печатается QR-код счёта (apps/finance/debt.py)."""
+    return debts.unknown_reasons(invoice.total, invoice.money, any(
+        debts.foreign(payment, invoice.organization_id, invoice.customer_id) for payment in invoice.payments))
 
 
 # ---------- отгрузки по счёту
@@ -234,7 +221,7 @@ def _terms(out, invoice, posted):
 
 def overdue(world, out):
     """Счета из отчёта «Просроченные», у которых округлённая сумма уже оплачена."""
-    listed = dict(overdue_invoices().values_list("pk", "paid_amount"))
+    listed = {invoice.pk: invoice.paid_amount for invoice in overdue_invoices()}
     out.checked("D-PAY-02", len(listed))
     ids = sorted(listed)
     for start in range(0, len(ids), world.chunk):

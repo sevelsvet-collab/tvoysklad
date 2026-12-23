@@ -98,9 +98,10 @@
     <div class="tab-pane fade show active" id="tab-lines" role="tabpanel">
       {% include "documents/_line_table.html" with serial_mode="pick-optional" show_stock=True show_price=True show_vat=True show_discount=True price_source="sale" replace_price=True free_action="выставить счёт" no_outer_card=True %}
       {% if object %}
-      <div class="d-flex gap-4 px-3 py-2 border-top text-muted small">
+      <div class="d-flex flex-wrap column-gap-4 row-gap-1 px-3 py-2 border-top text-muted small">
         <div>Оплачено: <b>{{ object.paid_amount|floatformat:2 }} ₽</b> ({{ object.payment_status_display }})</div>
         {% if invoice_money %}{% include "sales/_invoice_money.html" with money=invoice_money %}{% endif %}
+        {% if qr %}<div id="invoice-qr"{% if qr.warn %} class="text-warning-emphasis"{% endif %}>{% include "documents/_qr_note.html" %}</div>{% endif %}
         <div>Отгружено на: <b>{{ object.shipped_amount|floatformat:2 }} ₽</b></div>
       </div>
       {% endif %}

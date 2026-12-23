@@ -302,17 +302,21 @@ class PaymentTests(RulesTestCase):
         self.assertEqual(collector.found["D-PRINT-06"].details, {"оплачен полностью": 1, "переплачен": 1})
         self.assertEqual(collector.found["D-REF-09"].checked, 4)
 
-    def test_paid_invoice_with_fraction_is_listed_as_overdue(self):
-        """Аудит P2-2: 0,333 × 100,01 = 33,30333 — оплачено 33,30, а в «Просроченных» счёт остаётся."""
+    def test_paid_invoice_with_fraction_is_not_listed_as_overdue(self):
+        """Аудит P2-2: 0,333 × 100,01 = 33,30333, оплачено 33,30. Прежний отбор оставлял такой счёт
+        в «Просроченных»; проверка следит, чтобы дефект не вернулся."""
         d = self.data
         paid = d.invoice((d.goods, "0.333", "100.01"), due_date=DAY)
         d.payment("33.30", paid)
         debt = d.invoice((d.goods, "0.333", "100.01"), due_date=DAY)
         d.payment("33.29", debt)
-        collector = self.analyse()
+        found = self.analyse().found["D-PAY-02"]
+        self.assertEqual((found.checked, found.cases), (1, 0))                  # в списке только должник
+        with mock.patch("apps.reports.accounting.invoices.overdue_invoices",
+                        lambda: list(Invoice.objects.filter(pk__in=[paid.pk, debt.pk]))):
+            collector = self.analyse()                                          # отбор прежней версии
         self.assertEqual(self.ids(collector, "D-PAY-02", "invoice"), {paid.pk})
-        self.assertEqual(collector.found["D-PAY-02"].checked, 2)
-        self.assertEqual(collector.found["D-PAY-02"].cases, 1)
+        self.assertEqual((collector.found["D-PAY-02"].checked, collector.found["D-PAY-02"].cases), (2, 1))
 
     def test_wrong_links(self):
         """Те же платежи, что находит services.incompatible_payments (check_payments)."""
