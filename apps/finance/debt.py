@@ -21,6 +21,12 @@
 счётом не связано (старый возврат без исходной оплаты, возврат товара без отгрузки, корректировка в пользу
 покупателя), — тоже «Требуется сверка»: сумму не угадываем.
 
+Давность операции сама по себе не довод. Не связанная со счётом операция исключается, только если программа и не
+позволила бы её с ним связать: возврат товара — если он стоит в хронологии раньше всех отгрузок счёта. Корректировка
+использована или нет, по базе узнать нельзя: ни связи, ни истории у неё нет, а нулевой баланс бывает и тогда, когда
+прежний долг ещё заплатят отдельно. Поэтому она держит в сверке и новые счета, пока её не свяжут с обязательством
+явно (ACC-10, ACC-12 в docs/master-roadmap.md).
+
 Публичная страница счёта (feature/document-sharing: apps/sharing/page.py, _paid; purpose.py) держит свою копию
 прежнего правила. При объединении веток она должна перейти на invoice_debt (docs/accounting-fixes-a.md).
 """
@@ -29,14 +35,16 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from django.apps import apps
-from django.db.models import Q
+from django.db.models import Exists, OuterRef, Q
 
 from apps.core.constants import DOC_POSTED, line_total
+from apps.inventory.return_limits import chronology_key
 
 from . import refunds
 from .models import Payment, SettlementCorrection
 
 ZERO = Decimal("0.00")
+CHRONOLOGY = ("date", "time", "created_at")
 
 NOT_PAID, PARTIAL, PAID, OVERPAID = "not_paid", "partial", "paid", "overpaid"
 CLOSED = "closed"           # получено меньше суммы счёта, но платить больше не за что: товар вернули, заказ отменили
@@ -145,7 +153,7 @@ class Facts:
     foreign: bool = False           # проведён платёж, который не является оплатой этого счёта
     shipped: Decimal = ZERO
     returned: Decimal = ZERO
-    loose_return: bool = False
+    loose_return: bool = False      # есть возврат товара без отгрузки, который мог быть по этому счёту
     correction: bool = False
     cancelled: bool = False         # заказ, к которому привязан счёт, отменён
 
@@ -227,12 +235,9 @@ def _facts(invoices):
     parties = {"organization_id__in": {invoice.organization_id for invoice in invoices}}
     customers = {invoice.customer_id for invoice in invoices}
 
-    CustomerReturn = apps.get_model("sales", "CustomerReturn")
     returned = _amounts(apps.get_model("sales", "CustomerReturnLine"), "document__shipment__invoice_id", ids,
                         document__status=DOC_POSTED)
-    loose = set(CustomerReturn.objects.filter(
-        status=DOC_POSTED, shipment__isnull=True, customer_id__in=customers, **parties).order_by().values_list(
-        "organization_id", "customer_id").distinct())
+    loose = _loose_returns(invoices, customer_id__in=customers, **parties)
     corrections = set(SettlementCorrection.objects.filter(
         ~Q(side=SettlementCorrection.SIDE_PURCHASES), status=DOC_POSTED, amount__gt=0,
         direction=SettlementCorrection.DIR_WE_OWE, counterparty_id__in=customers, **parties).order_by().values_list(
@@ -246,8 +251,35 @@ def _facts(invoices):
         pair = invoice.organization_id, invoice.customer_id
         result[invoice.pk] = Facts(
             foreign=any(foreign(payment, *pair) for payment in payments[invoice.pk]),
-            shipped=shipped[invoice.pk], returned=returned[invoice.pk], loose_return=pair in loose,
+            shipped=shipped[invoice.pk], returned=returned[invoice.pk], loose_return=invoice.pk in loose,
             correction=pair in corrections, cancelled=invoice.pk in cancelled)
+    return result
+
+
+def _loose_returns(invoices, **parties):
+    """id счетов, товар которых мог вернуться возвратом без указанной отгрузки.
+
+    Отгрузка-основание обязана стоять в хронологии раньше возврата — иначе программа её не примет (return_limits,
+    правило 6). Возврат, который старше всех отгрузок счёта, вернуть его товар не мог. У возврата одних услуг этот
+    порядок не проверяется, поэтому он остаётся доводом для любого отгруженного счёта."""
+    CustomerReturn, CustomerReturnLine = (apps.get_model("sales", name) for name in ("CustomerReturn", "CustomerReturnLine"))
+    Product, Shipment = apps.get_model("catalog", "Product"), apps.get_model("sales", "Shipment")
+    goods = CustomerReturnLine.objects.filter(document=OuterRef("pk")).exclude(product__item_type=Product.TYPE_SERVICE)
+    latest, undated = {}, set()
+    for doc in CustomerReturn.objects.filter(status=DOC_POSTED, shipment__isnull=True, **parties).annotate(
+            has_goods=Exists(goods)).order_by().only("organization_id", "customer_id", *CHRONOLOGY):
+        pair, place = (doc.organization_id, doc.customer_id), chronology_key(doc)
+        if not doc.has_goods:
+            undated.add(pair)
+        elif pair not in latest or place > latest[pair]:
+            latest[pair] = place
+    pairs = {invoice.pk: (invoice.organization_id, invoice.customer_id) for invoice in invoices}
+    result = {pk for pk, pair in pairs.items() if pair in undated}
+    ids = [pk for pk, pair in pairs.items() if pair in latest and pk not in result]
+    if ids:
+        for doc in Shipment.objects.filter(invoice_id__in=ids, status=DOC_POSTED).order_by().only("invoice_id", *CHRONOLOGY):
+            if chronology_key(doc) < latest[pairs[doc.invoice_id]]:
+                result.add(doc.invoice_id)
     return result
 
 
