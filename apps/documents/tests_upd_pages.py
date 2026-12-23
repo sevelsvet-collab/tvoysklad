@@ -24,8 +24,9 @@ from .tests_sales_receipt import ReceiptWorld, money, plain
 from .tests_torg12_pages import ENGINE_ENV, REAL_ENGINES, PdfReader, _png, _squeeze
 
 # итоги и подписи — один блок под таблицей
-END_LABELS = ("Товар (услугу) передал", "Руководитель организации", "Товар (услугу) получил",
-              "подпись / расшифровка", "Дата отгрузки (передачи)")
+END_LABELS = ("Товар (груз) передал", "Товар (груз) получил", "Ответственный за правильность оформления",
+              "должность", "подпись", "ФИО", "[10]", "[15]", "[13]", "[18]", "Дата отгрузки, передачи (сдачи)",
+              "Дата получения (приёмки)")
 BASE_FONT = "font-family: 'DejaVu', Arial, sans-serif;"
 WIDE_FONT = "font-family: Verdana, 'DejaVu Sans', sans-serif;"
 PRICE_HEADER = "Цена за ед."
@@ -45,6 +46,10 @@ class UpdPagesTests(ReceiptWorld):
     """Данные — общие с товарным чеком (организация, покупатель, отгрузка № 00009 от 03.12.2026)."""
 
     engines_seen = set()
+    # что печатается в УПД со статусом 1; у передаточного документа (статус 2) — свои значения, класс ниже
+    VAT_LINE = "В том числе НДС"
+    NUMBER_LABEL = "Счёт-фактура №"
+    VAT_TOTALS = 1                      # сколько раз на листе итог НДС 38 500,00
 
     @classmethod
     def tearDownClass(cls):
@@ -108,10 +113,11 @@ class UpdPagesTests(ReceiptWorld):
         images = [(box.x0, box.y0, box.x1, box.y1) for box in sheet.images]
         lines = {}
         for line in sheet.lines():
-            for label in ("В том числе НДС", "подпись", "Дата отгрузки"):
+            for label in (self.VAT_LINE, "подпись", "Дата отгрузки"):
                 if line.text.startswith(label):
                     lines.setdefault(label, line.y)
-        self.assertEqual(set(lines), {"В том числе НДС", "подпись", "Дата отгрузки"}, "на листе нет строк блока подписей")
+        self.assertEqual(set(lines), {self.VAT_LINE, "подпись", "Дата отгрузки"}, "на листе нет строк блока подписей")
+        lines["НДС"] = lines.pop(self.VAT_LINE)
         return images, lines
 
     def assert_end_on_last_page(self, pages):
@@ -137,8 +143,8 @@ class UpdPagesTests(ReceiptWorld):
         self.assert_end_on_last_page(pages)
         images, lines = self.geometry(self.reader)
         # строка подписей той же высоты, что без картинок: от строки НДС до подписи «подпись»
-        self.assertAlmostEqual(lines["В том числе НДС"] - lines["подпись"], plain["В том числе НДС"] - plain["подпись"],
-                               delta=0.5, msg="картинка подписи увеличила строку подписей")
+        self.assertAlmostEqual(lines["НДС"] - lines["подпись"], plain["НДС"] - plain["подпись"], delta=0.5,
+                               msg="картинка подписи увеличила строку подписей")
 
     def test_images_stay_in_their_places_and_keep_proportions(self):
         """Подпись — над своей линией, ниже суммы прописью, не шире 130pt и не выше 32pt; печать — под
@@ -168,7 +174,7 @@ class UpdPagesTests(ReceiptWorld):
                     self.assertLessEqual(min(abs(height - width * px_h / px_w), abs(width - height * px_w / px_h)), 1,
                                          f"{name}: пропорции картинки искажены ({width:.1f}×{height:.1f}pt)")
                 # по вертикали: строка НДС (с выносными элементами) — подпись — «подпись» — печать — дата отгрузки
-                self.assertLess(sig_box[3], lines["В том числе НДС"] - 3, f"{name}: подпись закрывает сумму прописью")
+                self.assertLess(sig_box[3], lines["НДС"] - 3, f"{name}: подпись закрывает сумму прописью")
                 self.assertGreater(sig_box[1], lines["подпись"] + 6, f"{name}: подпись закрывает подпись к линии")
                 self.assertLess(stamp_box[3], lines["подпись"] - 2, f"{name}: печать закрывает подписи")
                 self.assertGreater(stamp_box[1], lines["Дата отгрузки"] + 6, f"{name}: печать закрывает дату отгрузки")
@@ -222,7 +228,7 @@ class UpdPagesTests(ReceiptWorld):
         self.assert_end_on_last_page(pages)
 
     def test_header_and_signature_cells_are_not_wrapped(self):
-        """«[7]», дата «от», «Счёт-фактура №» и «Налог.»/«ставка» — целиком; итоги — целыми числами;
+        """«[10]», дата «от», «Счёт-фактура №» и «Налог.»/«ставка» — целиком; итоги — целыми числами;
         цена за единицу 115 500,00 — одной строкой в своей ячейке."""
         self.render(self.shipment([(self.cable, "1", "115500", "0", "20"), (self.glue, "1", "115500", "0", "20")]))
         self.assert_cells_whole(self.cell_texts())
@@ -272,11 +278,11 @@ class UpdPagesTests(ReceiptWorld):
         self.assertEqual(problems, {}, "цена за единицу перенесена, обрезана или вылезла из своей ячейки")
 
     def assert_cells_whole(self, cells):
-        for cell in ("[7]", "Налог.", "ставка", "Счёт-фактура №"):
+        for cell in ("[10]", "[15]", "[13]", "[18]", "Налог.", "ставка", self.NUMBER_LABEL):
             self.assertIn(cell, cells, f"«{cell}» перенесено")
         self.assertGreaterEqual(cells.count("03.12.2026"), 2, "дата в шапке перенесена")
         self.assertEqual(cells.count("231 000,00"), 2, "итог «Всего к оплате» перенесён")
-        self.assertEqual(cells.count("38 500,00"), 1, "НДС «Всего к оплате» перенесён")
+        self.assertEqual(cells.count("38 500,00"), self.VAT_TOTALS, "НДС «Всего к оплате» перенесён")
 
     def test_three_digit_row_numbers_are_not_wrapped(self):
         products = [Product.objects.create(name=f"Изделие {n:03d}", unit=self.pcs, article=f"A-{n:03d}")
@@ -295,3 +301,28 @@ class UpdPagesTests(ReceiptWorld):
                          "номера строк — не 1…105")
         # цена каждой строки — в своей ячейке на своём листе (заголовок таблицы — на каждом листе)
         self.assert_prices_whole(reader, [(product, Decimal("100")) for product in products])
+
+
+class UpdTransferPagesTests(UpdPagesTests):
+    """Те же проверки вёрстки для передаточного документа: все строки «Без НДС» — УПД со статусом 2."""
+
+    VAT_LINE = "Без НДС"
+    NUMBER_LABEL = "Документ №"
+    VAT_TOTALS = 0
+
+    def shipment(self, lines, **kwargs):
+        return super().shipment([(*line[:-1], "none") for line in lines], **kwargs)
+
+    def test_price_after_discount_is_whole_in_its_cell(self):
+        """Цена после скидки, в которой больше двух знаков после запятой, — целиком в своей ячейке."""
+        products = [Product.objects.create(name=f"Изделие со скидкой {n}", unit=self.pcs, article=f"SK-{n}")
+                    for n in range(1, 4)]
+        shipment = self.shipment([(products[0], "3", "99999.99", "33.333", "none"),
+                                  (products[1], "7", "145.50", "10", "none"),
+                                  (products[2], "1", "600", "5", "none")])
+        for label, font in (("base_font", BASE_FONT), ("wide_font", WIDE_FONT)):
+            with self.subTest(font=label):
+                sheets = pdf_testing.layout(self.render_with_font(shipment, font, label))
+                cells = pdf_testing.column_cells(sheets, PRICE_HEADER, [product.name for product in products])
+                for cell, price in zip(cells, ("66 666,993", "130,95", "570,00")):
+                    self.assertEqual(pdf_testing.whole_in_cell(sheets, cell, price), "", price)

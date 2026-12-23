@@ -1,5 +1,16 @@
 {% extends "documents/print/base_print.html" %}
 {% load humanize %}
+{% block extra_style %}
+  .a-items tbody tr { break-inside: avoid; page-break-inside: avoid; }
+  .a-items tr.a-total { break-before: avoid; page-break-before: avoid; }
+  /* сумма прописью, подписи и печать — один блок: целиком на листе */
+  .a-end { break-inside: avoid; page-break-inside: avoid; }
+  .a-sign td { vertical-align: bottom; }
+  .a-sign td.line { border-bottom: 0.75pt solid #000; height: 38pt; }
+  .a-sign td.low { height: 18pt; }
+  /* подпись — в пределах своей ячейки: широкая картинка не заходит на ФИО */
+  .a-sign img { display: block; margin: 0 0 1pt 3pt; width: auto; height: auto; max-width: 118pt; max-height: 38pt; }
+{% endblock %}
 {% block body %}
 <div class="center title">Акт № {{ doc.number }} от {{ doc.date|date:"d.m.Y" }} г.</div>
 <div class="center muted">об оказании услуг (выполнении работ)</div>
@@ -12,10 +23,11 @@
   {% if doc.invoice %}<tr><td class="muted">Основание:</td><td>Счёт № {{ doc.invoice.number }} от {{ doc.invoice.date|date:"d.m.Y" }}</td></tr>{% endif %}
 </table>
 
-<table class="b mt" style="table-layout:fixed">
-  <colgroup><col style="width:24pt"><col><col style="width:44pt"><col style="width:36pt"><col style="width:70pt"><col style="width:80pt"></colgroup>
+{# Скидка — отдельной колонкой, только если она есть: количество × цена − скидка = сумма #}
+<table class="b mt a-items" style="table-layout:fixed">
+  <colgroup><col style="width:28pt"><col><col style="width:44pt"><col style="width:36pt"><col style="width:70pt">{% if has_discount %}<col style="width:62pt">{% endif %}<col style="width:80pt"></colgroup>
   <thead>
-    <tr class="bold center"><td>№</td><td>Наименование работ, услуг</td><td>Кол-во</td><td>Ед.</td><td>Цена</td><td>Сумма</td></tr>
+    <tr class="bold center"><td>№</td><td>Наименование работ, услуг</td><td>Кол-во</td><td>Ед.</td><td>Цена</td>{% if has_discount %}<td>Скидка</td>{% endif %}<td>Сумма</td></tr>
   </thead>
   <tbody>
     {% for r in rows %}
@@ -25,39 +37,40 @@
       <td class="right">{{ r.quantity|floatformat:"-3" }}</td>
       <td class="center">{{ r.unit }}</td>
       <td class="right">{{ r.price|floatformat:2|intcomma }}</td>
+      {% if has_discount %}{% include "documents/print/_discount_cell.html" %}{% endif %}
       <td class="right">{{ r.total|floatformat:2|intcomma }}</td>
     </tr>
     {% endfor %}
-    <tr class="bold"><td colspan="5" class="right">Итого:</td><td class="right">{{ total|floatformat:2|intcomma }}</td></tr>
-    {% if has_vat %}<tr><td colspan="5" class="right">В том числе НДС:</td><td class="right">{{ vat_total|floatformat:2|intcomma }}</td></tr>{% endif %}
+    <tr class="bold a-total"><td colspan="5" class="right">Итого:</td>{% if has_discount %}<td class="right">{{ discount_total|floatformat:2|intcomma }}</td>{% endif %}<td class="right">{{ total|floatformat:2|intcomma }}</td></tr>
+    {% if has_vat %}<tr class="a-total"><td colspan="{% if has_discount %}6{% else %}5{% endif %}" class="right">В том числе НДС:</td><td class="right">{{ vat_total|floatformat:2|intcomma }}</td></tr>{% endif %}
   </tbody>
 </table>
 
+<div class="a-end">
 <div class="mt bold">Всего оказано услуг на сумму: {{ total_words }}{% if not has_vat %}, без НДС{% endif %}</div>
 <div class="mt muted small">Вышеперечисленные услуги (работы) выполнены полностью и в срок. Заказчик претензий по объёму, качеству и срокам оказания услуг не имеет.</div>
 <hr class="mt">
 
-<table class="mt2">
+{# Должность, подпись и ФИО подписавшего — обязательные реквизиты акта (402-ФЗ, ст. 9). За исполнителя — руководитель #}
+{# из карточки организации; чего в ней нет и кто подписывает за заказчика — пустые строки для записи от руки. #}
+<table class="mt2 a-sign" style="table-layout:fixed">
+  <colgroup><col style="width:128pt"><col style="width:6pt"><col><col style="width:20pt"><col style="width:128pt"><col style="width:6pt"><col></colgroup>
+  <tr class="bold"><td colspan="3">Исполнитель</td><td></td><td colspan="3">Заказчик</td></tr>
   <tr>
-    <td style="width:50%;vertical-align:top">
-      <div class="bold">Исполнитель</div>
-      <table class="mt">
-        <tr><td style="width:150pt;height:38pt;vertical-align:bottom;border-bottom:0.75pt solid #000">
-          {% if org_signature %}<img src="{{ org_signature }}" class="sign-img">{% endif %}</td>
-          <td class="center" style="width:130pt;vertical-align:bottom">{{ org.director_name }}</td></tr>
-        <tr><td class="center small muted">подпись</td><td class="center small muted">расшифровка</td></tr>
-      </table>
-      {% if org_stamp %}<img src="{{ org_stamp }}" class="stamp-img">{% endif %}
-    </td>
-    <td style="width:50%;vertical-align:top">
-      <div class="bold">Заказчик</div>
-      <table class="mt">
-        <tr><td style="border-bottom:0.75pt solid #000;width:150pt;height:34pt"></td>
-            <td class="center" style="width:130pt;vertical-align:bottom"></td></tr>
-        <tr><td class="center small muted">подпись</td><td class="center small muted">расшифровка</td></tr>
-        <tr><td class="mt2">М.П.</td></tr>
-      </table>
-    </td>
+    <td colspan="3" class="line low center">{{ executor.position }}</td><td></td>
+    <td colspan="3" class="{% if not customer_is_person %}line low{% endif %}"></td>
+  </tr>
+  <tr class="center small muted"><td colspan="3">должность</td><td></td><td colspan="3">{% if not customer_is_person %}должность{% endif %}</td></tr>
+  <tr>
+    <td class="line">{% if org_signature %}<img src="{{ org_signature }}" alt="">{% endif %}</td><td></td>
+    <td class="line center">{{ executor.name }}</td><td></td>
+    <td class="line"></td><td></td><td class="line"></td>
+  </tr>
+  <tr class="center small muted"><td>подпись</td><td></td><td>расшифровка</td><td></td><td>подпись</td><td></td><td>расшифровка</td></tr>
+  <tr>
+    <td colspan="3" style="vertical-align:top">{% if org_stamp %}<img src="{{ org_stamp }}" style="margin-top:4pt;max-width:90pt;max-height:90pt" alt="">{% else %}<div class="small muted mt">М.П.</div>{% endif %}</td><td></td>
+    <td colspan="3" style="vertical-align:top">{% if not customer_is_person %}<div class="small muted mt">М.П.</div>{% endif %}</td>
   </tr>
 </table>
+</div>
 {% endblock %}

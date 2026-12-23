@@ -87,8 +87,9 @@ def unknown_reasons(total, money, has_foreign):
     return reasons
 
 
-def invoice_debt(invoices):
-    """{id счёта: Debt}. Суммы строк берутся у самих счетов (Invoice.total)."""
+def invoice_debt(invoices, totals=None):
+    """{id счёта: Debt}. totals — {id счёта: сумма}, если строки уже прочитаны: печатная форма считает остаток от той
+    же суммы, которую печатает. Иначе сумма берётся у самого счёта (Invoice.total)."""
     invoices = list(invoices)
     if not invoices:
         return {}
@@ -97,11 +98,12 @@ def invoice_debt(invoices):
             "invoice_id", "status", "kind", "settlement_purpose", "organization_id", "counterparty_id"):
         payments[payment["invoice_id"]].append(payment)
     money = refunds.invoice_money(invoices)
-    return {invoice.pk: _debt(invoice, money[invoice.pk], payments[invoice.pk]) for invoice in invoices}
+    totals = totals or {}
+    return {invoice.pk: _debt(invoice, totals[invoice.pk] if invoice.pk in totals else invoice.total,
+                              money[invoice.pk], payments[invoice.pk]) for invoice in invoices}
 
 
-def _debt(invoice, money, payments):
-    total = invoice.total
+def _debt(invoice, total, money, payments):
     reasons = unknown_reasons(total, money, any(
         foreign(payment, invoice.organization_id, invoice.customer_id) for payment in payments))
     if reasons == [NO_TOTAL] and total == 0 and money.received == 0:

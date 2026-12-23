@@ -32,6 +32,12 @@
   </div>
   {% if form.non_field_errors %}<div class="alert alert-danger">{{ form.non_field_errors }}</div>{% endif %}
   {% include "documents/_lines_error.html" with what="Отгрузка" verb="сохранена" %}
+  {% if print_notes %}
+  <div class="alert alert-warning py-2 small" id="print-notes" role="status">
+    <i class="bi bi-printer me-1"></i><b>Перед печатью:</b>
+    {% for note in print_notes %}<div>{{ note }}</div>{% endfor %}
+  </div>
+  {% endif %}
   <div class="card mb-3">
     <div class="card-body">
       <div class="row g-3">

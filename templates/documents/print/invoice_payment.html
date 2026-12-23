@@ -1,5 +1,12 @@
 {% extends "documents/print/base_print.html" %}
 {% load humanize %}
+{% block extra_style %}
+  .i-items tbody tr { break-inside: avoid; page-break-inside: avoid; }
+  /* итоги — вместе; сумма прописью, подписи и печать — тоже одним блоком на листе */
+  .i-totals, .i-end { break-inside: avoid; page-break-inside: avoid; }
+  /* строка выше картинки подписи: иначе подпись заходит на сумму прописью */
+  .i-signed td { height: 44pt; vertical-align: bottom; }
+{% endblock %}
 {% block body %}
 {% if org_logo %}<img src="{{ org_logo }}" style="max-height:50pt;margin-bottom:6pt;">{% endif %}
 
@@ -55,13 +62,14 @@
   {% if doc.contract %}<tr><td class="muted">Основание:</td><td>{{ doc.contract }}</td></tr>{% endif %}
 </table>
 
-<table class="b mt" style="table-layout:fixed">
+{# Скидка — отдельной колонкой, только если она есть: количество × цена − скидка = сумма #}
+<table class="b mt i-items" style="table-layout:fixed">
   <colgroup>
-    <col style="width:24pt"><col><col style="width:44pt"><col style="width:36pt"><col style="width:70pt"><col style="width:80pt">
+    <col style="width:28pt"><col><col style="width:44pt"><col style="width:36pt"><col style="width:70pt">{% if has_discount %}<col style="width:62pt">{% endif %}<col style="width:80pt">
   </colgroup>
   <thead>
     <tr class="bold center">
-      <td>№</td><td>Товар (услуга)</td><td>Кол-во</td><td>Ед.</td><td>Цена</td><td>Сумма</td>
+      <td>№</td><td>Товар (услуга)</td><td>Кол-во</td><td>Ед.</td><td>Цена</td>{% if has_discount %}<td>Скидка</td>{% endif %}<td>Сумма</td>
     </tr>
   </thead>
   <tbody>
@@ -72,13 +80,18 @@
       <td class="right">{{ r.quantity|floatformat:"-3" }}</td>
       <td class="center">{{ r.unit }}</td>
       <td class="right">{{ r.price|floatformat:2|intcomma }}</td>
+      {% if has_discount %}{% include "documents/print/_discount_cell.html" %}{% endif %}
       <td class="right">{{ r.total|floatformat:2|intcomma }}</td>
     </tr>
     {% endfor %}
   </tbody>
 </table>
 
-<table class="mt">
+<table class="mt i-totals">
+  {% if has_discount %}
+  <tr><td class="right" style="padding-right:8pt">Сумма без скидки:</td><td class="right" style="width:120pt">{{ gross_total|floatformat:2|intcomma }}</td></tr>
+  <tr><td class="right" style="padding-right:8pt">Скидка:</td><td class="right" style="width:120pt">{{ discount_total|floatformat:2|intcomma }}</td></tr>
+  {% endif %}
   <tr><td class="right bold" style="padding-right:8pt">Итого:</td><td class="right bold" style="width:120pt">{{ total|floatformat:2|intcomma }}</td></tr>
   {% if has_vat %}
   <tr><td class="right" style="padding-right:8pt">В том числе НДС:</td><td class="right" style="width:120pt">{{ vat_total|floatformat:2|intcomma }}</td></tr>
@@ -96,12 +109,13 @@
 </table>
 {% if debt.paid %}<div class="right small muted" style="padding-right:0">Сведения об оплате — на {{ debt_date|date:"d.m.Y" }} г.</div>{% endif %}
 
+<div class="i-end">
 <div class="mt">Всего наименований {{ count }}, на сумму {{ total|floatformat:2|intcomma }} руб.</div>
 <div class="bold">{{ total_words }}</div>
 <hr class="mt">
 
 <table class="mt2">
-  <tr>
+  <tr{% if org_signature %} class="i-signed"{% endif %}>
     <td style="width:120pt" class="muted">Руководитель</td>
     <td style="border-bottom:0.75pt solid #000;position:relative;width:180pt">
       {% if org_signature %}<img src="{{ org_signature }}" class="sign-img" style="position:absolute;bottom:2pt;left:20pt">{% endif %}
@@ -119,4 +133,5 @@
 </table>
 
 {% if org_stamp %}<img src="{{ org_stamp }}" class="stamp-img" style="margin-top:6pt">{% endif %}
+</div>
 {% endblock %}

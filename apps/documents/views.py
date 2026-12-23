@@ -17,6 +17,7 @@ from apps.finance import debt as debts
 from apps.inventory.serials import parse as parse_serials
 from apps.sales.models import Invoice, Shipment
 
+from . import closing
 from .filenames import content_disposition, document_title, pdf_filename
 from .forms import InvoiceEmailForm
 from .money import amount_to_words
@@ -98,6 +99,16 @@ def _lines_payload(lines, only_products=False, only_services=False):
     return rows, total, vat_total, has_vat
 
 
+def _discounts(rows, total):
+    """Скидка для печати: процент строки и итоги. Колонка скидки нужна, только если скидка изменила сумму."""
+    for row in rows:
+        # процент скидки без лишних нулей: 7,5 %, 33,333 %, 10 %
+        row["discount_percent"] = format(row["discount"].normalize(), "f").replace(".", ",")
+    discount = sum((row["discount_amount"] for row in rows), Decimal("0"))
+    return {"has_discount": any(row["discount_amount"] for row in rows), "discount_total": discount,
+            "gross_total": total + discount}
+
+
 def _base_context(document, organization, counterparty):
     return {
         "org": organization,
@@ -139,9 +150,10 @@ def _invoice_payment_context(invoice, with_qr=False):
         "has_vat": has_vat,
         "total_words": amount_to_words(total),
         "count": len(rows),
+        **_discounts(rows, total),
     })
     if with_qr:
-        debt = debts.invoice_debt([invoice])[invoice.pk]
+        debt = debts.invoice_debt([invoice], {invoice.pk: total})[invoice.pk]
         context.update({"debt": debt, "debt_date": timezone.localdate()})
         if debt.left > 0:
             # QR по ГОСТ Р 56042-2014: банк подставит реквизиты при сканировании.
@@ -257,6 +269,7 @@ def _shipment_context(request, shipment, only_products=False, only_services=Fals
         "total_words": amount_to_words(total),
         "vat_words": amount_to_words(vat_total),
         "count": len(rows),
+        **_discounts(rows, total),
     })
     return context
 
@@ -288,6 +301,7 @@ def shipment_torg12(request, pk):
 def shipment_act(request, pk):
     shipment = get_object_or_404(Shipment.objects.select_related("organization", "customer"), pk=pk)
     context = _shipment_context(request, shipment, only_services=True)
+    context.update(closing.signers_context(shipment))
     return _respond(request, "documents/print/act.html", context, document_title("Акт", shipment.number, shipment.date))
 
 
@@ -295,6 +309,7 @@ def shipment_act(request, pk):
 def shipment_upd(request, pk):
     shipment = get_object_or_404(Shipment.objects.select_related("organization", "customer"), pk=pk)
     context = _shipment_context(request, shipment)
+    context.update(closing.upd_context(shipment, context["rows"]))
     return _respond(request, "documents/print/upd.html", context, document_title("УПД", shipment.number, shipment.date))
 
 
@@ -307,10 +322,5 @@ def shipment_sales_receipt(request, pk):
     не создаёт. Об оплате ничего не печатает: отгрузка её не подтверждает."""
     shipment = get_object_or_404(Shipment.objects.select_related("organization", "customer"), pk=pk)
     context = _shipment_context(request, shipment)
-    for row in context["rows"]:
-        # процент скидки без лишних нулей: 7,5 %, 33,333 %, 10 %
-        row["discount_percent"] = format(row["discount"].normalize(), "f").replace(".", ",")
-    context["has_discount"] = any(row["discount_amount"] for row in context["rows"])
-    context["discount_total"] = sum((row["discount_amount"] for row in context["rows"]), Decimal("0"))
     return _respond(request, "documents/print/sales_receipt.html", context,
                     document_title("Товарный чек", shipment.number, shipment.date))

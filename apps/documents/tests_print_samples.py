@@ -1,4 +1,4 @@
-"""Образцы PDF для приёмки пакета на проверочной версии: ТОРГ-12, товарный чек, УПД.
+"""Образцы PDF для приёмки пакета на проверочной версии: ТОРГ-12, товарный чек, УПД, акт, счёт на оплату.
 
 Выполняется, только если задана переменная PRINT_SAMPLES_DIR — папка для PDF и отчёта; в обычных
 прогонах тест пропускается. Данные создаются во временной тестовой базе (её создаёт и удаляет
@@ -56,7 +56,12 @@ FORMS = {
     "torg12": ("print_shipment_torg12", SIGNATURES),
     "receipt": ("print_shipment_sales_receipt", ("Всего наименований", "Товар отпустил", "М.П.")),
     "upd": ("print_shipment_upd", UPD_END_LABELS),
+    "upd2": ("print_shipment_upd", UPD_END_LABELS),        # все строки «Без НДС»: передаточный документ, статус 2
+    "act": ("print_shipment_act", ("Всего оказано услуг на сумму", "должность", "расшифровка")),
+    "invoice": ("print_invoice_payment", ("Всего наименований", "Руководитель", "Бухгалтер", "расшифровка")),
 }
+# надписи, которые должны остаться в одной строке своей ячейки
+WHOLE = {"upd": ("[10]", "[18]", "Счёт-фактура №"), "upd2": ("[10]", "[18]", "Документ №")}
 LONG = ("Светильник светодиодный промышленный подвесной IP65 {n} Вт, 4000 К, корпус алюминиевый, "
         "рассеиватель поликарбонатный матовый, кронштейн поворотный, кабельный ввод M20, комплект крепежа")
 BASIS_300 = ("Договор поставки № 12/П-2026 от 01.11.2026, спецификация № 4 к договору, дополнительное "
@@ -137,6 +142,8 @@ class PrintSamples(ReceiptWorld):
             legal_address=("190000, г. Санкт-Петербург, наб. реки Мойки, д. 58, лит. А, пом. 17-Н, комн. 4, "
                            "бизнес-центр «Северная столица»"),
             accountant_name="Петрова-Водкина Анастасия Сергеевна", **bank)
+        self.long_org.director_position = ("Исполняющий обязанности заместителя генерального директора по эксплуатации "
+                                           "и ремонту оборудования")
         self.long_org.signature.save("signature.png", _png(300, 120, lambda d: d.line(
             [(10, 100), (290, 20)], fill=(20, 40, 160, 255), width=6)), save=False)
         self.long_org.stamp.save("stamp.png", _png(300, 300, lambda d: d.ellipse(
@@ -217,6 +224,44 @@ class PrintSamples(ReceiptWorld):
                "итог 1 234 567,89 и цена 411 522,63 — известное ограничение: со шрифтом шире Arial "
                "итог от 1 000 000,00 и цена от 100 000,00 переносятся", None,
                self.make([(self.products(1)[0], "3", "411522.63", "0", "20")]))
+        yield ("31_upd2_short_signature_stamp", "upd2", "статус 2: без НДС, скидки, цена с тремя знаками, подпись и печать: 1 лист", 1,
+               self.make(self.free(("2", "600", "5"), ("3", "99999.99", "33.333"), ("0.333", "99.99", "7.5")), invoice=True))
+        yield ("32_upd2_long_requisites", "upd2", "статус 2: длинные реквизиты, должность и ФИО", None,
+               self.make(self.free(*[("1", "15400", "0")] * 5, name=LONG), org=self.long_org, customer=long_customer, invoice=False))
+        yield ("33_upd2_060_lines", "upd2", "статус 2: 60 строк", None, self.make(self.free(*[("1", "100", "0")] * 60)))
+        yield ("41_act_discounts_signature_stamp", "act", "скидки 5 %, 7,5 % и 33,333 %, подпись и печать: 1 лист", 1,
+               self.make(self.free(("1", "600", "5"), ("3", "333.33", "7.5"), ("1.5", "250", "33.333"), ("1", "700", "0"),
+                                   service=True)))
+        yield ("42_act_no_discount_no_images", "act", "без скидки — без колонки скидки, без картинок: 1 лист", 1,
+               self.make(self.free(("1", "600", "0"), ("2", "250", "0"), service=True), org=self.plain_org))
+        yield ("43_act_long_requisites", "act", "длинные реквизиты, должность и ФИО", None,
+               self.make(self.free(*[("1", "15400", "10")] * 4, name=LONG, service=True), org=self.long_org,
+                         customer=long_customer))
+        yield ("44_act_055_lines", "act", "55 строк со скидкой", None,
+               self.make(self.free(*[("1", "1234.50", "7.5")] * 55, service=True)))
+        yield ("51_invoice_discounts", "invoice", "скидки, «Сумма без скидки», подпись и печать: 1 лист", 1,
+               self.bill(self.free(("1", "600", "5"), ("3", "333.33", "7.5"), ("1.5", "250", "33.333"), ("1", "700", "0"))))
+        yield ("52_invoice_no_discount", "invoice", "без скидки — без колонки скидки: 1 лист", 1,
+               self.bill(self.free(("1", "600", "0"), ("2", "250", "0"))))
+        yield ("53_invoice_070_lines", "invoice", "70 строк со скидкой", None,
+               self.bill(self.free(*[("1", "1234.50", "7.5")] * 70)))
+
+    def free(self, *rows, name="Изделие {n} вымышленное", service=False):
+        """Строки «Без НДС»: (количество, цена, скидка)."""
+        products = self.products(len(rows), name)
+        if service:
+            for product in products:
+                product.item_type = Product.TYPE_SERVICE
+                product.save(update_fields=["item_type"])
+        return [(product, *row, "none") for product, row in zip(products, rows)]
+
+    def bill(self, lines):
+        invoice = Invoice.objects.create(organization=self.org, warehouse=self.wh, customer=self.customer, number="00058",
+                                         date=DAY)
+        for product, quantity, price, discount, vat in lines:
+            invoice.lines.create(product=product, quantity=Decimal(quantity), price=Decimal(price),
+                                 discount=Decimal(discount), vat_rate=vat)
+        return invoice
 
     def render(self, form, shipment, name):
         """PDF тем же путём, что при печати из карточки, и HTML той же формы — для сверки ячеек.
@@ -339,7 +384,7 @@ class PrintSamples(ReceiptWorld):
         if form in ("upd", "receipt") and shipment.total >= 1000000:
             known.add(total)
         whole_cells, sums_whole = {}, 0
-        keys = (total, "03.12.2026") + (("[7]", "Счёт-фактура №") if form == "upd" else ())
+        keys = (total, "03.12.2026") + WHOLE.get(form, ())
         for value in dict.fromkeys(keys + tuple(sorted(set(sums)))):
             expected, whole = cells.count(value), line_texts.count(value)
             if value in keys:

@@ -11,15 +11,17 @@
   .u-items tr.u-total td { padding-left: 0; }
   /* сумма прописью, подписи, печать и дата отгрузки — один блок: целиком на листе */
   .u-end { break-inside: avoid; page-break-inside: avoid; }
+  /* передаточная часть: две стороны по 372pt — должность, подпись, ФИО и номер строки бланка */
   .u-sign td { vertical-align: bottom; }
-  /* «[7]» в одну строку: хватает и ширины 16pt (Verdana тоже), nowrap — запас на шрифт шире */
-  .u-sign td.mark { white-space: nowrap; }
-  /* место под подпись — 32pt над линией */
+  /* «[10]» в одну строку: хватает и ширины 22pt (Verdana тоже), nowrap — запас на шрифт шире */
+  .u-sign td.mark { white-space: nowrap; padding-left: 3pt; }
+  /* место под подпись — 32pt над линией; ответственному за оформление — 20pt */
   .u-sign td.line { border-bottom: 0.75pt solid #000; height: 32pt; }
+  .u-sign td.low { height: 20pt; }
   /* Картинка подписи — над своей линией, в пределах ячейки и места над линией: не закрывает
      сумму прописью и расшифровку, строку не увеличивает. Пропорции — только max-width/max-height. */
   .u-sign .pic { position: relative; height: 0; }
-  .u-sign img.sign-pic { position: absolute; left: 15pt; bottom: 0; width: auto; height: auto; max-width: 130pt; max-height: 32pt; }
+  .u-sign img.sign-pic { position: absolute; left: 3pt; bottom: 0; width: auto; height: auto; max-width: 130pt; max-height: 32pt; }
   /* Печать — под подписями, не больше 90×90pt; маленькая не растягивается. */
   .u-end img.stamp-pic { display: block; margin-top: 4pt; width: auto; height: auto; max-width: 90pt; max-height: 90pt; }
 {% endblock %}
@@ -27,16 +29,17 @@
 <table>
   <tr>
     <td class="small">Универсальный передаточный документ</td>
-    <td class="right small">Приложение № 1 к постановлению Правительства РФ</td>
+    <td class="right small">{% if is_transfer %}Форма рекомендована письмом ФНС России от 21.10.2013 № ММВ-20-3/96@{% else %}Приложение № 1 к постановлению Правительства РФ{% endif %}</td>
   </tr>
 </table>
+{# Статус — по строкам отгрузки (documents/closing.py): без НДС это передаточный документ, а не счёт-фактура #}
 {# «Счёт-фактура №» и дата «от» — в одну строку и со шрифтом шире Arial #}
 <table class="b" style="table-layout:fixed">
   <colgroup><col style="width:70pt"><col><col style="width:84pt"><col style="width:64pt"></colgroup>
   <tr>
     <td class="small">Статус:</td>
-    <td class="bold">1 — счёт-фактура и передаточный документ (акт)</td>
-    <td class="small">Счёт-фактура №</td>
+    <td class="bold">{% if is_transfer %}2 — передаточный документ (акт){% else %}1 — счёт-фактура и передаточный документ (акт){% endif %}</td>
+    <td class="small">{% if is_transfer %}Документ №{% else %}Счёт-фактура №{% endif %}</td>
     <td>{{ doc.number }}</td>
   </tr>
   <tr>
@@ -50,12 +53,17 @@
 <table class="mt small">
   <tr><td style="width:150pt" class="muted">Продавец:</td><td class="bold">{{ org.full_name|default:org.name }}</td></tr>
   <tr><td class="muted">Адрес:</td><td>{{ org.legal_address }}</td></tr>
-  <tr><td class="muted">ИНН/КПП продавца:</td><td>{{ org.inn }} / {{ org.kpp }}</td></tr>
-  <tr><td class="muted">Грузоотправитель и его адрес:</td><td>{{ org.name }}, {{ org.legal_address }}</td></tr>
-  <tr><td class="muted">Грузополучатель и его адрес:</td><td>{{ counterparty.name }}{% if counterparty.legal_address %}, {{ counterparty.legal_address }}{% endif %}</td></tr>
-  {% if doc.invoice %}<tr><td class="muted">К платёжно-расчётному документу:</td><td>Счёт № {{ doc.invoice.number }} от {{ doc.invoice.date|date:"d.m.Y" }}</td></tr>{% endif %}
+  <tr><td class="muted">ИНН/КПП продавца:</td><td>{{ org.inn }}{% if org.kpp %} / {{ org.kpp }}{% endif %}</td></tr>
+  {# в передаточном документе только на услуги отправлять и получать нечего #}
+  <tr><td class="muted">Грузоотправитель и его адрес:</td><td>{% if is_transfer and not has_goods %}—{% else %}{{ org.name }}{% if org.legal_address %}, {{ org.legal_address }}{% endif %}{% endif %}</td></tr>
+  <tr><td class="muted">Грузополучатель и его адрес:</td><td>{% if is_transfer and not has_goods %}—{% else %}{{ counterparty.name }}{% if counterparty.legal_address %}, {{ counterparty.legal_address }}{% endif %}{% endif %}</td></tr>
+  {# Строка 5 — платёжный документ аванса, а не счёт на оплату. Номера платёжного поручения в программе нет: #}
+  {# вписывают от руки. В передаточном документе (статус 2) строка не заполняется. #}
+  {% if not is_transfer %}<tr><td class="muted">К платёжно-расчётному документу:</td><td>№ ____________ от ____________</td></tr>{% endif %}
   <tr><td class="muted">Покупатель:</td><td class="bold">{{ counterparty.full_name|default:counterparty.name }}</td></tr>
   <tr><td class="muted">ИНН/КПП покупателя:</td><td>{{ counterparty.inn }}{% if counterparty.kpp %} / {{ counterparty.kpp }}{% endif %}</td></tr>
+  <tr><td class="muted">Валюта: наименование, код</td><td>Российский рубль, 643</td></tr>
+  <tr><td class="muted">[8] Основание передачи (приёмки):</td><td>{{ doc.torg12_basis_auto|default:"____________________________________________" }}</td></tr>
 </table>
 
 <table class="b mt u-items" style="table-layout:fixed">
@@ -65,9 +73,10 @@
   {# Цена — 54pt: цена до 999 999,99 в одну строку и со шрифтом шире Arial (7,5pt: DejaVu Sans — 42,9pt, #}
   {# Verdana — 43,5pt; места под текст 54 − поля 8 − рамка 0,75 = 45,25pt). При 50pt места было 41,25pt — #}
   {# на сервере с DejaVu Sans цена 115 500,00 переносилась: «115 500,0» и «0». #}
+  {# В передаточном документе цена — после скидки, и знаков в ней бывает больше: колонка шире (price_width). #}
   {# Остальное — наименованию: чем оно уже, тем выше строки с длинными названиями. #}
   <colgroup>
-    <col style="width:26pt"><col><col style="width:34pt"><col style="width:44pt"><col style="width:54pt">
+    <col style="width:26pt"><col><col style="width:34pt"><col style="width:44pt"><col style="width:{{ price_width }}pt">
     <col style="width:64pt"><col style="width:42pt"><col style="width:64pt"><col style="width:64pt">
   </colgroup>
   <thead>
@@ -86,10 +95,17 @@
       <td>{{ r.product.name }}{% if r.serials %}<br><span class="small">S/N: {{ r.serials|join:", " }}</span>{% endif %}</td>
       <td class="center">{{ r.unit }}</td>
       <td class="right">{{ r.quantity|floatformat:"-3" }}</td>
+      {% if is_transfer %}
+      <td class="right">{{ r.unit_price|floatformat:r.unit_price_digits|intcomma }}</td>
+      <td class="right">{{ r.total|floatformat:2|intcomma }}</td>
+      <td class="center">—</td>
+      <td class="center">—</td>
+      {% else %}
       <td class="right">{{ r.price|floatformat:2|intcomma }}</td>
       <td class="right">{{ r.total|floatformat:2|intcomma }}</td>
       <td class="center">{{ r.vat_rate }}</td>
       <td class="right">{{ r.vat_amount|floatformat:2|intcomma }}</td>
+      {% endif %}
       <td class="right">{{ r.total|floatformat:2|intcomma }}</td>
     </tr>
     {% endfor %}
@@ -97,7 +113,7 @@
       <td colspan="5" class="right">Всего к оплате:</td>
       <td class="right">{{ total|floatformat:2|intcomma }}</td>
       <td></td>
-      <td class="right">{{ vat_total|floatformat:2|intcomma }}</td>
+      <td class="{% if is_transfer %}center{% else %}right{% endif %}">{% if is_transfer %}—{% else %}{{ vat_total|floatformat:2|intcomma }}{% endif %}</td>
       <td class="right">{{ total|floatformat:2|intcomma }}</td>
     </tr>
   </tbody>
@@ -107,20 +123,48 @@
 <div class="mt bold">Всего к оплате: {{ total_words }}</div>
 {% if has_vat %}<div>В том числе НДС: {{ vat_words }}</div>{% else %}<div>Без НДС</div>{% endif %}
 
-<table class="mt u-sign">
+{# Строки [10]–[18] бланка. Слева — руководитель из карточки организации; кто отвечает за оформление и кто #}
+{# подписывает за покупателя, программа не знает — эти строки пустые. У физического лица должности нет. #}
+<table class="mt u-sign small" style="table-layout:fixed">
+  <colgroup>
+    <col style="width:104pt"><col style="width:6pt"><col style="width:136pt"><col style="width:6pt"><col style="width:98pt"><col style="width:22pt">
+    <col>
+    <col style="width:104pt"><col style="width:6pt"><col style="width:136pt"><col style="width:6pt"><col style="width:98pt"><col style="width:22pt">
+  </colgroup>
   <tr>
-    <td class="mark" style="width:16pt">[7]</td>
-    <td class="muted" style="width:150pt">Товар (услугу) передал<br>Руководитель организации</td>
-    <td class="line" style="width:150pt">{% if org_signature %}<div class="pic"><img src="{{ org_signature }}" class="sign-pic" alt=""></div>{% endif %}</td>
-    <td class="center" style="width:130pt">{{ org.director_name }}</td>
-    <td style="width:30pt"></td>
-    <td class="muted" style="width:120pt">Товар (услугу) получил</td>
-    <td class="line" style="width:130pt"></td>
+    <td colspan="6">Товар (груз) передал / услуги, результаты работ, права сдал</td><td></td>
+    <td colspan="6">Товар (груз) получил / услуги, результаты работ, права принял</td>
   </tr>
-  <tr><td colspan="2"></td><td class="center small muted">подпись</td><td class="center small muted">расшифровка</td>
-      <td></td><td></td><td class="center small muted">подпись / расшифровка</td></tr>
+  <tr>
+    <td class="line center">{{ executor.position }}</td><td></td>
+    <td class="line">{% if org_signature %}<div class="pic"><img src="{{ org_signature }}" class="sign-pic" alt=""></div>{% endif %}</td><td></td>
+    <td class="line center">{{ executor.name }}</td><td class="mark">[10]</td><td></td>
+    <td class="{% if not customer_is_person %}line{% endif %}"></td><td></td>
+    <td class="line"></td><td></td><td class="line"></td><td class="mark">[15]</td>
+  </tr>
+  <tr class="center muted">
+    <td>должность</td><td></td><td>подпись</td><td></td><td>ФИО</td><td></td><td></td>
+    <td>{% if not customer_is_person %}должность{% endif %}</td><td></td><td>подпись</td><td></td><td>ФИО</td><td></td>
+  </tr>
+  <tr>
+    <td colspan="6">Ответственный за правильность оформления факта хозяйственной жизни</td><td></td>
+    <td colspan="6">{% if not customer_is_person %}Ответственный за правильность оформления факта хозяйственной жизни{% endif %}</td>
+  </tr>
+  <tr>
+    <td class="line low"></td><td></td><td class="line low"></td><td></td><td class="line low"></td><td class="mark">[13]</td><td></td>
+    {% if customer_is_person %}<td colspan="6"></td>{% else %}<td class="line low"></td><td></td><td class="line low"></td><td></td><td class="line low"></td><td class="mark">[18]</td>{% endif %}
+  </tr>
+  <tr class="center muted">
+    <td>должность</td><td></td><td>подпись</td><td></td><td>ФИО</td><td></td><td></td>
+    {% if customer_is_person %}<td colspan="6"></td>{% else %}<td>должность</td><td></td><td>подпись</td><td></td><td>ФИО</td><td></td>{% endif %}
+  </tr>
 </table>
 {% if org_stamp %}<img src="{{ org_stamp }}" class="stamp-pic" alt="">{% endif %}
-<div class="small muted mt">Дата отгрузки (передачи): {{ doc.date|date:"d.m.Y" }} г. &nbsp; М.П.</div>
+<table class="small u-dates">
+  <tr>
+    <td style="width:402pt">Дата отгрузки, передачи (сдачи): {{ doc.date|date:"d.m.Y" }} г. [11] &nbsp; М.П.</td>
+    <td>Дата получения (приёмки): «____» ______________ 20___ г. [16] &nbsp; {% if not customer_is_person %}М.П.{% endif %}</td>
+  </tr>
+</table>
 </div>
 {% endblock %}

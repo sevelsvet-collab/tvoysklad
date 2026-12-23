@@ -103,7 +103,10 @@ class FilenameTests(SimpleTestCase):
 class DownloadHeaderTests(TestCase):
     def setUp(self):
         unit = Unit.objects.create(name="шт", okei_code="796")
-        self.org = Organization.objects.create(name="Орг", inn="7712345678", is_default=True)
+        # банковские реквизиты — чтобы у счёта был QR-код: без него и имя файла его не обещает (tests_invoice_qr.py)
+        self.org = Organization.objects.create(
+            name="Орг", inn="7712345678", is_default=True, bank_name="АО «Вымышленный банк»",
+            bank_account="40702810000000000001", bik="044525000", corr_account="30101810000000000000")
         self.wh = Warehouse.objects.create(name="Склад", is_default=True)
         self.customer = Counterparty.objects.create(name="Покупатель", partner_type=Counterparty.TYPE_CUSTOMER)
         product = Product.objects.create(name="Товар", unit=unit)
