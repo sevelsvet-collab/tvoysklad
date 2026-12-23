@@ -9,6 +9,7 @@ from django.views.generic import CreateView, FormView, ListView, UpdateView
 
 from apps.core import roles
 from apps.core.bulk import InvalidIds, back, refuse_ids, selected_ids
+from apps.core.constants import VAT_CHOICES
 from apps.core.embed_window import modal_token
 from apps.core.listing import ChoiceFilter, FilteredListMixin, TextFilter
 from apps.core.models import Organization
@@ -208,12 +209,20 @@ class CatalogImportView(RoleRequiredMixin, FormView):
     form_class = ImportForm
     template_name = "catalog/import.html"
 
+    def get_context_data(self, **kwargs):
+        organization = Organization.get_default()
+        rate = dict(VAT_CHOICES)[organization.line_vat_default] if organization else ""
+        return super().get_context_data(default_vat=rate, **kwargs)
+
     def form_valid(self, form):
-        created, updated, errors = import_products(form.cleaned_data["file"])
+        notes = []
+        created, updated, errors = import_products(form.cleaned_data["file"], notes)
         if created or updated:
             messages.success(self.request, f"Импорт завершён: создано {created}, обновлено {updated}")
         elif not errors:
             messages.warning(self.request, "В файле не нашлось ни одного товара с наименованием")
+        for note in notes:
+            messages.info(self.request, note)
         for err in errors[:20]:
             messages.error(self.request, err)
         if len(errors) > 20:

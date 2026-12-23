@@ -10,13 +10,18 @@
 Существующий товар находится по артикулу, затем по коду, и только если нет
 ни того ни другого — по наименованию (в МойСклад бывают одноимённые товары
 с разными кодами).
+
+Ставка НДС не подставляется молча. Нет колонки или ячейка пустая: у существующего товара ставка
+остаётся, новый получает ставку организации по умолчанию — об этом говорится в итоге импорта. Ставка,
+которой в программе нет (22 %, 5 %, «льготная»): строка не загружается, причина — в отчёте.
 """
 from decimal import Decimal, InvalidOperation
 
 from django.db import transaction
 from openpyxl import load_workbook
 
-from apps.core.constants import VAT_0, VAT_10, VAT_20, VAT_NONE
+from apps.core.constants import VAT_0, VAT_10, VAT_20, VAT_CHOICES, VAT_NONE
+from apps.core.models import Organization
 
 from .models import Product, ProductGroup, Unit
 
@@ -38,7 +43,13 @@ COLUMNS = {
     "archived": ["архивный"],
 }
 
-VAT_MAP = {"20": VAT_20, "10": VAT_10, "0": VAT_0}
+VAT_MAP = {Decimal(20): VAT_20, Decimal(10): VAT_10, Decimal(0): VAT_0}
+NO_VAT_TEXTS = {"без ндс", "без", "нет", "-", "—", "не облагается", "ндс не облагается", "без налога (ндс)"}
+ROWS_SHOWN = 10         # номеров строк в одном сообщении отчёта
+
+
+class UnknownVat(Exception):
+    """Ставки из ячейки в программе нет: str(exc) — значение, как его видит пользователь."""
 
 
 def _clean(value):
@@ -57,16 +68,38 @@ def _dec(value, default=Decimal("0")):
 
 
 def _vat(value):
-    """«20», «20%», «20.0», «без НДС», пусто → код ставки. Пусто — 20%."""
-    raw = _clean(value).lower().replace("%", "").replace(",", ".").strip()
+    """«20», «20%», 20.0, «НДС 20 %», «без НДС» → код ставки; пусто → None; остальное — UnknownVat.
+    Ячейку с процентным форматом Excel хранит долей: 20 % приходит числом 0,2."""
+    raw = " ".join(_clean(value).lower().split())
     if not raw:
-        return VAT_20
-    if "без" in raw or raw in ("нет", "-"):
+        return None
+    if raw in NO_VAT_TEXTS:
         return VAT_NONE
+    number = raw.removeprefix("ндс").replace("%", "").replace(",", ".").strip()
     try:
-        return VAT_MAP.get(str(int(Decimal(raw))), VAT_20)
+        rate = Decimal(number)
+        if isinstance(value, (int, float)) and 0 < rate < 1:
+            rate *= 100
+        code = VAT_MAP.get(rate)
     except InvalidOperation:
-        return VAT_20
+        rate = code = None
+    if code is None:
+        shown = f"{rate.normalize():f} %" if rate is not None and rate.is_finite() else _clean(value)[:40]
+        raise UnknownVat(shown)
+    return code
+
+
+def _rows(numbers):
+    more = f" и ещё {len(numbers) - ROWS_SHOWN}" if len(numbers) > ROWS_SHOWN else ""
+    return ", ".join(map(str, numbers[:ROWS_SHOWN])) + more
+
+
+def _vat_errors(unknown):
+    """Отчёт о неподдерживаемых ставках: одно сообщение на ставку, сколько бы строк с ней ни было."""
+    known = ", ".join(title for _, title in VAT_CHOICES)
+    return [f"Ставка НДС «{rate}» не поддерживается (есть: {known}). Не загружено строк: {len(numbers)} — "
+            f"№ {_rows(numbers)}. Исправьте ставку или очистите ячейку: с пустой ячейкой ставка товара не меняется"
+            for rate, numbers in unknown.items()]
 
 
 def _first_code(value):
@@ -148,7 +181,8 @@ def _find_existing(article, code, name):
     return Product.objects.filter(name=name, article="", code="").first()
 
 
-def import_products(file):
+def import_products(file, notes=None):
+    """Возвращает (создано, обновлено, ошибки). notes — список, куда добавляются пояснения к итогу."""
     # НЕ read_only: экспорт МойСклада объявляет неверную размерность листа
     # («A1»), и в экономном режиме openpyxl видит одну ячейку вместо всех.
     wb = load_workbook(file, data_only=True)
@@ -158,7 +192,8 @@ def import_products(file):
 
     lookups = _Lookups()
     created = updated = 0
-    errors = []
+    errors, unknown_vat, default_vat = [], {}, []
+    organization = Organization.get_default()
 
     for n, raw in enumerate(ws.iter_rows(min_row=header_row + 1, values_only=True), start=header_row + 1):
         row = _Row(raw, cols)
@@ -166,7 +201,8 @@ def import_products(file):
         if not name:
             continue
         try:
-            with transaction.atomic():  # одна плохая строка не ломает весь импорт
+            rate = _vat(row.get("vat"))     # до записи: группы и единицы отклонённой строки не создаются
+            with transaction.atomic():      # одна плохая строка не ломает весь импорт
                 article = _clean(row.get("article"))
                 code = _clean(row.get("code"))
                 product = _find_existing(article, code, name)
@@ -188,8 +224,10 @@ def import_products(file):
                     product.barcode = barcode
                 if row.has("unit") or was_created:
                     product.unit = lookups.unit(_clean(row.get("unit")))
-                if row.has("vat"):
-                    product.vat_rate = _vat(row.get("vat"))
+                if rate:
+                    product.vat_rate = rate
+                elif was_created and organization:
+                    product.vat_rate = organization.line_vat_default
                 if row.has("purchase_price"):
                     product.purchase_price = _dec(row.get("purchase_price"))
                 if row.has("sale_price"):
@@ -205,7 +243,15 @@ def import_products(file):
                 product.save()
             created += was_created
             updated += not was_created
+            if was_created and not rate:
+                default_vat.append(product.get_vat_rate_display())
+        except UnknownVat as exc:
+            unknown_vat.setdefault(str(exc), []).append(n)
         except Exception as exc:  # noqa: BLE001 — сообщаем о строке и идём дальше
             errors.append(f"Строка {n} («{name[:40]}»): {exc}")
 
-    return created, updated, errors
+    if default_vat and notes is not None:
+        source = f"по умолчанию организации «{organization}»" if organization else "как у нового товара"
+        notes.append(f"Новых товаров без ставки НДС в файле: {len(default_vat)}. Им поставлена ставка {source}: "
+                     f"{default_vat[0]}")
+    return created, updated, _vat_errors(unknown_vat) + errors

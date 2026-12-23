@@ -368,11 +368,12 @@ class MoySkladImportTests(TestCase):
         self.assertEqual(len(Product.objects.get(code="00012").name), 512)
 
     def test_vat_rates_parsed_correctly(self):
-        """Раньше «10» превращалось в «1», а «0» — в пустоту, и обе ставки становились 20%."""
+        """Раньше «10» превращалось в «1», а «0» — в пустоту, и обе ставки становились 20%. Пустая ячейка —
+        «ставка не указана», а не 20% (подробно — tests_import_vat)."""
         from apps.catalog.importers import _vat
 
         self.assertEqual([_vat(v) for v in ["20", "10", "0", "20%", "10.0", "без НДС", ""]],
-                         ["20", "10", "0", "20", "10", "none", "20"])
+                         ["20", "10", "0", "20", "10", "none", None])
 
     def test_header_not_found_gives_readable_error(self):
         created, updated, errors = import_products(make_xlsx([["a", "b"]], ["Колонка1", "Колонка2"]))
