@@ -43,6 +43,9 @@ data-unsaved: форма показана с ошибкой — введённо
     {% if saved.is_expired %}<span class="badge bg-danger">Срок истёк</span>{% endif %}
   </div>
 
+  {# Чего не хватает договору: обновляется при выборе сторон и условий и после правки карточки (contract-form.js) #}
+  <div id="contract-requisites" data-url="{% url 'contract_requisites' %}" aria-live="polite">{% include "partners/_contract_requisites.html" %}</div>
+
   {# ---------- Параметры договора ---------- #}
   <div class="card mb-3">
     <div class="card-body">
@@ -154,6 +157,8 @@ data-unsaved: форма показана с ошибкой — введённо
           <span class="fw-semibold">Готовый договор</span>
           <span class="text-muted small">обновляется после сохранения</span>
         </div>
+        {% if saved.scan %}<div class="px-3 py-2 small text-muted border-bottom" id="preview-not-signed">Подписанный экземпляр — загруженный скан.
+          Текст ниже собирается заново по данным карточек и может от него отличаться.</div>{% endif %}
         <div class="card-body p-0">
           <pre class="mb-0 p-3" style="white-space:pre-wrap; font-size:.78rem; max-height:65vh; overflow:auto;">{{ preview }}</pre>
         </div>

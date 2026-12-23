@@ -15,6 +15,7 @@ from django.db.models import F
 from num2words import num2words
 
 from apps.core.constants import VAT_RATES, line_total
+from apps.partners.requisites import bank_account
 from apps.sales.models import Torg12Details, Torg12LineDetails
 
 NBSP = "\u00a0"
@@ -36,11 +37,7 @@ def _labelled(label, value):
 def counterparty_bank(counterparty):
     """Счёт контрагента для печати: единственный «Основной», иначе — единственный счёт карточки.
     Счетов несколько, а основной не отмечен (или отмечено несколько) — None: выбирать наугад нельзя."""
-    accounts = list(counterparty.bank_accounts.order_by("pk"))
-    main = [account for account in accounts if account.is_default]
-    if len(main) == 1:
-        return main[0]
-    return accounts[0] if len(accounts) == 1 else None
+    return bank_account(counterparty)[0]
 
 
 def party(source, account="", bank_name="", bik="", corr_account=""):

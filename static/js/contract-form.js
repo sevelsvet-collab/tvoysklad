@@ -12,7 +12,9 @@
 // (скрытое поле constructor_template, apps/partners/contract_answers.py).
 //
 // Ещё здесь: «Свой вариант» показывает поле для текста; ссылки сводки ошибок
-// ведут к полю с ошибкой.
+// ведут к полю с ошибкой; уведомление о незаполненных реквизитах обновляется по тому, что
+// выбрано на странице. «Заполнить реквизиты» открывает карточку в окне поверх договора:
+// страница не перезагружается, всё заполненное и место на ней остаются.
 (function () {
   const form = document.getElementById('contract-form');
   if (!form) return;
@@ -115,6 +117,7 @@
         committed = value;
         valuable = false;
         say('');
+        checkRequisites();
       })
       .catch(() => {
         if (!pending || pending.seq !== mine) return;
@@ -217,6 +220,44 @@
     if (radio.type !== 'radio' || !radio.name.startsWith('q_')) return;
     const text = document.getElementById('ctext' + radio.name.slice(2));
     if (text) text.classList.toggle('d-none', radio.value !== 'custom');
+  });
+
+  // ---------- Незаполненные реквизиты ----------
+  const requisites = document.getElementById('contract-requisites');
+  let checkSeq = 0;
+  let checkTimer = null;
+
+  // Проверка — подсказка: не удалась (нет связи, вышел срок входа) — остаётся прежнее уведомление
+  function checkRequisites() {
+    clearTimeout(checkTimer);
+    checkTimer = setTimeout(function () {
+      if (pending) return;                      // условия ещё грузятся: проверка — после них
+      const mine = ++checkSeq;
+      const data = new FormData(form);
+      data.delete('scan');
+      fetch(requisites.dataset.url, { method: 'POST', body: data, credentials: 'same-origin' })
+        .then((response) => {
+          if (!response.ok || response.redirected) throw new Error('HTTP ' + response.status);
+          return response.text();
+        })
+        .then((html) => { if (mine === checkSeq) requisites.innerHTML = html; })
+        .catch(() => {});
+    }, 250);
+  }
+
+  document.getElementById('id_organization').addEventListener('change', checkRequisites);
+  box.addEventListener('change', checkRequisites);
+  // контрагент выбран, очищен или его карточка закрыта (карандаш) — static/js/autocomplete.js, entity-modal.js
+  ['ac:select', 'ac:clear', 'ac:label'].forEach((name) => form.addEventListener(name, checkRequisites));
+  // карточку могли заполнить в соседней вкладке
+  window.addEventListener('focus', () => { if (requisites.querySelector('.requisites-open')) checkRequisites(); });
+
+  requisites.addEventListener('click', function (e) {
+    const link = e.target.closest('.requisites-open');
+    // без окна (нет Bootstrap) и с Ctrl/Shift ссылка открывает карточку в новой вкладке
+    if (!link || !window.openEntityModal || !window.bootstrap || e.ctrlKey || e.shiftKey || e.metaKey) return;
+    e.preventDefault();
+    window.openEntityModal(link.getAttribute('href') + '?embed=1', { title: link.dataset.title, onClose: checkRequisites });
   });
 
   // Пока грузятся условия нового вида, договор не сохраняется (любой способ отправки формы)

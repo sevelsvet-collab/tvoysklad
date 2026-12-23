@@ -1,0 +1,20 @@
+{% comment %}
+Каких реквизитов не хватает договору (apps/partners/requisites.py). Предупреждение, не запрет: договор сохраняется и
+выгружается. Ожидает: gaps — [{title, name, missing, bank, url}]; url пуст — карточку этому сотруднику не открыть.
+{% endcomment %}
+{% if gaps %}
+<div class="alert alert-warning py-2" id="requisites-note">
+  <div class="fw-semibold"><i class="bi bi-exclamation-triangle me-1"></i>Для формирования договора заполнены не все реквизиты</div>
+  <ul class="mb-1 ps-3">
+    {% for gap in gaps %}
+    <li class="mt-1">{{ gap.title }} «{{ gap.name }}»:
+      {% if gap.missing %}не указаны — {{ gap.missing|join:", " }}{% if gap.bank %}; {% else %}.{% endif %}{% endif %}
+      {% if gap.bank %}{{ gap.bank }}.{% endif %}
+      {% if gap.url %}<a href="{{ gap.url }}" target="_blank" class="alert-link requisites-open text-nowrap" data-title="{{ gap.title }}: реквизиты">Заполнить реквизиты</a>
+      {% else %}<span class="text-nowrap">Заполняет администратор.</span>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  <div class="small">Карточка откроется поверх договора — заполненное на этой странице сохранится. Скачать договор можно и сейчас: незаполненных сведений в нём не будет.</div>
+</div>
+{% endif %}

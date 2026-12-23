@@ -144,6 +144,18 @@ def build_sections(template, contract=None):
     return sections
 
 
+def chosen_texts(sections):
+    """Тексты выбранных на странице условий — по разделам build_sections() или PostedAnswers.sections()."""
+    texts = []
+    for section in sections:
+        for item in section["questions"]:
+            if item["selected"] == CUSTOM:
+                texts.append(item["custom_text"])
+            else:
+                texts += [option.body for option in item["question"].options.all() if str(option.pk) == item["selected"]]
+    return texts
+
+
 def save_answers(contract, posted, template_changed=False):
     """Записывает ответы договора. Вызывать внутри той же транзакции, что и сохранение договора.
 

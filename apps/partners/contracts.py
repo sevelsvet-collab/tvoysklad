@@ -29,9 +29,15 @@ def _vat_label(org):
 
     Подставляется в предложение «Цена товара указывается …», поэтому текст
     начинается с предлога.
+
+    Причину «без НДС» программа не называет: налоговый режим в карточке организации не хранится,
+    а не платить НДС можно не только на УСН. Нужна причина в договоре — её вписывают в пункт
+    «своим вариантом».
     """
-    if not org or not getattr(org, "vat_payer", True):
-        return "без НДС в связи с применением упрощённой системы налогообложения"
+    if not org:
+        return "____"
+    if not getattr(org, "vat_payer", True):
+        return "без НДС"
     rate = getattr(org, "default_vat_rate", "20")
     if rate in ("none", "", None):
         return "без НДС"
@@ -157,12 +163,16 @@ def tidy(text):
 def build_values(contract):
     """Значения для всех плашек конкретного договора."""
     from apps.documents.money import amount_to_words
+    from apps.documents.torg12 import director_position
+
+    from .requisites import bank_account
 
     org = contract.organization
     cp = contract.counterparty
-    bank = None
-    if cp:
-        bank = cp.bank_accounts.filter(is_default=True).first() or cp.bank_accounts.first()
+    # счетов несколько, а единственного основного нет — счёт не подставляется (ACC-02)
+    bank = bank_account(cp)[0] if cp else None
+    # у предпринимателя нетронутое «Генеральный директор» — не должность (как в ТОРГ-12)
+    our_position = director_position(org) if org else ""
 
     org_basis = (getattr(org, "signatory_basis", "") or "Устава") if org else "Устава"
     cp_basis = _basis_by_kind(getattr(cp, "kind", "legal"), getattr(cp, "ogrn", "")) if cp else ""
@@ -205,10 +215,10 @@ def build_values(contract):
         "Наш БИК": org.bik if org else "",
         "Наш корр. счёт": org.corr_account if org else "",
         "Наш руководитель": org.director_name if org else "",
-        "Должность нашего руководителя": (org.director_position or "") if org else "",
+        "Должность нашего руководителя": our_position,
         "Мы в лице": _party_intro(
             org.name if org else "", org.director_name if org else "",
-            org_basis, org.director_position if org else "",
+            org_basis, our_position,
         ),
         # Контрагент
         "Контрагент": (cp.full_name or cp.name) if cp else "",
@@ -348,6 +358,10 @@ _REQUISITE_ROWS = [
     ("БИК", "Наш БИК", "БИК контрагента"),
     ("К/с", "Наш корр. счёт", "Корр. счёт контрагента"),
 ]
+
+# Все плашки, которые попадают в таблицу реквизитов и подписей
+REQUISITE_KEYS = {key for row in _REQUISITE_ROWS for key in row[1:]} | {
+    "Наша организация", "Наш руководитель", "Контрагент", "Руководитель контрагента"}
 
 
 def _party(role, values, name_key, signer_key, side):

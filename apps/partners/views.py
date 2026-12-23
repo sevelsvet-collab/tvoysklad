@@ -16,11 +16,13 @@ from apps.core import return_to, roles
 from apps.core.bulk import InvalidIds, back, refuse_ids, selected_ids
 from apps.core.forms import ImportForm
 from apps.core.listing import ChoiceFilter, FilteredListMixin, PeriodFilter, TextFilter, organizations
+from apps.core.models import Organization
 from apps.core.permissions import RoleRequiredMixin, role_required
 from apps.finance.settlements import settlement_pairs
 from apps.finance.settlements import totals as settlement_totals
 
-from .contract_answers import MARKER, PostedAnswers, build_sections, is_id, save_answers, saved_answers
+from . import requisites
+from .contract_answers import MARKER, PostedAnswers, build_sections, chosen_texts, is_id, save_answers, saved_answers
 from .contracts import PLACEHOLDER_GROUPS, build_contract_text
 from .documents import counterparty_documents
 from .export import contract_docx, contract_filename, contract_pdf
@@ -205,6 +207,43 @@ def _template_by_raw(raw):
     return ContractTemplate.objects.filter(pk=raw).first() if is_id(raw) else None
 
 
+BANK_UNCLEAR = {
+    requisites.NO_MAIN: "банковских счетов несколько, основной не отмечен — счёт в договор не подставлен",
+    requisites.SEVERAL_MAIN: "основными отмечены несколько банковских счетов — счёт в договор не подставлен",
+}
+
+
+def _contract_gaps(user, template, texts, organization, counterparty):
+    """Чего не хватает договору — строки уведомления над формой (partners/_contract_requisites.html).
+    organization и counterparty — значения полей формы. Карточку организации открывает только администратор."""
+    def record(model, raw):
+        raw = getattr(raw, "pk", raw)               # начальное значение поля бывает самой записью
+        return model.objects.filter(pk=raw).first() if is_id(raw) else None
+
+    rows = []
+    for side in requisites.contract_gaps(template, texts, record(Organization, organization),
+                                         record(Counterparty, counterparty)):
+        ours = side.key == "organization"
+        allowed = not ours or user.has_role(roles.ROLE_ADMIN)
+        rows.append({
+            "title": "Наша организация" if ours else "Контрагент", "name": side.name, "missing": side.missing,
+            "bank": BANK_UNCLEAR.get(side.bank, ""),
+            "url": reverse(f"{side.key}_edit", args=[side.pk]) if allowed else "",
+        })
+    return rows
+
+
+@require_POST
+@role_required(*EDIT_ROLES)
+def contract_requisites(request):
+    """Уведомление о незаполненных реквизитах по тому, что сейчас на странице договора, — после выбора стороны
+    или условия и после правки карточки в окне. Ничего не записывает; сама форма на странице не меняется."""
+    template = _template_by_raw(request.POST.get(MARKER)) or _template_by_raw(request.POST.get("template"))
+    texts = chosen_texts(PostedAnswers(template, request.POST).sections())
+    return render(request, "partners/_contract_requisites.html", {"gaps": _contract_gaps(
+        request.user, template, texts, request.POST.get("organization"), request.POST.get("counterparty"))})
+
+
 CHANGED_KIND_NOT_LOADED = (
     "Вид договора изменился, но его условия на страницу не загрузились. Договор не сохранён. "
     "Возвращён вид «{name}» с условиями, заполненными на странице; чтобы сменить вид, выберите его ещё раз."
@@ -341,6 +380,11 @@ class ContractEditBase(RoleRequiredMixin):
             ctx["template"], ctx["sections"] = template, sections
         if saved and saved.template:
             ctx["preview"] = build_contract_text(saved)
+        # сохранённый договор — его условия, как они записаны; иначе — выбранное на странице
+        texts = ([answer.text for answer in saved.answers.select_related("option")] if saved and not form.is_bound
+                 else chosen_texts(sections))
+        ctx["gaps"] = _contract_gaps(self.request.user, template, texts, form["organization"].value(),
+                                     form["counterparty"].value())
         ctx["error_items"] = self.error_items(form, question_errors)
         return ctx
 
