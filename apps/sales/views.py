@@ -555,10 +555,11 @@ class ShipmentUpdateView(ShipmentEditBase, UpdateView):
         if "basis_form" not in ctx:
             # основание не входит в форму документа: у объекта оно всегда как в базе
             ctx["basis_form"] = Torg12BasisForm(shipment=self.object)
-        # чего не хватит в акте и УПД — до печати
+        # чего не хватит в акте и УПД — до печати. Печатается сохранённая отгрузка: после отказа в форме у
+        # объекта могут стоять незаписанные организация и покупатель
         from apps.documents.closing import print_notes
 
-        ctx["print_notes"] = print_notes(self.object)
+        ctx["print_notes"] = print_notes(Shipment.objects.select_related("organization").get(pk=self.object.pk))
         if "torg12_section" not in ctx:
             ctx["torg12_section"] = Torg12Section(self.object)
         return ctx

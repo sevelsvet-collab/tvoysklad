@@ -376,6 +376,15 @@ class VatTests(LinesWorld):
             self.assertEqual(self.save(kind, doc, organization=self.data.org.pk, **rates).status_code, 302)
             self.assertEqual({line[4] for line in self.values(doc)}, {"none"})
 
+    def test_print_notes_speak_of_the_stored_shipment(self):
+        """Смена организации отклонена — предупреждение «Перед печатью» по-прежнему о записанной отгрузке."""
+        doc = self.old("shipment", org=self.payer)
+        response = self.save("shipment", doc, organization=self.data.org.pk)
+        self.assertEqual(response.status_code, 200)
+        note, = response.context["print_notes"]
+        self.assertIn("со статусом 1", note)
+        self.assertNotIn("не плательщик", note)
+
     def test_payer_keeps_every_rate(self):
         for kind in ALL:
             doc = self.old(kind, org=self.payer)
