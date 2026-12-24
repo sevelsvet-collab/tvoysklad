@@ -336,7 +336,7 @@ def past_due(limit=None):
         refunded = set(RefundAllocation.objects.filter(
             source__invoice__in=ids, refund__status=DOC_POSTED).values_list("source__invoice_id", flat=True))
         ids = [pk for pk, paid in part if totals[pk] > paid or pk in refunded]
-        invoices = Invoice.objects.select_related("customer").in_bulk(ids)
+        invoices = Invoice.objects.select_related("customer", "organization").in_bulk(ids)
         ids = [pk for pk in ids if pk in invoices]
         debts = invoice_debt([invoices[pk] for pk in ids], totals)
         for pk in ids:

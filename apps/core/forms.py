@@ -86,19 +86,42 @@ class DocumentHeaderMixin:
         определяется датой и временем документа)."""
         return document_time(self.cleaned_data.get("time"), self.instance.time if self.instance.pk else None)
 
+    # «Получить новый номер» (documents/_number_conflict.html): номер из поля не берётся, при
+    # сохранении выдаётся следующий в ряду документа (apps/core/numbering.py)
+    NUMBER_ACTION = "number_action"
+    NUMBER_RENEW = "new"
+    number_conflict = None      # numbering.FormProblem — номер занят (для подсказки на странице)
+
     def number_scope(self):
         """Серия номеров: у видов (приход/расход) — своя."""
         kind = getattr(self.instance, "kind", "")
         return {"kind": kind} if kind else {}
 
+    @property
+    def number_renewed(self):
+        return self.is_bound and self.data.get(self.NUMBER_ACTION) == self.NUMBER_RENEW
+
     def clean(self):
         cleaned = super().clean()
-        number = (cleaned.get("number") or "").strip()
+        number = "" if self.number_renewed else (cleaned.get("number") or "").strip()
         cleaned["number"] = number
         org = cleaned.get("organization")
         if org is None and self.instance.organization_id:
             org = self.instance.organization
         date = cleaned.get("date")
+        from . import numbering
+
+        if numbering.series_for(self._meta.model) is not None:
+            # вид нумеруется по правилам организаций: предварительная проверка без блокировки,
+            # окончательная — при сохранении под блокировкой ряда
+            if self.number_renewed:
+                self.instance.numbering_renew = True
+            problem = numbering.check(self.instance, number, org, date)
+            if problem is not None:
+                if problem.kind == "taken":
+                    self.number_conflict = problem      # «Получить новый номер» — только для занятого
+                self.add_error("number", problem.text)
+            return cleaned
         if number and org and date:
             taken = self._meta.model.objects.filter(
                 organization=org, number=number, date__year=date.year, **self.number_scope(),

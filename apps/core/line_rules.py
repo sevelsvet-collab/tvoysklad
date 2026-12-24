@@ -126,10 +126,11 @@ def last_line_text(document):
 
 def free_note(document):
     """Предупреждение о черновике, который пока не провести: нет позиций или они бесплатные. Иначе — пусто."""
+    before = "Перед выставлением" if document.DOC_TYPE == "invoice" else "Перед проведением"
     if not _stored_lines(document).exists():
-        return "В документе нет ни одной позиции. Перед проведением добавьте товары или услуги."
+        return f"В документе нет ни одной позиции. {before} добавьте товары или услуги."
     problems = [(n, name, "цена 0 ₽ или нулевая сумма") for n, name, _ in stored_problems(document, forbid_free=True)]
-    return f"Нулевая стоимость: {problems_text(problems)}. Перед проведением укажите цену." if problems else ""
+    return f"Нулевая стоимость: {problems_text(problems)}. {before} укажите цену." if problems else ""
 
 
 def repost_warning(document):

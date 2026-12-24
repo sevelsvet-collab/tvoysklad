@@ -1,0 +1,40 @@
+{% comment %}
+Окно «Скачать PDF (ZIP)» в списке счетов и отгрузок: печатные формы отмеченных строк одним архивом.
+archive — раздел (apps/documents/archive.py, Section): адрес, печатные формы, предел. Отметки строк
+берутся из списка, когда окно открывают; страница не меняется — static/js/archive-download.js.
+{% endcomment %}
+{% load l10n %}
+<div class="modal fade" id="archive-dialog" tabindex="-1" aria-labelledby="archive-title" aria-hidden="true"
+     data-bs-backdrop="static" data-limit="{{ archive.limit|unlocalize }}">
+  <div class="modal-dialog modal-dialog-centered">
+    <form class="modal-content" method="post" action="{% url archive.url_name %}" data-no-dirty>
+      {% csrf_token %}
+      <div class="modal-header py-2">
+        <h6 class="modal-title mb-0" id="archive-title">Скачать PDF одним архивом</h6>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Закрыть"></button>
+      </div>
+      <div class="modal-body">
+        <div class="mb-2">Выбрано документов: <strong class="archive-count">0</strong>
+          <span class="text-muted small">— отмеченные строки этой страницы; в одном архиве до {{ archive.limit }}</span></div>
+        <fieldset>
+          <legend class="form-label small mb-1">Печатная форма — одна для всех</legend>
+          {% for choice in archive.choices %}
+          <div class="form-check">
+            <input class="form-check-input" type="radio" name="form" id="archive-{{ choice.code }}"
+                   value="{{ choice.code }}" data-title="{{ choice.title }}"{% if archive.choices|length == 1 %} checked{% endif %}>
+            <label class="form-check-label" for="archive-{{ choice.code }}">{{ choice.title }}
+              <span class="text-muted small">— {{ choice.note }}</span></label>
+          </div>
+          {% endfor %}
+        </fieldset>
+        <div class="text-muted small mt-2">Каждый документ — отдельный PDF, как при печати из карточки. Сами документы не меняются.</div>
+        <div class="archive-status mt-3 d-none" role="status" aria-live="polite"></div>
+        <div class="archive-error alert alert-danger py-2 mt-3 mb-0 d-none" role="alert"></div>
+      </div>
+      <div class="modal-footer py-2">
+        <button type="button" class="btn btn-outline-secondary btn-sm archive-close" data-bs-dismiss="modal">Закрыть</button>
+        <button type="submit" class="btn btn-primary btn-sm" disabled>Скачать ZIP</button>
+      </div>
+    </form>
+  </div>
+</div>

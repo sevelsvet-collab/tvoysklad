@@ -3,6 +3,8 @@ from decimal import Decimal
 
 from django.core.exceptions import ValidationError
 from django.db import connection, models, transaction
+from django.db.models.signals import pre_delete
+from django.dispatch import receiver
 from django.utils import timezone
 
 from apps.core import line_rules
@@ -158,13 +160,24 @@ class Invoice(models.Model):
             raise ValidationError(errors)
 
     def save(self, *args, **kwargs):
-        assign_document_number(self, self.DOC_TYPE)
+        """Номер — по правилам нумерации по организациям (apps/core/numbering.py): проверяется
+        или выдаётся в той же транзакции, что запись счёта, только при создании и при смене
+        номера, организации или года даты. Порядок блокировок: строка счёта → ряд счетов →
+        счётчики → учёт номеров. Занятый номер — numbering.NumberTaken, ничего не записано."""
+        from apps.core import numbering
+
         with transaction.atomic():
             fields = kwargs.get("update_fields")
+            stored = numbering.stored_for_update(self, fields)
             errors = self._linked_payments_error(lock=True, fields=fields) or self._linked_order_error(fields=fields)
             if errors:
                 raise ValidationError(errors)
+            # строка счёта уже заблокирована: сначала проверки, которые могут отказать, затем ряд номеров —
+            # отказ не занимает ряд и не расходует номер
             self._check_status_change(fields)
+            pending = numbering.before_save(self, stored, fields)
+            if pending is not None and pending.extra_fields:
+                kwargs["update_fields"] = list(fields) + pending.extra_fields
             if self.pk and not self._state.adding and kwargs.get("update_fields") is None:
                 # «Оплачено» ведёт только модуль платежей (finance.services): обычное
                 # сохранение счёта не должно затирать его значением, прочитанным раньше.
@@ -172,6 +185,7 @@ class Invoice(models.Model):
                     f.name for f in self._meta.concrete_fields if not f.primary_key and f.name != "paid_amount"
                 ]
             super().save(*args, **kwargs)
+            numbering.after_save(pending)
 
     def _check_status_change(self, fields):
         """Возврат выставленного счёта в черновики и выставление — для любого пути записи статуса. Прежний статус берётся
@@ -359,11 +373,19 @@ class Shipment(PostableMixin, models.Model):
         Invoice, on_delete=models.SET_NULL, null=True, blank=True, verbose_name="Счёт-основание", related_name="shipments",
     )
     comment = models.TextField("Комментарий", blank=True)
-    # Основание в ТОРГ-12, введённое вручную. None — автоматическое: счёт-основание, как
-    # печаталось всегда (torg12_basis_auto). Пустой строки не бывает: ручной режим требует текст.
-    # Только реквизит печати — связь со счётом, строки, суммы, проведение и движения не меняет;
-    # записывается отдельно от документа (ShipmentUpdateView.save_torg12_basis), без перепроведения.
+    # Основание в ТОРГ-12 — три режима (torg12_basis_mode):
+    #   * автоматическое (torg12_basis = None, torg12_basis_blank = False) — счёт-основание, как
+    #     печаталось всегда (torg12_basis_auto); без счёта поле «Основание» пустое;
+    #   * вручную — torg12_basis: текст; пустой строки не бывает, ручной режим требует текст;
+    #   * не печатать (torg12_basis_blank = True, текста нет) — поле «Основание» пустое, даже если
+    #     у отгрузки есть счёт. Ставится в окне основания и при создании счёта из отгрузки, у
+    #     которой основания не было (torg12_basis_kept): печать от создания счёта не меняется.
+    # Только реквизиты печати — связь со счётом, строки, суммы, проведение и движения не меняют;
+    # записываются отдельно от документа (ShipmentUpdateView.save_torg12_basis), без перепроведения.
     torg12_basis = models.TextField("Основание в ТОРГ-12 (вручную)", null=True, blank=True)
+    # db_default: отгрузки, записанные без этого поля (прежняя версия программы между миграцией и
+    # перезапуском или после отката кода), — «не печатать» нет, как раньше.
+    torg12_basis_blank = models.BooleanField("Основание в ТОРГ-12 не печатать", default=False, db_default=False)
     status = models.CharField("Статус", max_length=16, choices=DOC_STATUS_CHOICES, default=DOC_DRAFT)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -379,6 +401,9 @@ class Shipment(PostableMixin, models.Model):
         constraints = [
             # ручное основание — непустой текст; автоматическое — NULL
             models.CheckConstraint(condition=~models.Q(torg12_basis=""), name="shipment_torg12_basis_not_empty"),
+            # «не печатать» — без текста: режим основания всегда один
+            models.CheckConstraint(condition=models.Q(torg12_basis_blank=False) | models.Q(torg12_basis__isnull=True),
+                                   name="shipment_torg12_basis_blank_without_text"),
         ]
 
     def __str__(self):
@@ -386,20 +411,41 @@ class Shipment(PostableMixin, models.Model):
 
     @property
     def torg12_basis_auto(self):
-        """Автоматическое основание ТОРГ-12 — счёт-основание; без счёта — пусто (строка не печатается)."""
+        """Автоматическое основание ТОРГ-12 — счёт-основание; без счёта — пусто."""
         if self.invoice_id is None:
             return ""
         invoice = self.invoice
         return f"Счёт № {invoice.number} от {invoice.date:%d.%m.%Y}"
 
+    TORG12_AUTO, TORG12_MANUAL, TORG12_BLANK = "auto", "manual", "blank"
+
+    @property
+    def torg12_basis_mode(self):
+        """Режим основания ТОРГ-12: auto — счёт-основание, manual — текст, blank — не печатать."""
+        if self.torg12_basis_blank:
+            return self.TORG12_BLANK
+        return self.TORG12_MANUAL if self.torg12_basis is not None else self.TORG12_AUTO
+
     @property
     def torg12_basis_is_manual(self):
-        return self.torg12_basis is not None
+        return self.torg12_basis_mode == self.TORG12_MANUAL
 
     @property
     def torg12_basis_print(self):
-        """Основание, которое печатается в ТОРГ-12: ручное, если задано, иначе автоматическое."""
-        return self.torg12_basis if self.torg12_basis_is_manual else self.torg12_basis_auto
+        """Основание, которое печатается в ТОРГ-12: текст, «не печатать» — пусто, иначе автоматическое."""
+        mode = self.torg12_basis_mode
+        if mode == self.TORG12_BLANK:
+            return ""
+        return self.torg12_basis if mode == self.TORG12_MANUAL else self.torg12_basis_auto
+
+    def torg12_basis_kept(self):
+        """Поля, которые закрепляют печатаемое сейчас основание, — для операции, меняющей связь
+        со счётом (счёт из отгрузки). Заданное (текст или «не печатать») не трогается: {}.
+        Автоматическое закрепляется прежним результатом: текстом, а пустое — «не печатать»."""
+        if self.torg12_basis_mode != self.TORG12_AUTO:
+            return {}
+        current = self.torg12_basis_auto
+        return {"torg12_basis": current} if current else {"torg12_basis_blank": True}
 
     def save(self, *args, **kwargs):
         with transaction.atomic():              # блокировка счёта (before_write) — до конца записи
@@ -759,3 +805,13 @@ class CustomerReturnLine(DocumentLineMixin, models.Model):
     @property
     def vat_total(self):
         return vat_amount(self.total, self.vat_rate)
+
+
+@receiver(pre_delete, sender=Invoice)
+def keep_deleted_invoice_number(sender, instance, **kwargs):
+    """Номер удалённого счёта остаётся использованным (apps/core/numbering.py): автоматически
+    и вручную он повторно не выдаётся. Запись — в той же транзакции, что удаление: если удаление
+    откатится (счёт защищён связями), откатится и она."""
+    from apps.core import numbering
+
+    numbering.remember_deleted(instance)

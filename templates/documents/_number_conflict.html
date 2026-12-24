@@ -1,0 +1,21 @@
+{% comment %}
+Номер документа занят (apps/core/numbering.py): явное действие «Получить новый номер».
+Кнопка — внутри основной формы ПОСЛЕ панели действий: Enter в поле по-прежнему нажимает
+«Сохранить» (первая кнопка формы), а не эту. Номер из поля не берётся, при сохранении
+выдаётся следующий свободный в ряду документа. Предпросмотр номер не резервирует.
+Ожидает form (DocumentHeaderMixin) с form.number_conflict.
+{% endcomment %}
+{% if form.number_conflict %}
+<div class="alert alert-warning py-2" id="number-conflict">
+  <div class="d-flex align-items-center gap-2 flex-wrap">
+    <span><i class="bi bi-exclamation-triangle me-1"></i>Номер занят — причина указана у номера вверху.</span>
+    <button type="submit" name="number_action" value="new" class="btn btn-sm btn-outline-primary" id="number-renew">Получить новый номер</button>
+  </div>
+  <div class="small mt-1" id="number-renew-note">
+    Документ сохранится с введёнными данными, а номер будет присвоен при сохранении — следующий свободный
+    в ряду {{ form.number_conflict.area_label }}{% if form.number_conflict.next_number %}: сейчас это
+    {{ form.number_conflict.next_number }}{% endif %}. Номер заранее не резервируется: если до сохранения
+    другой документ получит этот номер, будет присвоен следующий за ним.
+  </div>
+</div>
+{% endif %}

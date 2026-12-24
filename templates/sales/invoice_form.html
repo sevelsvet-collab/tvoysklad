@@ -3,6 +3,7 @@
 {% load humanize %}
 {% load tasks %}
 {% load orders %}
+{% load l10n %}
 {% block title %}Счёт покупателю — Склад{% endblock %}
 {% block page_title %}{% include "documents/_doc_heading.html" with title="Счёт покупателю" %}{% endblock %}
 {% block content %}
@@ -43,6 +44,9 @@
     {% endif %}
   </div>
   {% if form.non_field_errors %}<div class="alert alert-danger">{{ form.non_field_errors }}</div>{% endif %}
+  {% include "documents/_number_conflict.html" %}
+  {# До сохранения: как введённый номер изменит автоматическую выдачу (static/js/number-preview.js, apps/core/numbering.py: manual_preview). Номер не резервируется; при сохранении сервер проверяет заново. После неудачного сохранения подсказка — сразу в разметке (InvoiceEditBase.number_preview) #}
+  <div id="number-preview" class="small mb-2{% if number_preview %} {{ number_preview.css }}{% endif %}"{% if not number_preview %} hidden{% endif %} aria-live="polite" data-url="{% url 'invoice_number_preview' %}" data-doc="{% if object.pk %}{{ object.pk|unlocalize }}{% endif %}"{% if number_preview %} data-kind="{{ number_preview.kind }}" data-next="{{ number_preview.next }}"{% endif %}>{% if number_preview %}{{ number_preview.text }}{% endif %}</div>
   {% include "documents/_lines_error.html" with what="Счёт" post_verb="выставлен" %}
   {% if debt.unknown %}{% include "sales/_invoice_review.html" %}{% endif %}
   {% invoice_order object as linked_order %}{% if linked_order %}
@@ -121,4 +125,5 @@
 {# Точка монтирования модалки отправки (вне основной формы — чтобы не было вложенных form) #}
 <div id="modal-mount"></div>
 {% endblock %}
-{% block scripts %}<script src="{% static 'js/doc-lines.js' %}{% if asset_version %}?v={{ asset_version }}{% endif %}"></script>{% endblock %}
+{% block scripts %}<script src="{% static 'js/doc-lines.js' %}{% if asset_version %}?v={{ asset_version }}{% endif %}"></script>
+<script src="{% static 'js/number-preview.js' %}{% if asset_version %}?v={{ asset_version }}{% endif %}"></script>{% endblock %}

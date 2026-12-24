@@ -175,14 +175,16 @@ class CopyBrowserTests(BrowserWorld):
         self.page.locator("[name=number]").fill("777")
         self.page.locator("[name=comment]").fill("Набрал")
         self.row(1).locator(".line-del").click()
+        self.number_preview_settled()
         self.save()
-        self.assertIn("Номер 777 уже есть", self.page.locator("main").inner_text())
+        self.assertIn("Номер 777 уже занят", self.page.locator("main").inner_text())   # нумерация по организациям, п. 13
         self.assertEqual(self.page.locator("[name=comment]").input_value(), "Набрал")
         # удалённая до ошибки строка не вернулась на экран: видны «Кабель» и пустая строка ввода
         self.assertEqual([self.row(i).locator(".line-product").input_value() for i in range(self.rows().count())],
                          [str(self.cable.pk), ""])
         self.assertEqual(len(self.copies()), 1)                             # только счёт с занятым номером
         self.page.locator("[name=number]").fill("778")
+        self.number_preview_settled()
         self.save()
         copy = Invoice.objects.get(number="778")
         self.assertEqual((copy.comment, self.rows_of(copy)), ("Набрал", self.ROWS[:1]))
@@ -296,8 +298,9 @@ class CopyBrowserTests(BrowserWorld):
         self.make_invoice(number="777")
         self.open_card()
         self.page.locator("[name=number]").fill("777")
+        self.number_preview_settled()
         self.save()
-        self.assertIn("Номер 777 уже есть", self.page.locator("main").inner_text())
+        self.assertIn("Номер 777 уже занят", self.page.locator("main").inner_text())   # нумерация по организациям, п. 13
         self.assertAsksBeforeCopy()
 
     def test_changed_copy_form_asks_before_closing(self):

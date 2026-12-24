@@ -83,6 +83,10 @@ copy .env.example .env          # при необходимости отреда
 Что исправить в остальных формах (план) — [docs/accounting-documents-improvements.md](docs/accounting-documents-improvements.md).
 Поиск бухгалтерских ошибок в копии базы, только чтение — [docs/accounting-diagnostics.md](docs/accounting-diagnostics.md).
 
+В списках счетов и отгрузок: отметить строки → «Изменить» → «Скачать PDF (ZIP)…». Одна форма на пакет, до 20
+документов, каждый — отдельный PDF. Пределы и причины отказов —
+[docs/document-usability-package.md](docs/document-usability-package.md), раздел «П. 10».
+
 Движок PDF выбирается автоматически: **WeasyPrint** (лучшее качество, боевой Linux),
 с откатом на **xhtml2pdf** (чистый Python) там, где WeasyPrint недоступен — например
 на Windows без GTK. Для кириллицы xhtml2pdf использует системный Arial (Windows) или

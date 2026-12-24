@@ -7,6 +7,7 @@ urlpatterns = [
     path("sales/invoices/bulk-delete/", views.invoice_bulk_delete, name="invoice_bulk_delete"),
     path("sales/invoices/new/", views.InvoiceCreateView.as_view(), name="invoice_create"),
     path("sales/invoices/copy/", views.invoice_copy_selected, name="invoice_copy_selected"),
+    path("sales/invoices/number-preview/", views.invoice_number_preview, name="invoice_number_preview"),
     path("sales/invoices/<int:pk>/", views.InvoiceUpdateView.as_view(), name="invoice_edit"),
     path("sales/invoices/<int:source_pk>/copy/", views.InvoiceCopyView.as_view(), name="invoice_copy"),
     path("sales/invoices/<int:pk>/post/", views.invoice_post, name="invoice_post"),
@@ -21,6 +22,7 @@ urlpatterns = [
     path("sales/shipments/<int:pk>/unpost/", views.shipment_unpost, name="shipment_unpost"),
     path("sales/shipments/<int:pk>/delete/", views.shipment_delete, name="shipment_delete"),
     path("sales/shipments/<int:pk>/return/", views.shipment_to_return, name="shipment_to_return"),
+    path("sales/shipments/<int:pk>/invoice/", views.shipment_to_invoice, name="shipment_to_invoice"),
 
     path("sales/returns/", views.CustomerReturnListView.as_view(), name="customer_return_list"),
     path("sales/returns/new/", views.CustomerReturnCreateView.as_view(), name="customer_return_create"),

@@ -14,6 +14,11 @@ from . import services
 from .models import Account, AccountCorrection, Payment, SettlementCorrection
 
 
+def invoice_choice_label(invoice):
+    """Счёт в выборе основания платежа: «Счёт № 00012 от 15.12.2026 — «Бета», Покупатель»."""
+    return f"{invoice} — «{invoice.organization.name}», {invoice.customer.name}"
+
+
 class AccountForm(BootstrapFormMixin, forms.ModelForm):
     class Meta:
         model = Account
@@ -66,7 +71,11 @@ class PaymentForm(DocumentHeaderMixin, BootstrapFormMixin, forms.ModelForm):
         self.fields["counterparty"].queryset = Counterparty.objects.filter(is_active=True)
         # Привязка к счёту покупателю — только у входящего
         if self.kind == Payment.KIND_IN:
-            self.fields["invoice"].queryset = Invoice.objects.filter(status=Invoice.STATUS_ISSUED)
+            # Номера счетов разных организаций могут совпадать (apps/core/numbering.py): в подписи —
+            # организация и покупатель. Права те же: организации и контрагенты в платеже видны.
+            self.fields["invoice"].queryset = (Invoice.objects.filter(status=Invoice.STATUS_ISSUED)
+                                               .select_related("organization", "customer"))
+            self.fields["invoice"].label_from_instance = invoice_choice_label
         else:
             del self.fields["invoice"]
 

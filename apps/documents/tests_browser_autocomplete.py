@@ -143,6 +143,9 @@ class LiteralCounterpartyTests(AcWorld):
             name=MARKUP, inn="7700000000", phone=SHORT_MARKUP, partner_type=Counterparty.TYPE_CUSTOMER)
         self.open("invoice_create")
         field = self.type_party("Икс")
+        # фокус сначала ищет по пустой строке (все контрагенты: «Икс…» и «Контрагент»); если этот ответ
+        # пришёл раньше поиска «Икс», меню ненадолго показывает его — ждём ответ на «Икс»
+        self.page.wait_for_function("s => document.querySelectorAll(s).length === 1", arg=f"{OPEN_MENU} .ac-item")
         item = self.menu().locator(".ac-item")
         self.assertEqual(item.locator(".ac-label").inner_text(), MARKUP)
         self.assertEqual(item.locator(".ac-sub").inner_text(), f"ИНН 7700000000 · {SHORT_MARKUP}")

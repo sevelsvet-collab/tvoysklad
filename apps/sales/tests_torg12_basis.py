@@ -1,7 +1,8 @@
-"""Основание в ТОРГ-12 (п. 5 пакета «Удобство работы с документами»).
+"""Основание в ТОРГ-12 (п. 5 пакета «Удобство работы с документами»; режим «Не печатать» — этап 6).
 
 Автоматическое основание — счёт-основание, как печаталось всегда; ручное — текст из окна
-«Основание в ТОРГ-12» карточки отгрузки. Ручное хранится отдельно (Shipment.torg12_basis) и
+«Основание в ТОРГ-12» карточки отгрузки; «Не печатать» — строки «Основание» нет, даже если у
+отгрузки есть счёт (Shipment.torg12_basis_blank). Ручное хранится отдельно (Shipment.torg12_basis) и
 записывается без перепроведения: связь со счётом, строки, суммы, проведение и движения
 остаются прежними, и у проведённой отгрузки тоже. Права — те же, что у карточки.
 """
@@ -94,12 +95,16 @@ class BasisWorld:
     def stored(self, shipment=None):
         return Shipment.objects.get(pk=(shipment or self.shipment).pk).torg12_basis
 
+    def blank(self, shipment=None):
+        return Shipment.objects.get(pk=(shipment or self.shipment).pk).torg12_basis_blank
+
     def snapshot(self):
         """Всё, что не должно меняться от основания: отгрузка (кроме основания), её строки,
         движения, остатки, счёт и его строки — строками базы, с id."""
         shipment = rows("sales_shipment", "WHERE id = %s", [self.shipment.pk])
         for row in shipment:
             row.pop("torg12_basis")
+            row.pop("torg12_basis_blank")
         return {
             "shipment": shipment,
             "lines": rows("sales_shipmentline", "WHERE shipment_id = %s", [self.shipment.pk]),
@@ -238,6 +243,63 @@ class ManualBasisTests(BasisWorld, TestCase):
         self.assertRedirects(response, self.card_url(query=query), fetch_redirect_response=False)
         response = self.save_basis("", query=query)
         self.assertIn("q=00009", response.context["close_url"])
+
+
+class BlankBasisTests(BasisWorld, TestCase):
+    """«Не печатать»: поле «Основание» пустое, даже если у отгрузки есть счёт."""
+
+    def test_blank_is_saved_and_nothing_is_printed(self):
+        response = self.save_basis(mode="blank", text="")
+        self.assertRedirects(response, self.card_url(), fetch_redirect_response=False)
+        self.assertEqual((self.stored(), self.blank()), (None, True))
+        self.assertIsNone(self.basis_row())                                 # счёт есть, поле пустое
+        self.assertEqual(Shipment.objects.get(pk=self.shipment.pk).torg12_basis_print, "")
+        card = self.client.get(self.card_url())
+        self.assertContains(card, "Основание в ТОРГ-12 не печатается — поле останется пустым, даже если у отгрузки "
+                                  "есть счёт")
+        self.assertContains(card, ">задано: не печатать</span>", html=False)
+        self.assertContains(card, 'id="basis-mode-blank" value="blank" checked', html=False)
+        self.assertNotContains(card, 'id="basis-mode-auto" value="auto" checked', html=False)
+        self.assertContains(card, "Вернуть автоматическое")
+
+    def test_text_left_in_window_is_not_saved_with_blank(self):
+        self.save_basis(BASIS)
+        self.save_basis(mode="blank", text=BASIS)
+        self.assertEqual((self.stored(), self.blank()), (None, True))
+        self.assertIsNone(self.basis_row())
+
+    def test_from_blank_to_manual_and_back_to_automatic(self):
+        self.save_basis(mode="blank")
+        self.save_basis(BASIS)
+        self.assertEqual((self.stored(), self.blank(), self.basis_row()), (BASIS, False, BASIS))
+        self.save_basis(mode="blank")
+        self.save_basis(action="torg12_basis_auto")
+        self.assertEqual((self.stored(), self.blank()), (None, False))
+        self.assertContains(self.torg12(), AUTO_ROW, html=False)
+
+    def test_blank_by_auto_choice_returns_to_automatic(self):
+        self.save_basis(mode="blank")
+        self.save_basis(mode="auto")
+        self.assertEqual((self.stored(), self.blank()), (None, False))
+        self.assertContains(self.torg12(), AUTO_ROW, html=False)
+
+    def test_blank_of_posted_shipment_changes_nothing_else(self):
+        before = self.snapshot()
+        self.save_basis(mode="blank")
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(Shipment.objects.get(pk=self.shipment.pk).status, DOC_POSTED)
+
+    def test_database_rejects_blank_with_text(self):
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Shipment.objects.filter(pk=self.shipment.pk).update(torg12_basis=BASIS, torg12_basis_blank=True)
+
+    def test_storekeeper_may_choose_blank_accountant_may_not(self):
+        self.login(roles.ROLE_ACCOUNTANT, "a")
+        self.assertEqual(self.save_basis(mode="blank").status_code, 403)
+        self.assertFalse(self.blank())
+        self.login(roles.ROLE_STOREKEEPER, "s")
+        self.assertEqual(self.save_basis(mode="blank").status_code, 302)
+        self.assertTrue(self.blank())
 
 
 class ValidationTests(BasisWorld, TestCase):
@@ -380,8 +442,10 @@ class MigrationTests(TransactionTestCase):
                                                   number="00009", date=DAY, status=DOC_POSTED)
         alone = OldShipment.objects.create(organization=org, warehouse=wh, customer=party, number="00010", date=DAY)
 
-        self.migrate(self.AFTER)
-        self.assertEqual(Shipment.objects.get(pk=with_invoice.pk).torg12_basis, None)
+        after = self.migrate(self.AFTER).get_model("sales", "Shipment")
+        self.assertEqual(after.objects.get(pk=with_invoice.pk).torg12_basis, None)
+        # печать проверяется на текущей схеме (дальше по цепочке — sales.0012, режим «не печатать»)
+        self.migrate(MigrationExecutor(connection).loader.graph.leaf_nodes())
         self.assertEqual(Shipment.objects.get(pk=with_invoice.pk).torg12_basis_print, "Счёт № 00057 от 03.12.2026")
         self.assertEqual(Shipment.objects.get(pk=with_invoice.pk).status, DOC_POSTED)
         self.assertEqual(Shipment.objects.get(pk=alone.pk).torg12_basis_print, "")
@@ -389,3 +453,72 @@ class MigrationTests(TransactionTestCase):
         # откат миграции убирает поле, данные отгрузок остаются
         self.migrate(self.BEFORE)
         self.assertEqual(OldShipment.objects.filter(pk__in=[with_invoice.pk, alone.pk]).count(), 2)
+
+
+class BlankMigrationTests(TransactionTestCase):
+    """sales.0012 («не печатать»): старые отгрузки печатают как раньше; откат проходит, пока «не печатать»
+    нет ни у одной отгрузки, и отказывает без изменений, если есть."""
+
+    BEFORE = [("sales", "0011_torg12_details")]
+    AFTER = [("sales", "0012_shipment_torg12_basis_blank")]
+
+    def migrate(self, target):
+        MigrationExecutor(connection).migrate(target)
+        return MigrationExecutor(connection).loader.project_state(target).apps
+
+    def tearDown(self):
+        self.migrate(MigrationExecutor(connection).loader.graph.leaf_nodes())
+
+    def make_old(self):
+        old = self.migrate(self.BEFORE)
+        org = old.get_model("core", "Organization").objects.create(name="Орг")
+        wh = old.get_model("core", "Warehouse").objects.create(name="Склад")
+        party = old.get_model("partners", "Counterparty").objects.create(name="Покупатель")
+        invoice = old.get_model("sales", "Invoice").objects.create(
+            organization=org, warehouse=wh, customer=party, number="00057", date=DAY)
+        OldShipment = old.get_model("sales", "Shipment")
+        common = {"organization": org, "warehouse": wh, "customer": party, "date": DAY}
+        self.common = common
+        self.old = {
+            "auto": OldShipment.objects.create(invoice=invoice, number="00009", status=DOC_POSTED, **common).pk,
+            "alone": OldShipment.objects.create(number="00010", **common).pk,
+            "manual": OldShipment.objects.create(invoice=invoice, number="00011", torg12_basis="Договор № 5",
+                                                 **common).pk,
+        }
+        return OldShipment
+
+    def printed(self):
+        """Печатаемое основание (Shipment.torg12_basis_print — его выводит шаблон ТОРГ-12) и режим."""
+        return {name: (s.torg12_basis_print, s.torg12_basis_mode)
+                for name, s in ((name, Shipment.objects.get(pk=pk)) for name, pk in self.old.items())}
+
+    def test_old_shipments_print_as_before_and_rollback_without_blank_passes(self):
+        OldShipment = self.make_old()
+        self.migrate(self.AFTER)
+        self.assertEqual(self.printed(), {"auto": ("Счёт № 00057 от 03.12.2026", "auto"),
+                                          "alone": ("", "auto"),
+                                          "manual": ("Договор № 5", "manual")})
+        self.assertFalse(Shipment.objects.filter(torg12_basis_blank=True).exists())
+        self.assertEqual(Shipment.objects.get(pk=self.old["auto"]).status, DOC_POSTED)
+        # прежняя версия программы (модель без поля) после миграции создаёт отгрузку без ошибки: db_default
+        written_by_old = OldShipment.objects.create(number="00012", **self.common).pk
+        self.assertEqual(Shipment.objects.get(pk=written_by_old).torg12_basis_mode, "auto")
+        self.migrate(self.BEFORE)
+        self.assertEqual(dict(OldShipment.objects.filter(pk__in=self.old.values()).values_list("number", "torg12_basis")),
+                         {"00009": None, "00010": None, "00011": "Договор № 5"})
+
+    def test_rollback_is_refused_while_blank_basis_exists(self):
+        self.make_old()
+        self.migrate(self.AFTER)
+        Shipment.objects.filter(pk=self.old["alone"]).update(torg12_basis_blank=True)
+        with self.assertRaisesMessage(RuntimeError, "Откат sales.0012 невозможен: отгрузок с основанием ТОРГ-12 "
+                                                    f"«не печатать» — 1 (id: {self.old['alone']})") as refused:
+            self.migrate(self.BEFORE)
+        # сообщение не предлагает сбросить признак ради отката — только исправление вперёд
+        self.assertIn("откат запрещён намеренно", str(refused.exception))
+        self.assertIn("исправляйте вперёд", str(refused.exception))
+        # ничего не откатилось: поле и выбор на месте, печать прежняя
+        self.assertEqual(self.printed()["alone"], ("", "blank"))
+        # условие отказа — только наличие «не печатать»: без таких отгрузок откат проходит
+        Shipment.objects.filter(pk=self.old["alone"]).update(torg12_basis_blank=False)
+        self.migrate(self.BEFORE)

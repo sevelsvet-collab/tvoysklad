@@ -9,16 +9,22 @@ HTML-страницы печати (<title>): браузер предлагае�
 запасное ASCII-имя транслитом (filename) для программ, которые filename* не
 понимают.
 
+В архиве выбранных документов (archive_names) к названию добавляется организация:
+номера документов разных организаций совпадают.
+
 Номер документа вводит пользователь. В названии убираются управляющие и
 невидимые символы; в имени файла, кроме того, разделители путей и знаки,
 запрещённые в именах файлов Windows, заменяются на «_», длина ограничена.
 """
+import re
 import unicodedata
+from collections import Counter
 from urllib.parse import quote
 
 # Предел длины имени вместе с расширением, в знаках. Кириллица в UTF-8 — два
 # байта на знак: 120 знаков укладываются в предел 255 байт файловых систем.
 MAX_CHARS = 120
+MAX_NAME_BYTES = 255  # знаки вне кириллицы бывают и по 3–4 байта
 # Запрещены в именах файлов Windows; «/» и «\» — разделители путей
 FORBIDDEN = set('<>:"/\\|?*')
 
@@ -66,6 +72,35 @@ def _limited(stem, extension, empty):
     # точки и пробелы в конце имени Windows отбрасывает, точка в начале скрывает файл
     stem = stem[:MAX_CHARS - len(extension)].strip(" .")
     return (stem or empty) + extension
+
+
+def archive_names(documents):
+    """Имена PDF в архиве: «ТОРГ-12 № 00009 от 03.12.2026 — ООО «Ромашка».pdf».
+
+    documents — (название документа, организация, id) по порядку. Имена не повторяются: одинаковый
+    номер, исторический дубль или совпадение после очистки и обрезки — у каждого из совпавших
+    добавляется « (id 57)». Совпадение считается без учёта регистра, как в Windows. Обрезается
+    хвост — организация: вид, номер (до 32 знаков) и дата помещаются всегда."""
+    documents = list(documents)
+    names = [_archive_name(title, organization) for title, organization, _pk in documents]
+    for everyone in (False, True):
+        # второй проход — если имя с id совпало с чужим обычным именем: id получают все, и
+        # повторов быть не может (id разные и стоят в конце имени)
+        repeats = {key for key, count in Counter(name.casefold() for name in names).items() if count > 1}
+        if not repeats:
+            break
+        names = [_archive_name(title, organization, f" (id {pk})") if everyone or name.casefold() in repeats else name
+                 for name, (title, organization, pk) in zip(names, documents)]
+    return names
+
+
+def _archive_name(title, organization, suffix=""):
+    tail = suffix + ".pdf"
+    text = " — ".join(part for part in (_clean(title), _clean(organization)) if part)
+    text = "".join("_" if char in FORBIDDEN else char for char in text)
+    text = re.sub(r"\.{2,}", ".", text)                  # «..» в именах архива не бывает и внутри
+    text = text[:MAX_CHARS - len(tail)].encode("utf-8")[:MAX_NAME_BYTES - len(tail.encode("utf-8"))].decode("utf-8", "ignore")
+    return (text.strip(" .") or "Документ") + tail
 
 
 def ascii_filename(filename):

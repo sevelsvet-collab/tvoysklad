@@ -1,0 +1,123 @@
+{% extends "base.html" %}
+{% load l10n %}
+{% block title %}Нумерация документов — Склад{% endblock %}
+{% block page_title %}Нумерация документов{% endblock %}
+{% block content %}{% localize off %}
+{# Режим и следующий номер (apps/core/views_numbering.py, apps/core/numbering.py). Только администратор. #}
+<div class="card mb-3">
+  <div class="card-body small">
+    <p class="mb-2">Номер документа относится к <b>году даты документа</b>: с 1 января каждый ряд начинается заново. Номера уже сохранённых документов здесь не меняются.</p>
+    <ul class="mb-0">
+      <li><b>Раздельная нумерация</b> — у каждой организации свой ряд: одинаковые номера у разных организаций допустимы, внутри организации — нет.</li>
+      <li><b>Общая</b> — один ряд на все организации: новый номер должен быть свободен у всех. Совпадения, которые были до включения, остаются как есть.</li>
+      <li><b>Следующий номер</b> здесь — номер для новых документов без вписанного номера. Его можно только повысить. Номер отдельного документа меняется в его карточке: туда можно вписать и меньший свободный номер — счётчик от этого назад не сдвигается.</li>
+      <li><b>Ручной номер</b> из цифр — до 18 значащих цифр (наибольший 999 999 999 999 999 999; ведущие нули не считаются, «120» и «00120» — один номер). Номер больше счётчика поднимает его — карточка счёта до сохранения показывает следующий автоматический номер после него. Больший номер не принимается — текстом он не становится.</li>
+      <li>Номер, который был у сохранённого документа, остаётся использованным и после удаления документа или смены его номера, организации или года — повторно он не выдаётся. Учёт ведётся с установки этой версии: номера документов, удалённых раньше, известны только по счётчикам.</li>
+    </ul>
+  </div>
+</div>
+
+<form method="get" class="d-flex align-items-center gap-2 mb-3" id="numbering-year">
+  <label class="form-label mb-0" for="numbering-year-select">Год</label>
+  <select name="year" id="numbering-year-select" class="form-select form-select-sm w-auto" onchange="this.form.submit()">
+    {% for y in years %}<option value="{{ y }}"{% if y == year %} selected{% endif %}>{{ y }}</option>{% endfor %}
+  </select>
+  <noscript><button type="submit" class="btn btn-sm btn-outline-secondary">Показать</button></noscript>
+</form>
+
+<div class="card mb-3" id="numbering-invoice">
+  <div class="card-header bg-white d-flex align-items-center gap-2 flex-wrap">
+    <span class="fw-semibold">{{ series.plural }}</span>
+    <span class="badge {% if info.shared %}text-bg-primary{% else %}text-bg-secondary{% endif %}" id="numbering-mode">{{ mode_label }}</span>
+    {% if setting.changed_at %}<span class="small text-muted">изменён {{ setting.changed_at|date:"d.m.Y H:i" }}{% if setting.changed_by %}, {{ setting.changed_by.display_name }}{% endif %}</span>{% endif %}
+    <form method="post" action="{% url 'numbering_mode' %}" class="ms-auto m-0">{% csrf_token %}
+      <input type="hidden" name="doc_type" value="{{ series.doc_type }}"><input type="hidden" name="year" value="{{ year }}">
+      <input type="hidden" name="mode" value="{{ target_mode }}"><input type="hidden" name="step" value="preview">
+      <button type="submit" class="btn btn-sm btn-outline-primary" id="numbering-switch">{% if info.shared %}Перейти на раздельную…{% else %}Перейти на общую…{% endif %}</button>
+    </form>
+  </div>
+  <div class="table-responsive">
+    <table class="table table-sm align-middle mb-0" id="numbering-rows">
+      <thead class="table-light"><tr>
+        <th>{{ year }} год</th><th class="text-end">Документов</th><th class="text-end">Использовано до</th>
+        <th class="text-end">Следующий автоматический</th><th>Повысить следующий номер</th>
+      </tr></thead>
+      <tbody>
+        {% if info.shared %}
+        <tr class="table-primary" id="numbering-shared-row">
+          <td class="fw-semibold">Все организации (общий ряд)</td>
+          <td class="text-end">{{ info.documents }}</td>
+          <td class="text-end">—</td>
+          <td class="text-end fw-semibold" data-next>{% if info.shared_next %}{{ info.shared_next }}{% else %}<span title="{{ info.shared_stopped }}">{% if "исчерпан" in info.shared_stopped %}исчерпан{% else %}остановлен{% endif %}</span>{% endif %}</td>
+          <td>{% include "core/_numbering_next_form.html" with organization=None current=info.shared_next %}</td>
+        </tr>
+        {% endif %}
+        {% for row in info.rows %}
+        <tr data-organization="{{ row.organization.pk }}">
+          <td>{{ row.organization.name }}{% if not row.organization.is_active %} <span class="badge bg-secondary">архив</span>{% endif %}</td>
+          <td class="text-end">{{ row.documents }}</td>
+          <td class="text-end">{% if row.last %}{{ row.last|stringformat:"05d" }}{% else %}—{% endif %}</td>
+          <td class="text-end{% if info.shared %} text-muted{% else %} fw-semibold{% endif %}" data-next>{% if info.shared %}<span title="Действует общий ряд">в общем ряду</span>{% elif row.next %}{{ row.next }}{% else %}<span title="{{ row.stopped }}">{% if "исчерпан" in row.stopped %}исчерпан{% else %}остановлен{% endif %}</span>{% endif %}</td>
+          <td>{% if not info.shared %}{% include "core/_numbering_next_form.html" with organization=row.organization current=row.next %}{% endif %}</td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="5" class="text-center text-muted py-3">Организаций нет</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="card-body small border-top">
+    {% if info.stopped %}
+    <div class="alert alert-warning mb-2" id="numbering-stopped">
+      <div class="fw-semibold">Автоматическая выдача номеров не работает в {{ info.stopped|length }} ряд(ах) {{ year }} года</div>
+      <ul class="mb-0">{% for text in info.stopped %}<li>{{ text }}</li>{% endfor %}</ul>
+    </div>
+    {% endif %}
+    {% if coincidences %}
+    <div id="numbering-coincidences">Номера, совпадающие у разных организаций в {{ year }} году: <b>{{ coincidences }}</b>. Они допустимы и остаются как есть; в списках счёт различается по организации.</div>
+    {% else %}
+    <div class="text-muted" id="numbering-coincidences">Совпадений номеров у разных организаций в {{ year }} году нет.</div>
+    {% endif %}
+    {% if duplicates %}
+    <div class="alert alert-warning mt-2 mb-0" id="numbering-duplicates">
+      <div class="fw-semibold">Повторы номера внутри одной организации в {{ year }} году: {{ duplicates|length }}</div>
+      <div>Они появились до этой версии (одновременное сохранение, админка или «7» и «00007») и автоматически не исправляются. Новые документы с такими номерами не создаются. Чтобы разрешить повтор, откройте лишний счёт и нажмите «Получить новый номер» или впишите свободный номер — прежний номер останется использованным.</div>
+      <ul class="mb-0 mt-1">
+        {% for key, docs in duplicates|slice:":20" %}
+        <li>{% for doc in docs %}<a href="{% url series.card_url doc.pk %}">{{ series.noun|capfirst }} № {{ doc.number }} от {{ doc.date|date:"d.m.Y" }}</a>{% if not forloop.last %}, {% endif %}{% endfor %} — «{{ docs.0.organization.name }}»</li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% endif %}
+  </div>
+</div>
+
+<div class="card mb-3" id="numbering-others">
+  <div class="card-header bg-white fw-semibold">Остальные документы</div>
+  <div class="card-body small">
+    <p class="mb-2">Раздельная нумерация по организациям — как раньше. Режим для них появится на следующих этапах.</p>
+    <div class="text-muted">{% for code, title in other_series %}{{ title }}{% if not forloop.last %}, {% endif %}{% endfor %}.</div>
+  </div>
+</div>
+
+<div class="card" id="numbering-journal">
+  <div class="card-header bg-white fw-semibold">Журнал изменений</div>
+  <div class="table-responsive">
+    <table class="table table-sm mb-0">
+      <thead class="table-light"><tr><th>Когда</th><th>Кто</th><th>Что</th><th>Было</th><th>Стало</th></tr></thead>
+      <tbody>
+        {% for change in journal %}
+        <tr>
+          <td class="text-nowrap">{{ change.created_at|date:"d.m.Y H:i" }}</td>
+          <td>{% if change.user %}{{ change.user.display_name }}{% else %}—{% endif %}</td>
+          <td>{{ change.get_action_display }}: {{ change.scope }}{% if change.action == "mode" and change.year %} (совпадений в {{ change.year }} году: {{ change.coincidences|default:"0" }}){% endif %}</td>
+          <td>{{ change.old_value }}</td><td>{{ change.new_value }}</td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="5" class="text-center text-muted py-3">Изменений пока не было</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endlocalize %}{% endblock %}

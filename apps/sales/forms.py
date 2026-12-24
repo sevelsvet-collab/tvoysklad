@@ -128,21 +128,22 @@ ShipmentLineFormSet = inlineformset_factory(
 
 
 class Torg12BasisForm(forms.Form):
-    """Основание в ТОРГ-12 (карточка отгрузки): автоматическое — счёт-основание — или текст
-    вручную. Записывается отдельно от документа: строки, суммы, связь со счётом, проведение и
-    движения не меняются. Поля выводит шаблон sales/shipment_form.html (окно основания)."""
+    """Основание в ТОРГ-12 (карточка отгрузки): автоматическое — счёт-основание, текст вручную
+    или «не печатать» (Shipment.torg12_basis_mode). Записывается отдельно от документа: строки,
+    суммы, связь со счётом, проведение и движения не меняются. Поля выводит шаблон
+    sales/shipment_form.html (окно основания)."""
 
-    AUTO, MANUAL = "auto", "manual"
+    AUTO, MANUAL, BLANK = Shipment.TORG12_AUTO, Shipment.TORG12_MANUAL, Shipment.TORG12_BLANK
     MAX_LENGTH = 300
     MAX_LINES = 5
 
-    mode = forms.ChoiceField(choices=[(AUTO, "Автоматически"), (MANUAL, "Вручную")])
+    mode = forms.ChoiceField(choices=[(AUTO, "Автоматически"), (MANUAL, "Вручную"), (BLANK, "Не печатать")])
     text = forms.CharField(label="Основание", required=False, strip=False)
 
     def __init__(self, *args, shipment=None, **kwargs):
         if shipment is not None and "initial" not in kwargs:
             manual = shipment.torg12_basis_is_manual
-            kwargs["initial"] = {"mode": self.MANUAL if manual else self.AUTO,
+            kwargs["initial"] = {"mode": shipment.torg12_basis_mode,
                                  "text": shipment.torg12_basis if manual else ""}
         kwargs.setdefault("prefix", "basis")
         super().__init__(*args, **kwargs)
@@ -169,7 +170,8 @@ class Torg12BasisForm(forms.Form):
             return data
         text = data.get("text", "")
         if not text:
-            self.add_error("text", "Введите основание или выберите «Автоматически»: пустое основание не сохраняется")
+            self.add_error("text", "Введите основание или выберите «Автоматически» либо «Не печатать»: "
+                                   "пустое основание не сохраняется")
         elif len(text) > self.MAX_LENGTH:
             self.add_error("text", f"Не длиннее {self.MAX_LENGTH} знаков (сейчас {len(text)})")
         elif text.count("\n") >= self.MAX_LINES:
@@ -177,9 +179,10 @@ class Torg12BasisForm(forms.Form):
         return data
 
     def basis(self):
-        """Значение для Shipment.torg12_basis: текст или None (автоматическое)."""
-        data = self.cleaned_data
-        return data["text"] if data["mode"] == self.MANUAL else None
+        """Поля основания отгрузки для выбранного режима: текст — только у ручного."""
+        mode = self.cleaned_data["mode"]
+        return {"torg12_basis": self.cleaned_data["text"] if mode == self.MANUAL else None,
+                "torg12_basis_blank": mode == self.BLANK}
 
 
 class CustomerReturnForm(DocumentHeaderMixin, _HeaderDefaultsMixin, BootstrapFormMixin, forms.ModelForm):

@@ -1,7 +1,9 @@
+from django import forms
 from django.contrib import admin, messages
 from django.db import transaction
 from django.http import HttpResponseRedirect
 
+from apps.core import numbering
 from apps.core.forms import LineAdminForm
 from apps.inventory.admin_guard import StockDocumentAdmin
 
@@ -22,15 +24,43 @@ class InvoiceLineInline(admin.TabularInline):
     extra = 0
 
 
+class InvoiceAdminForm(forms.ModelForm):
+    """Форма счёта в админке. Номер здесь не вводится (только просмотр): новый счёт получает
+    следующий номер ряда, вписать или сменить номер можно в карточке счёта. Смена организации
+    или даты на другой год оставляет номер — он проверяется в новом ряду (apps/core/numbering.py).
+    Админка проверяет и сохраняет форму в одной транзакции, поэтому проверка здесь берёт
+    блокировки в общем порядке (строка счёта → ряд) и держит их до записи: одновременно занять
+    этот номер никто не успеет, ошибка показывается у поля, а не ошибкой сервера."""
+
+    class Meta:
+        model = Invoice
+        exclude = ("number",)
+
+    def clean(self):
+        cleaned = super().clean()
+        organization, date = cleaned.get("organization"), cleaned.get("date")
+        problem = numbering.check(self.instance, self.instance.number, organization, date, lock=True)
+        if problem is not None and self.instance.pk is None:
+            # новый счёт: номер не выдаётся (ряд исчерпан или остановлен) — ошибка формы, не ошибка сервера
+            self.add_error(None, f"{problem.text}. В админке номер не вводится: создайте счёт в разделе «Счета "
+                                 "покупателям» и впишите свободный номер вручную.")
+        elif problem is not None:
+            target = "organization" if "organization" in self.changed_data else "date"
+            self.add_error(target, f"{problem.text} В админке номер не меняется: смените номер в карточке "
+                                   "счёта или верните прежнюю организацию и год даты.")
+        return cleaned
+
+
 @admin.register(Invoice)
 class InvoiceAdmin(admin.ModelAdmin):
     """Выставленный счёт — только просмотр, как проведённые складские документы: статус и строки меняет
-    программа, со своими проверками. «Оплачено» ведут платежи. Удаление — по правилу модели
-    (invoice_links): счёт со связанными платежами или отгрузками не удаляется."""
+    программа, со своими проверками. «Оплачено» ведут платежи. Номер — только просмотр (InvoiceAdminForm).
+    Удаление — по правилу модели (invoice_links): счёт со связанными платежами или отгрузками не удаляется."""
 
-    list_display = ("number", "date", "customer", "status", "paid_amount")
-    list_filter = ("status",)
-    readonly_fields = ("status", "paid_amount")
+    form = InvoiceAdminForm
+    list_display = ("number", "date", "organization", "customer", "status", "paid_amount")
+    list_filter = ("status", "organization")
+    readonly_fields = ("number", "status", "paid_amount")
     inlines = [InvoiceLineInline]
 
     def has_change_permission(self, request, obj=None):
@@ -74,8 +104,8 @@ class ShipmentLineInline(admin.TabularInline):
 class ShipmentAdmin(StockDocumentAdmin):
     list_display = ("number", "date", "customer", "warehouse", "status")
     list_filter = ("status", "warehouse")
-    # основание в ТОРГ-12 меняется в карточке отгрузки — с проверкой пустого текста
-    readonly_fields = ("torg12_basis",)
+    # основание в ТОРГ-12 меняется в карточке отгрузки — с проверкой пустого текста и режима
+    readonly_fields = ("torg12_basis", "torg12_basis_blank")
     inlines = [ShipmentLineInline]
 
 

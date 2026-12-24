@@ -60,9 +60,9 @@ class ClosingWorld(ReceiptWorld):
     def free(self, **kwargs):
         return self.shipment([(self.cable, "2", "600", "0", FREE), (self.delivery, "1", "500", "0", FREE)], **kwargs)
 
-    def invoice(self, lines):
+    def invoice(self, lines, number="00057"):
         invoice = Invoice.objects.create(organization=self.org, warehouse=self.wh, customer=self.customer,
-                                         number="00057", date=DAY)
+                                         number=number, date=DAY)
         for product, quantity, price, discount, vat in lines:
             invoice.lines.create(product=product, quantity=D(quantity), price=D(price), discount=D(discount), vat_rate=vat)
         return invoice
@@ -354,7 +354,8 @@ class ActAndInvoicePagesTests(ClosingWorld):
                     line = D("1234.50") if discount == "0" else D("1141.91")
                     total = f"{line * count:,.2f}".replace(",", " ").replace(".", ",")
                     self.assert_pages(self.pages("shipment_act", self.shipment(lines)), count, self.ACT_END, total)
-                    self.assert_pages(self.pages("invoice_payment", self.invoice(lines)), count, self.INVOICE_END, total)
+                    invoice = self.invoice(lines, number=f"{count:05d}")        # номера в одном ряду не повторяются
+                    self.assert_pages(self.pages("invoice_payment", invoice), count, self.INVOICE_END, total)
 
     def test_wide_signature_does_not_reach_the_name(self):
         """Картинка подписи остаётся в своей ячейке и не закрывает расшифровку и строки над ней."""

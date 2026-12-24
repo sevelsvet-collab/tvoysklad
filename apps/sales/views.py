@@ -1,15 +1,18 @@
+from datetime import date
 from decimal import Decimal
 
 from django.contrib import messages
-from django.db import IntegrityError, transaction
+from django.core.exceptions import ValidationError
+from django.db import DatabaseError, IntegrityError, transaction
 from django.db.models import ProtectedError, Q
+from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import Resolver404, resolve, reverse
 from django.utils.functional import cached_property
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_GET, require_POST
 from django.views.generic import CreateView, ListView, UpdateView
 
-from apps.core import line_rules, return_to, roles, submit_once
+from apps.core import line_rules, numbering, return_to, roles, submit_once
 from apps.core.based_on import create_based_on, create_return
 from apps.core.bulk import InvalidIds, bulk_delete_view, parse_ids, refuse_ids, selected_ids
 from apps.core.document_edit import LineDocumentMixin
@@ -17,10 +20,11 @@ from apps.core.listing import FilteredListMixin, delete_action, document_filters
 from apps.core.models import SubmitToken
 from apps.core.permissions import RoleRequiredMixin, role_required
 from apps.core.protection import concurrent_reason, protected_reason
+from apps.documents import archive
 from apps.finance.debt import invoice_debt
 from apps.inventory.services import StockError
 
-from . import invoice_copy, invoice_links
+from . import invoice_copy, invoice_from_shipment, invoice_links
 from .forms import (
     CustomerReturnForm,
     CustomerReturnLineFormSet,
@@ -52,8 +56,10 @@ class InvoiceListView(FilteredListMixin, RoleRequiredMixin, ListView):
     list_filters = document_filters("customer", "Покупатель", status_choices=Invoice.STATUS_CHOICES)
     bulk_actions = [
         {"label": "Копировать", "url": "invoice_copy_selected", "icon": "bi-files", "single": True, "back": True},
+        archive.INVOICES.action(),
         delete_action("invoice_bulk_delete", "счета"),
     ]
+    extra_context = {"archive": archive.INVOICES}        # окно «Скачать PDF (ZIP)»
     # запоминаемое состояние списка и сортировка по столбцам (apps/core/listing.py)
     list_section = "invoices"
     sort_fields = document_sort_fields(customer="customer", organization="organization", warehouse="warehouse")
@@ -133,6 +139,26 @@ class InvoiceEditBase(RoleRequiredMixin, ReturnToMixin, LineDocumentMixin):
 
     def get_success_url(self):
         return reverse("invoice_list")
+
+    def get_context_data(self, **kwargs):
+        ctx = super().get_context_data(**kwargs)
+        ctx["number_preview"] = self.number_preview(ctx.get("form"))
+        return ctx
+
+    def number_preview(self, form):
+        """Подсказка о номере на странице после неудачного сохранения — сразу в разметке, без фонового
+        запроса (static/js/number-preview.js запрашивает её только после правки поля). Не выводится,
+        если причина у самого номера уже показана: номер занят или не принят."""
+        if form is None or not form.is_bound or getattr(form, "number_conflict", None) or form.has_error("number"):
+            return None
+        data = getattr(form, "cleaned_data", {})
+        pk = self.object.pk if self.object is not None else None
+        stored = Invoice.objects.filter(pk=pk).first() if pk else None     # форма уже переписала self.object
+        result = numbering.manual_preview(stored or Invoice(), data.get("number", ""), data.get("organization"),
+                                          data.get("date"))
+        if result:
+            result["css"] = NUMBER_PREVIEW_CLASS.get(result["kind"], "text-muted")
+        return result
 
 
 class InvoiceCreateView(InvoiceEditBase, CreateView):
@@ -330,6 +356,34 @@ def lines_anchor(exc):
     return "#doc-lines" if isinstance(exc, line_rules.LinesRefused) else ""
 
 
+# оформление подсказки — как в static/js/number-preview.js (STYLE)
+NUMBER_PREVIEW_CLASS = {"raise": "alert alert-warning py-2", "exhaust": "alert alert-warning py-2",
+                        "stopped": "alert alert-warning py-2", "taken": "text-danger", "invalid": "text-danger",
+                        "keep": "text-muted"}
+
+
+@require_GET
+@role_required(*SALES_ROLES)
+def invoice_number_preview(request):
+    """Подсказка карточки счёта до сохранения: как введённый номер изменит автоматическую выдачу
+    (apps/core/numbering.py, manual_preview). Учитывает организацию, год даты и режим; только
+    чтение — номер не резервируется, при сохранении всё проверяется заново под блокировкой ряда.
+    Значения в ответе — строки: 18-значный номер в JavaScript Number теряет точность."""
+    from apps.core.models import Organization
+
+    params = request.GET
+    raw_doc, raw_org = params.get("doc", ""), params.get("organization", "")
+    doc = (Invoice.objects.filter(pk=raw_doc).first() if raw_doc.isascii() and raw_doc.isdigit() else None) or Invoice()
+    organization = (Organization.objects.filter(pk=raw_org).first()
+                    if raw_org.isascii() and raw_org.isdigit() else None)
+    try:
+        day = date.fromisoformat(params.get("date", ""))
+    except ValueError:
+        day = None
+    result = numbering.manual_preview(doc, params.get("number", ""), organization, day)
+    return JsonResponse(result or {"kind": "", "text": "", "next": ""})
+
+
 @require_POST
 @role_required(*SALES_ROLES)
 def invoice_post(request, pk):
@@ -446,7 +500,8 @@ class ShipmentListView(FilteredListMixin, RoleRequiredMixin, ListView):
     search_fields = ("number", "customer__name", "comment")
     search_placeholder = "Номер, покупатель или комментарий"
     list_filters = document_filters("customer", "Покупатель")
-    bulk_actions = [delete_action("shipment_bulk_delete", "отгрузки")]
+    bulk_actions = [archive.SHIPMENTS.action(), delete_action("shipment_bulk_delete", "отгрузки")]
+    extra_context = {"archive": archive.SHIPMENTS}       # окно «Скачать PDF (ZIP)»
     # запоминаемое состояние списка и сортировка по столбцам (apps/core/listing.py)
     list_section = "shipments"
     sort_fields = document_sort_fields(customer="customer", warehouse="warehouse")
@@ -478,9 +533,10 @@ class ShipmentCreateView(ShipmentEditBase, CreateView):
 
 class ShipmentUpdateView(ShipmentEditBase, UpdateView):
     """Карточка отгрузки. Основание в ТОРГ-12 — отдельная форма карточки (окно «Основание в
-    ТОРГ-12», шаблон sales/shipment_form.html): записывается одно поле Shipment.torg12_basis,
-    без перепроведения, и у проведённой отгрузки тоже. Строки, суммы, связь со счётом,
-    проведение и движения не меняются. Права — те же, что у карточки (SHIP_ROLES).
+    ТОРГ-12», шаблон sales/shipment_form.html): записываются только поля основания
+    (Shipment.torg12_basis, torg12_basis_blank), без перепроведения, и у проведённой отгрузки тоже.
+    Строки, суммы, связь со счётом, проведение и движения не меняются. Права — те же, что у карточки
+    (SHIP_ROLES).
 
     Так же, отдельной формой и без перепроведения, записываются дополнительные реквизиты ТОРГ-12
     (torg12_details.py). Страница отправляет их сама (static/js/torg12-details.js) и получает обратно
@@ -519,7 +575,7 @@ class ShipmentUpdateView(ShipmentEditBase, UpdateView):
     def save_torg12_basis(self):
         shipment = self.object
         if self.request.POST.get("action") == self.BASIS_AUTO:
-            value = None
+            values = {"torg12_basis": None, "torg12_basis_blank": False}
         else:
             form = Torg12BasisForm(self.request.POST, shipment=shipment)
             if not form.is_valid():
@@ -528,13 +584,18 @@ class ShipmentUpdateView(ShipmentEditBase, UpdateView):
                 header = self.get_form_class()(initial=self.get_initial(), prefix=self.get_prefix(), instance=shipment)
                 return self.render_to_response(self.get_context_data(
                     form=header, formset=self.get_formset(None), basis_form=form))
-            value = form.basis()
-        shipment.torg12_basis = value
-        shipment.save(update_fields=["torg12_basis"])       # только это поле: без нумерации и перепроведения
-        if value is None:
+            values = form.basis()
+        for name, value in values.items():
+            setattr(shipment, name, value)
+        shipment.save(update_fields=list(values))     # только основание: без нумерации и перепроведения
+        mode = shipment.torg12_basis_mode
+        if mode == Shipment.TORG12_AUTO:
             auto = shipment.torg12_basis_auto
             messages.success(self.request, f"Основание в ТОРГ-12 — снова автоматическое: «{auto}»" if auto else
                              "Основание в ТОРГ-12 — снова автоматическое: отгрузка без счёта, поле останется пустым")
+        elif mode == Shipment.TORG12_BLANK:
+            messages.success(self.request, "Основание в ТОРГ-12 не печатается — поле останется пустым, даже если у "
+                                           "отгрузки есть счёт. Документ не перепроводился")
         else:
             messages.success(self.request, "Основание в ТОРГ-12 сохранено. Документ не перепроводился")
         return redirect(self.get_edit_url())
@@ -552,7 +613,21 @@ class ShipmentUpdateView(ShipmentEditBase, UpdateView):
         ctx["print_notes"] = print_notes(Shipment.objects.select_related("organization").get(pk=self.object.pk))
         if "torg12_section" not in ctx:
             ctx["torg12_section"] = Torg12Section(self.object)
+        ctx["invoice_menu"] = self.invoice_menu()
         return ctx
+
+    def invoice_menu(self):
+        """«Создать → Счёт» карточки: только тем, кто создаёт и открывает счета. Уже связан со
+        счётом — вместо создания ссылка на него (с цепочкой «Закрыть» через эту отгрузку)."""
+        user, shipment = self.request.user, self.object
+        if not (user.has_role(*SALES_ROLES) and return_to.card_opens(user, "invoice")):
+            return None
+        if shipment.invoice_id is None:
+            return {"create": reverse("shipment_to_invoice", args=[shipment.pk]) + self.return_to.query}
+        invoice = shipment.invoice
+        back = return_to.nest("shipment", shipment.pk, self.return_to.value)
+        return {"open": reverse("invoice_edit", args=[invoice.pk]) + return_to.query_for(back),
+                "label": f"Счёт № {invoice.number} от {invoice.date:%d.%m.%Y}"}
 
 
 @require_POST
@@ -598,6 +673,55 @@ def shipment_delete(request, pk):
         return redirect(back.card_url("shipment_edit", pk))
     messages.info(request, "Отгрузка удалена")
     return redirect(back.url)                # туда, откуда открыта отгрузка (или в список)
+
+
+@require_POST
+@role_required(*SHIP_ROLES)          # видит отгрузку
+@role_required(*SALES_ROLES)         # создаёт счета
+def shipment_to_invoice(request, pk):
+    """«Создать → Счёт» в карточке отгрузки: черновик счёта по сохранённым данным отгрузки,
+    связанный с ней (apps/sales/invoice_from_shipment.py). Отгрузка уже связана со счётом —
+    новый не создаётся, открывается связанный. Кнопка несёт место возврата отгрузки (?back=…):
+    «Закрыть» счёта ведёт в отгрузку, её «Закрыть» — туда, куда вело до создания счёта."""
+    back = shipment_return_to(request, pk)
+    card = back.card_url("shipment_edit", pk)
+    try:
+        invoice, created, notices, basis_kept = invoice_from_shipment.create(pk)
+    except invoice_from_shipment.Refused as exc:
+        messages.error(request, str(exc))
+        return redirect(card)
+    except numbering.NumberingError as exc:
+        # номер не выдан: ряд исчерпан или остановлен — повтор не поможет; откатилось всё
+        messages.error(request, f"Счёт не создан: {exc.text}. Отгрузка не изменилась")
+        return redirect(card)
+    except (DatabaseError, ValidationError):
+        messages.error(request, "Счёт не создан: не удалось записать данные. Отгрузка не изменилась — "
+                                "попробуйте ещё раз")
+        return redirect(card)
+    if invoice is None:
+        if not Shipment.objects.filter(pk=pk).exists():
+            messages.error(request, "Счёт не создан: отгрузка не найдена — возможно, она удалена")
+            return redirect(back.url)
+        messages.error(request, "Счёт не создан: отгрузка только что изменилась (связь со счётом или основание "
+                                "ТОРГ-12). Откройте отгрузку заново и повторите")
+        return redirect(card)
+    target = (reverse("invoice_edit", args=[invoice.pk])
+              + return_to.query_for(return_to.created_from(request, "shipment", pk)))
+    title = f"№ {invoice.number} от {invoice.date:%d.%m.%Y}"
+    if not created:
+        if not return_to.card_opens(request.user, "invoice"):
+            messages.warning(request, "Отгрузка уже связана со счётом. Новый счёт не создан")
+            return redirect(card)
+        messages.info(request, f"Отгрузка уже связана со счётом {title}. Новый счёт не создан — открыт существующий")
+        return redirect(target)
+    messages.success(request, f"Создан счёт {title} — черновик по данным отгрузки. Проверьте и выставьте счёт")
+    for text in notices:
+        messages.warning(request, text)
+    if basis_kept is not None:
+        messages.info(request, f"Основание в ТОРГ-12 отгрузки не изменилось: «{basis_kept}»." if basis_kept else
+                      "Основание в ТОРГ-12 отгрузки не изменилось: поле «Основание» остаётся пустым. "
+                      "Изменить — в карточке отгрузки")
+    return redirect(target)
 
 
 # ---------- Возвраты покупателей ----------

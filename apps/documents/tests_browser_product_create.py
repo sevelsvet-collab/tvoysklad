@@ -152,6 +152,13 @@ class BrowserWorld(StaticLiveServerTestCase):
                 raise unittest.SkipTest(f"Bootstrap с CDN не загрузился: {bootstrap_failed[0]}")
             self.fail(f"{url}: на странице нет Bootstrap, хотя CDN отвечает")
 
+    def number_preview_settled(self):
+        """Подсказка номера счёта (static/js/number-preview.js) получила ответ — фонового запроса нет.
+        Ждать перед отправкой формы и обращением к базе после правки номера, организации или даты:
+        на SQLite в памяти тест и живой сервер делят одно соединение, одновременные запросы к базе
+        недопустимы (ограничение Django LiveServerTestCase)."""
+        self.page.locator("#number-preview[data-state=idle]").wait_for(state="attached")
+
     # ----- строка документа
 
     def rows(self):

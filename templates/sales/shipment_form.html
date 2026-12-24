@@ -15,6 +15,19 @@
     {% include "documents/_doc_toolbar.html" with post_url_name="shipment_post" unpost_url_name="shipment_unpost" delete_url_name="shipment_delete" list_url=close_url action_query=return_query %}
     {% if object %}
       <button type="submit" form="doc-action" formaction="{% url 'shipment_to_return' object.pk %}" class="btn btn-outline-warning btn-sm"><i class="bi bi-arrow-return-left me-1"></i>Возврат покупателя</button>
+      {% if invoice_menu %}
+      {# «Создать → Счёт»: черновик счёта по сохранённым данным отгрузки (apps/sales/invoice_from_shipment.py); уже связана — открыть связанный #}
+      <div class="dropdown d-inline-block" id="shipment-create-menu">
+        <button class="btn btn-outline-success btn-sm dropdown-toggle" type="button" data-bs-toggle="dropdown"><i class="bi bi-plus-lg me-1"></i>Создать</button>
+        <ul class="dropdown-menu">
+          {% if invoice_menu.open %}
+            <li><a class="dropdown-item" href="{{ invoice_menu.open }}" title="Отгрузка уже связана с этим счётом — новый не создаётся"><i class="bi bi-file-text me-1"></i>Открыть счёт: {{ invoice_menu.label }}</a></li>
+          {% else %}
+            <li><button type="submit" form="doc-action" formaction="{{ invoice_menu.create }}" class="dropdown-item" title="Черновик счёта по сохранённым данным отгрузки. Несохранённые изменения отгрузки в счёт не попадут"><i class="bi bi-file-text me-1"></i>Счёт</button></li>
+          {% endif %}
+        </ul>
+      </div>
+      {% endif %}
       <div class="dropdown d-inline-block">
         <button class="btn btn-outline-secondary btn-sm dropdown-toggle" type="button" data-bs-toggle="dropdown"><i class="bi bi-printer me-1"></i>Печать</button>
         <ul class="dropdown-menu">
@@ -56,9 +69,12 @@
         {# Основание в ТОРГ-12 меняется в своём окне и записывается отдельно от документа (ShipmentUpdateView) #}
         <div class="col-12 small" data-torg12-basis>
           <span class="text-muted">Основание в ТОРГ-12:</span>
-          {% if object.torg12_basis_is_manual %}
+          {% if object.torg12_basis_mode == "manual" %}
             <span data-torg12-basis-value style="white-space:pre-line">{{ object.torg12_basis }}</span>
             <span class="badge text-bg-info">вручную</span>
+          {% elif object.torg12_basis_mode == "blank" %}
+            <span class="text-muted" data-torg12-basis-value>не печатается</span>
+            <span class="badge text-bg-info" title="Поле «Основание» останется пустым, даже если у отгрузки есть счёт. Так сохраняется прежнее основание при создании счёта из отгрузки">задано: не печатать</span>
           {% elif object.torg12_basis_auto %}
             <span data-torg12-basis-value>{{ object.torg12_basis_auto }}</span>
             <span class="badge text-bg-light border">автоматически, по счёту</span>
@@ -152,7 +168,7 @@
           </div>
           {% with mode=basis_form.mode.value %}
           <div class="form-check">
-            <input class="form-check-input" type="radio" name="{{ basis_form.mode.html_name }}" id="basis-mode-auto" value="auto"{% if mode != "manual" %} checked{% endif %}>
+            <input class="form-check-input" type="radio" name="{{ basis_form.mode.html_name }}" id="basis-mode-auto" value="auto"{% if mode != "manual" and mode != "blank" %} checked{% endif %}>
             <label class="form-check-label" for="basis-mode-auto">Автоматически:
               {% if object.torg12_basis_auto %}<b>{{ object.torg12_basis_auto }}</b>{% else %}<span class="text-muted">отгрузка без счёта — поле «Основание» останется пустым</span>{% endif %}
             </label>
@@ -167,15 +183,20 @@
                     aria-describedby="basis-text-help"{% if basis_form.text.errors %} autofocus{% endif %}>
 {{ basis_form.text.value|default_if_none:"" }}</textarea>
           {% if basis_form.text.errors %}<div class="invalid-feedback d-block" data-basis-error>{{ basis_form.text.errors|join:" " }}</div>{% endif %}
+          <div class="form-check mt-2">
+            <input class="form-check-input" type="radio" name="{{ basis_form.mode.html_name }}" id="basis-mode-blank" value="blank"{% if basis_form.mode.value == "blank" %} checked{% endif %}>
+            <label class="form-check-label" for="basis-mode-blank">Не печатать — поле «Основание» останется пустым, даже если у отгрузки есть счёт</label>
+          </div>
           <div class="form-text" id="basis-text-help">
             До {{ basis_form.MAX_LENGTH }} знаков и {{ basis_form.MAX_LINES }} строк. Сохраняется отдельно от документа: строки,
             суммы, связь со счётом, проведение и движения не меняются. Акт и УПД печатают счёт, как и раньше.
+            При создании счёта из отгрузки прежнее основание сохраняется: если его не было — «Не печатать».
           </div>
         </div>
         <div class="modal-footer">
           {# первая кнопка формы — «Сохранить»: её нажимает Enter; на экране она справа #}
           <button type="submit" name="action" value="torg12_basis" class="btn btn-primary order-last"><i class="bi bi-check-lg me-1"></i>Сохранить</button>
-          {% if object.torg12_basis_is_manual %}
+          {% if object.torg12_basis_mode != "auto" %}
           <button type="submit" name="action" value="torg12_basis_auto" class="btn btn-outline-secondary me-auto order-first">Вернуть автоматическое</button>
           {% endif %}
           <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Отмена</button>

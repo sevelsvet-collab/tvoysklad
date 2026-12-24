@@ -2,6 +2,7 @@
 {% load humanize %}
 {% load l10n %}
 {% load list_nav %}
+{% load static %}
 {% block title %}Счета покупателям — Склад{% endblock %}
 {% block page_title %}Счета покупателям{% endblock %}
 {% block page_actions %}
@@ -43,7 +44,7 @@
             <td class="ps-2 list-check-col">
               <input type="checkbox" name="ids" value="{{ inv.pk|unlocalize }}" class="form-check-input list-check" aria-label="Выбрать">
             </td>
-            <td data-col="number" class="fw-semibold text-primary">{{ inv.number }}</td>
+            <td data-col="number" class="fw-semibold text-primary" title="{{ inv.organization.name }}">{{ inv.number }}</td>
             <td data-col="time" class="text-muted">
               {{ inv.date|date:"d.m" }}<br>
               <span style="font-size:11px;">{{ inv.time|time:"H:i" }}</span>
@@ -106,6 +107,7 @@
 </form>
 
 {% include "partials/_pagination.html" %}
+{% include "documents/_archive_dialog.html" %}
 
 <script>
 (function() {
@@ -201,3 +203,4 @@
 })();
 </script>
 {% endblock %}
+{% block scripts %}<script src="{% static 'js/archive-download.js' %}{% if asset_version %}?v={{ asset_version }}{% endif %}" defer></script>{% endblock %}

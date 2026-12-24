@@ -323,7 +323,7 @@ class DocumentNumberDateTests(TestCase):
         self.client.post(reverse("invoice_create"), self._data(number="00005"))
         resp = self.client.post(reverse("invoice_create"), self._data(number="00005"))
         self.assertEqual(resp.status_code, 200)
-        self.assertContains(resp, "уже есть в 2026 году")
+        self.assertContains(resp, "Номер 00005 уже занят: счёт № 00005")      # нумерация по организациям, п. 13
         self.assertEqual(Invoice.objects.count(), 1)
 
     def test_auto_number_continues_after_manual(self):

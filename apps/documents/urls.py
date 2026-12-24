@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import views
+from . import views, views_archive
 
 urlpatterns = [
     path("print/invoice/<int:pk>/payment/", views.invoice_payment, name="print_invoice_payment"),
@@ -12,4 +12,6 @@ urlpatterns = [
     path("print/shipment/<int:pk>/act/", views.shipment_act, name="print_shipment_act"),
     path("print/shipment/<int:pk>/upd/", views.shipment_upd, name="print_shipment_upd"),
     path("print/shipment/<int:pk>/sales-receipt/", views.shipment_sales_receipt, name="print_shipment_sales_receipt"),
+    path("print/invoices/archive/", views_archive.invoices_archive, name="print_invoices_archive"),
+    path("print/shipments/archive/", views_archive.shipments_archive, name="print_shipments_archive"),
 ]
