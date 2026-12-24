@@ -24,7 +24,8 @@ from .tests_numbering import D, SHARED, NumberingWorld
 BEFORE = [("core", "0008_organization_okpo_signers"), ("sales", "0012_shipment_torg12_basis_blank")]
 SALES_BEFORE = [("sales", "0012_shipment_torg12_basis_blank")]
 CORE_BEFORE = [("core", "0008_organization_okpo_signers")]
-AFTER = [("sales", "0013_invoice_organization_numbering")]
+# вперёд — вместе с последней миграцией core: проверки ниже выполняет текущая программа, ей нужна вся схема
+AFTER = [("sales", "0013_invoice_organization_numbering"), ("core", "0011_numbering_reuse")]
 NEW_TABLES = {"core_numberingsetting", "core_shareddocumentnumber", "core_usednumber", "core_numberingchange"}
 SERIES = numbering.SERIES["invoice"]
 INT_MAX = 2_147_483_647

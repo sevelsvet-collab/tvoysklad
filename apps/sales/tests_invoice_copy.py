@@ -24,7 +24,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from apps.catalog.models import Product, Unit
-from apps.core import return_to, roles, submit_once
+from apps.core import numbering, return_to, roles, submit_once
 from apps.core.concurrency_testing import ConcurrencyMixin
 from apps.core.models import DocumentNumber, Organization, SubmitToken, Warehouse
 from apps.finance.models import Account, Payment
@@ -348,8 +348,11 @@ class FieldsTests(CopyTestCase):
 
     def test_form_shows_no_old_number_date_or_conditions(self):
         _, values = self.open_copy()
+        # номер — следующий свободный, а не исходного счёта (INT-02.1)
         self.assertEqual((values["number"], values["date"], values["due_date"], values["contract"]),
-                         ("", timezone.localdate().isoformat(), "", ""))
+                         (numbering.preview_next("invoice", self.source.organization_id, timezone.localdate().year),
+                          timezone.localdate().isoformat(), "", ""))
+        self.assertNotEqual(values["number"], self.source.number)
         self.assertEqual([values[f"lines-{i}-serial_numbers"] for i in range(3)], [""] * 3)
         self.assertEqual([values[f"lines-{i}-id"] for i in range(3)], [""] * 3)     # строки новые, не исходные
         self.assertEqual((values["lines-TOTAL_FORMS"], values["lines-INITIAL_FORMS"]), ("3", "0"))
@@ -467,7 +470,7 @@ class ValidationTests(CopyTestCase):
         taken = self.make_invoice(lines=False, number="55")
         before = self.snapshot()
         url, data = self.open_copy()
-        for changes, said in (({"number": "55"}, "Номер 55 уже занят"), ({"customer": ""}, "Обязательное поле"),
+        for changes, said in (({"number": "55"}, "Номер 55 уже используется в счёте от "), ({"customer": ""}, "Обязательное поле"),
                               ({"date": "вчера"}, "Дата:"), ({"lines-1-quantity": "много"}, "Количество: "),
                               ({"organization": ""}, "Обязательное поле"), ({"warehouse": ""}, "Обязательное поле")):
             with self.subTest(changes=changes):

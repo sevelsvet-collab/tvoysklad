@@ -68,9 +68,10 @@ class NumberingBrowserTests(BrowserWorld):
 
         shared_row.locator('input[name="value"]').fill("00002")
         self.click(shared_row.get_by_role("button", name="Проверить…"))
-        self.assertIn("не может быть меньше 00003", self.text("#numbering-error"))
+        # меньшее значение — пояснение на той же странице, введённое остаётся в поле (INT-02.1)
+        self.assertIn("Следующий автоматический номер — 00003.", self.text("#numbering-notice"))
         self.assertEqual(self.page.locator("#numbering-apply").count(), 0)
-        self.click(self.page.get_by_role("link", name="Вернуться"))
+        self.assertEqual(self.page.locator('#numbering-shared-row input[name="value"]').input_value(), "00002")
         self.page.locator('#numbering-shared-row input[name="value"]').fill("100")
         self.click(self.page.locator("#numbering-shared-row").get_by_role("button", name="Проверить…"))
         self.assertIn("Сейчас следующий — 00003, станет — 00100", self.text("#numbering-preview-next"))
@@ -91,14 +92,14 @@ class NumberingBrowserTests(BrowserWorld):
         # меньший свободный номер вручную — счётчик назад не двигается
         self.open("invoice_edit", invoice.pk)
         self.page.locator(number).fill("3")
-        self.assertIn("Счётчик не изменится", self.preview("останется 00007")[2])
+        self.assertIn("Номер 3 свободен", self.preview("останется 00007")[2])
         self.click(self.page.locator('button[name=action][value="save"]'))
         invoice.refresh_from_db()
         self.assertEqual(invoice.number, "3")
 
         # «1» и «00001» — один номер; введённое остаётся; Enter — «Сохранить», не «Получить новый номер»
         self.page.locator(number).fill("1")
-        self.assertEqual(self.preview("уже занят")[0], "taken")
+        self.assertEqual(self.preview("уже используется в счёте")[0], "taken")
         self.click(self.page.locator('button[name=action][value="save"]'))
         self.assertIn("«1» и «00001» — один номер", self.page.locator("body").inner_text())
         self.assertEqual(self.page.locator(number).input_value(), "1")
@@ -114,9 +115,9 @@ class NumberingBrowserTests(BrowserWorld):
         # смена организации: номер занят у новой — понятное сообщение и явное действие
         self.page.locator('select[name="organization"]').select_option(label="Вторая")
         self.page.locator('textarea[name="comment"]').fill("Перенос во вторую организацию")
-        self.assertEqual(self.preview("Номер 4 уже занят")[0], "taken")      # до сохранения — в новом ряду
+        self.assertEqual(self.preview("Номер 4 уже используется")[0], "taken")      # до сохранения — в новом ряду
         self.click(self.page.locator('button[name=action][value="save"]'))
-        self.assertIn("Номер 4 уже занят", self.page.locator("body").inner_text())
+        self.assertIn("Номер 4 уже используется в счёте", self.page.locator("body").inner_text())
         self.assertIn("«Вторая»", self.page.locator("body").inner_text())
         note = self.text("#number-renew-note")
         self.assertIn(f"в ряду «Вторая», {self.year} год: сейчас это 00005", note)
@@ -157,9 +158,9 @@ class NumberingBrowserTests(BrowserWorld):
         self.page.locator(number).fill("123456789012345678")
         kind, upcoming, text = self.preview("станет 123456789012345679")
         self.assertEqual((kind, upcoming), ("raise", "123456789012345679"))
-        self.assertIn(f"в ряду «Плательщик НДС», {self.year} год", text)
+        self.assertIn(f"Ряд: «Плательщик НДС», {self.year} год", text)
         self.assertIn("(сейчас — 00003)", text)
-        self.assertIn("номер не резервируется", text)
+        self.assertIn("Номер не резервируется", text)
 
         # организация и год даты — другой ряд
         self.page.locator('select[name="organization"]').select_option(label="Вторая")
@@ -179,7 +180,7 @@ class NumberingBrowserTests(BrowserWorld):
         kind, _, text = self.preview("не больше 18 значащих цифр")
         self.assertEqual(kind, "invalid")
         self.page.locator(number).fill("1")
-        kind, _, text = self.preview("уже занят")
+        kind, _, text = self.preview("уже используется в счёте")
         self.assertEqual(kind, "taken")
         self.page.locator(number).fill(" 00002 ")                              # свой номер другим написанием
         self.number_preview_settled()

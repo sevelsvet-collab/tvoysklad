@@ -323,7 +323,7 @@ class DocumentNumberDateTests(TestCase):
         self.client.post(reverse("invoice_create"), self._data(number="00005"))
         resp = self.client.post(reverse("invoice_create"), self._data(number="00005"))
         self.assertEqual(resp.status_code, 200)
-        self.assertContains(resp, "Номер 00005 уже занят: счёт № 00005")      # нумерация по организациям, п. 13
+        self.assertContains(resp, "Номер 00005 уже используется в счёте от ")      # тексты INT-02.1
         self.assertEqual(Invoice.objects.count(), 1)
 
     def test_auto_number_continues_after_manual(self):
@@ -363,7 +363,7 @@ class DocumentNumberDateTests(TestCase):
         self.assertContains(resp, 'id="doc-form"')
         self.assertContains(resp, 'name="number"')
         self.assertContains(resp, 'name="time"')
-        self.assertContains(resp, 'placeholder="авто"')
+        self.assertContains(resp, 'name="number" value="00001"')      # номер предложен сразу (INT-02.1)
 
     def test_adjustment_series_separate_by_kind(self):
         """У оприходований и списаний свои серии: одинаковый номер допустим."""

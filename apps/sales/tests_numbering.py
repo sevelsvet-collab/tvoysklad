@@ -214,8 +214,8 @@ class SeparateModeTests(NumberingTestCase):
         self.assertFalse(Invoice.objects.filter(pk=second.pk).exists())
         self.assertEqual(self.invoice(self.alfa).number, "00003")             # автоматически — нет
         response = self.create_via_form(self.alfa, "00002")
-        self.assertEqual(response.status_code, 200)                           # вручную — тоже нет
-        self.assertContains(response, "уже использовался в 2026 году у «Альфа»: такой документ удалён")
+        self.assertEqual(response.status_code, 200)                           # вручную — без администратора нет
+        self.assertContains(response, "Этот номер ранее выдавался: счёт № 00002 («Альфа», 2026 год) удалён")
         self.assertEqual(self.create_via_form(self.beta, "00002").status_code, 302)   # у Беты — свой ряд
         self.assertEqual(first.number, "00001")
 
@@ -244,7 +244,7 @@ class SeparateModeTests(NumberingTestCase):
         UsedNumber.objects.filter(doc_id=doc_pk).delete()
         self.client.post(reverse("invoice_delete", args=[doc_pk]))
         self.assertEqual(list(UsedNumber.objects.values_list("number", "doc_id")), [("00001", doc_pk)])
-        self.assertContains(self.create_via_form(self.alfa, "1"), "такой документ удалён")
+        self.assertContains(self.create_via_form(self.alfa, "1"), "Этот номер ранее выдавался: счёт № 00001 («Альфа», 2026 год) удалён")
 
     def test_number_changed_on_invoice_without_registry_stays_used(self):
         doc = self.invoice(self.alfa, "00007")
@@ -322,7 +322,8 @@ class SharedModeTests(NumberingTestCase):
         self.assertContains(preview, "Следующий номер в 2026 году — <b>00041</b>")
         refused = admin.post(reverse("numbering_next"), {"doc_type": "invoice", "year": 2026, "organization": "",
                                                           "value": "00030", "step": "apply"})
-        self.assertContains(refused, "не может быть меньше 00041")
+        self.assertContains(refused, "Следующий автоматический номер — 00041.")
+        self.assertEqual(NumberingChange.objects.filter(action="next").count(), 0)
         day = date(2026, 12, 15)
         self.assertEqual([self.invoice(o, day=day).number for o in (self.beta, self.alfa, self.beta)],
                          ["00041", "00042", "00043"])
@@ -341,7 +342,7 @@ class SharedModeTests(NumberingTestCase):
         moving = Invoice.objects.get(organization=self.alfa, number="00044")   # 21.12
         response = self.edit(moving, organization=self.beta)
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "Номер 00044 уже занят: счёт № 00044 от 20.12.2026 — «Бета»")
+        self.assertContains(response, "Номер 00044 уже используется в счёте от 20.12.2026")
         self.assertContains(response, 'id="number-renew"')
         self.assertIn("в ряду «Бета», 2026 год: сейчас это 00046.", flat(response))
         response = self.edit(moving, organization=self.beta, number_action="new")
@@ -369,7 +370,7 @@ class SharedModeTests(NumberingTestCase):
         self.invoice(self.alfa)
         self.switch(SHARED)
         response = self.create_via_form(self.alfa, "10")
-        self.assertContains(response, "уже занят: счёт № 00010 от 01.12.2026 — «Бета»")
+        self.assertContains(response, "Номер 10 уже используется в счёте от 01.12.2026 — «Бета»")
         self.assertContains(response, "общая для всех организаций")
         self.create_via_form(self.alfa, "50")
         self.assertEqual(self.invoice(self.beta).number, "00051")
@@ -457,7 +458,7 @@ class OrganizationAndYearChangeTests(NumberingTestCase):
         self.assertEqual(self.create_via_form(self.alfa, "1").status_code, 200)
         other = Invoice.objects.get(organization=self.alfa, number="00002")
         response = self.edit(other, organization=self.beta, number="00001")
-        self.assertContains(response, "уже занят")
+        self.assertContains(response, "уже используется в счёте")
         other.refresh_from_db()
         self.assertEqual((other.organization, other.number), (self.alfa, "00002"))   # ничего не записано
 
@@ -465,7 +466,7 @@ class OrganizationAndYearChangeTests(NumberingTestCase):
         doc = self.invoice(self.alfa, day=date(2026, 1, 5))
         self.invoice(self.alfa, day=date(2025, 3, 1))
         response = self.edit(doc, date="2025-12-30")
-        self.assertContains(response, "уже занят: счёт № 00001 от 01.03.2025")
+        self.assertContains(response, "Номер 00001 уже используется в счёте от 01.03.2025")
         response = self.edit(doc, date="2025-12-30", number_action="new")
         doc.refresh_from_db()
         self.assertEqual((doc.date, doc.number), (date(2025, 12, 30), "00002"))
@@ -519,7 +520,7 @@ class CreationPathTests(NumberingTestCase):
         self.invoice(self.alfa)
         page = self.client.get(reverse("invoice_copy", args=[source.pk]))
         data = PageForm(html(page)).values
-        self.assertEqual(data["number"], "")                                  # номер не копируется
+        self.assertEqual(data["number"], "00008")            # номер не копируется: предложен следующий (INT-02.1)
         response = self.client.post(reverse("invoice_copy", args=[source.pk]), {**data, "action": "save"})
         self.assertEqual(response.status_code, 302)
         copy = Invoice.objects.exclude(pk=source.pk).get(organization=self.beta)
@@ -531,7 +532,7 @@ class CreationPathTests(NumberingTestCase):
         data = {**PageForm(html(page)).values, "number": "1", "action": "save"}
         response = self.client.post(reverse("invoice_copy", args=[source.pk]), data)
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "уже занят")
+        self.assertContains(response, "уже используется в счёте")
         response = self.client.post(reverse("invoice_copy", args=[source.pk]), {**data, "number_action": "new"})
         self.assertEqual(response.status_code, 302)
         self.assertEqual(self.numbers(self.alfa), ["00001", "00002"])
@@ -581,7 +582,7 @@ class CreationPathTests(NumberingTestCase):
         response = admin.post(reverse("admin:sales_invoice_change", args=[doc.pk]),
                               {**data, "organization": self.beta.pk})
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "уже занят")
+        self.assertContains(response, "уже используется в счёте")
         doc.refresh_from_db()
         self.assertEqual(doc.organization, self.alfa)
         taken_pk = taken.pk

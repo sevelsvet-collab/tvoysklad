@@ -343,22 +343,25 @@ class ManualNumberPreviewTests(NumberingTestCase):
         self.assertEqual(data["next"], "123456789012345679")
         self.assertIn('"next": "123456789012345679"', raw)                    # строка, не число JSON
         self.assertIn("станет 123456789012345679 (сейчас — 00002)", data["text"])
-        self.assertIn("номер не резервируется", data["text"])
+        self.assertIn("Номер не резервируется", data["note"])
         self.assertEqual(json.loads(raw)["next"], "123456789012345679")
 
     def test_organization_year_and_mode(self):
         for _ in range(3):
             self.invoice(self.alfa)
         self.invoice(self.beta)
-        self.assertIn("ряду «Альфа», 2026 год станет 00011 (сейчас — 00004)", self.preview("10")[0]["text"])
-        self.assertIn("ряду «Бета», 2026 год станет 00011 (сейчас — 00002)", self.preview("10", self.beta)[0]["text"])
-        self.assertIn("ряду «Альфа», 2025 год станет 00011 (сейчас — 00001)",
-                      self.preview("10", day="2025-03-01")[0]["text"])
+        for params, row, now in (((None, "2026-12-01"), "«Альфа», 2026 год", "00004"),
+                                 ((self.beta, "2026-12-01"), "«Бета», 2026 год", "00002"),
+                                 ((None, "2025-03-01"), "«Альфа», 2025 год", "00001")):
+            data = self.preview("10", *params)[0]
+            self.assertIn(f"станет 00011 (сейчас — {now})", data["text"])
+            self.assertIn(f"Ряд: {row}.", data["note"])
         self.assertEqual(self.preview("2")[0]["kind"], "taken")
         self.assertEqual(self.preview("2", self.beta)[0]["kind"], "raise")       # у Беты 00002 свободен
         self.switch(SHARED)
         data = self.preview("10", self.beta)[0]
-        self.assertIn("ряду все организации, 2026 год станет 00011 (сейчас — 00004)", data["text"])
+        self.assertIn("станет 00011 (сейчас — 00004)", data["text"])
+        self.assertIn("Ряд: все организации, 2026 год.", data["note"])
         self.assertEqual(self.preview("3", self.beta)[0]["kind"], "taken")        # общий: занят у Альфы
 
     def test_kinds(self):
@@ -366,17 +369,19 @@ class ManualNumberPreviewTests(NumberingTestCase):
         self.assertEqual(self.preview("5")[0]["kind"], "keep")
         self.assertIn("останется 00011", self.preview("5")[0]["text"])
         self.assertEqual(self.preview("10")[0]["kind"], "taken")
-        self.assertEqual(self.preview("10", doc=doc)[0], {"kind": "", "text": "", "next": ""})   # свой номер
+        self.assertEqual(set(self.preview("10", doc=doc)[0].values()), {""})       # свой номер — подсказки нет
         self.assertEqual(self.preview("010", doc=doc)[0]["kind"], "")             # другое написание своего
         self.assertEqual(self.preview(OVER)[0]["kind"], "invalid")
         self.assertEqual(self.preview("1" * 33)[0]["kind"], "invalid")
         self.assertEqual(self.preview(MAX_TEXT)[0]["kind"], "exhaust")
-        self.assertEqual(self.preview("А-15")[0]["kind"], "")                     # текст счётчик не меняет
-        self.assertEqual(self.preview("")[0]["kind"], "")
+        self.assertEqual(self.preview("А-15")[0]["kind"], "free")                 # текст счётчик не меняет
+        self.assertIn("останется 00011", self.preview("А-15")[0]["text"])
+        self.assertEqual(self.preview("")[0]["kind"], "empty")
+        self.assertIn("Номер присвоится при сохранении. Сейчас следующий — 00011", self.preview("")[0]["text"])
         Invoice.objects.filter(pk=doc.pk).update(number=OVER)
         data = self.preview("7")[0]
         self.assertEqual(data["kind"], "stopped")
-        self.assertIn("Введённый номер 7 сохранить можно", data["text"])
+        self.assertIn("Номер 7 свободен.", data["text"])
 
     def test_read_only_and_roles(self):
         self.invoice(self.alfa)
@@ -401,7 +406,7 @@ class ManualNumberPreviewTests(NumberingTestCase):
         self.invoice(self.alfa, "50")
         response = self.create_via_form(self.alfa, "00050")
         self.assertEqual(response.status_code, 200)
-        self.assertIn("уже занят", flat(response))
+        self.assertIn("уже используется в счёте", flat(response))
 
     def test_failed_save_renders_preview_in_markup(self):
         """После неудачного сохранения подсказка — в разметке, без фонового запроса при загрузке:
@@ -410,15 +415,15 @@ class ManualNumberPreviewTests(NumberingTestCase):
         response = self.edit(doc, number="123456789012345678", customer="")       # ошибка в другом поле
         self.assertEqual(response.status_code, 200)
         page = html(response)
-        self.assertRegex(page, r'id="number-preview" class="small mb-2 alert alert-warning py-2" aria-live="polite"')
+        self.assertRegex(page, r'id="number-preview" class="number-preview text-success-emphasis" role="status" aria-live="polite"')
         self.assertIn('data-kind="raise" data-next="123456789012345679"', page)
         self.assertIn("станет 123456789012345679 (сейчас — 00002)", flat(response))
         self.assertEqual(Invoice.objects.get(pk=doc.pk).number, "00001")
         response = self.edit(doc, number="00001", customer="")                     # свой номер — подсказки нет
-        self.assertIn('id="number-preview" class="small mb-2" hidden', html(response))
+        self.assertIn('id="number-preview" class="number-preview" hidden', html(response))
         self.invoice(self.alfa, "00007")
         response = self.edit(doc, number="7")                                      # занят: причина у поля
-        self.assertIn("уже занят", flat(response))
-        self.assertIn('id="number-preview" class="small mb-2" hidden', html(response))
+        self.assertIn("уже используется в счёте", flat(response))
+        self.assertIn('id="number-preview" class="number-preview" hidden', html(response))
         page = html(self.client.get(reverse("invoice_edit", args=[doc.pk])))        # без отправки — пусто
-        self.assertIn('id="number-preview" class="small mb-2" hidden', page)
+        self.assertIn('id="number-preview" class="number-preview" hidden', page)

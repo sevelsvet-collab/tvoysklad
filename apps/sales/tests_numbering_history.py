@@ -109,10 +109,10 @@ class HistoricalDuplicateTests(NumberingTestCase):
                 self.invoice(self.alfa, number)
         response = self.create_via_form(self.alfa, "0013")
         self.assertEqual(response.status_code, 200)
-        self.assertIn("уже занят", flat(response))
+        self.assertIn("уже используется в счёте", flat(response))
         response = self.edit(self.fresh("a5b"), number="7")                      # номер другого повтора — нет
         self.assertEqual(response.status_code, 200)
-        self.assertIn("уже занят", flat(response))
+        self.assertIn("уже используется в счёте", flat(response))
         self.assertEqual(self.edit(self.fresh("a7b"), number="00020").status_code, 302)   # свободный — можно
         response = self.edit(self.fresh("a7b"), number="7")                      # вернуть — нет: «7» у a7
         self.assertEqual(response.status_code, 200)
@@ -158,7 +158,7 @@ class HistoricalDuplicateTests(NumberingTestCase):
     def test_organization_and_year_change(self):
         response = self.edit(self.fresh("a5b"), organization=self.beta)       # у Беты «00005» уже есть
         self.assertEqual(response.status_code, 200)
-        self.assertIn("уже занят", flat(response))
+        self.assertIn("уже используется в счёте", flat(response))
         self.assertEqual(self.fresh("a5b").organization, self.alfa)
         self.assertEqual(self.edit(self.fresh("a7b"), organization=self.beta).status_code, 302)
         response = self.edit(self.fresh("a5"), date="2025-06-01")              # в 2025 «00005» у y5
