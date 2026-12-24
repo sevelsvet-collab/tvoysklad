@@ -231,7 +231,8 @@ class OrganizationIndependenceTests(Torg12World):
 class OldShipmentTests(FormReader, TransactionTestCase):
     """Отгрузка, созданная до обеих миграций: данные прежние, печать — новая форма."""
 
-    BEFORE = {"core": "0007_return_context", "sales": "0010_shipment_torg12_basis"}
+    # finance.0009 (ACC-11) опирается на миграции sales: откатить sales, оставив её, нельзя
+    BEFORE = {"core": "0007_return_context", "sales": "0010_shipment_torg12_basis", "finance": "0008_mark_old_refunds"}
     TABLES = (("core", "Organization"), ("partners", "Counterparty"), ("catalog", "Product"), ("sales", "Shipment"),
               ("sales", "ShipmentLine"), ("inventory", "StockMovement"), ("finance", "Payment"))
 

@@ -9,12 +9,16 @@ from apps.tasks.models import Notification
 from .models import Order, OrderEvent
 from .testing import OrderWorld
 
-LAST = [("orders", "0002_remove_order_refund"), ("tasks", "0002_orders"), ("finance", "0008_mark_old_refunds")]
 FIRST_CRM = [("orders", "0001_initial")]         # схема первой версии CRM-2.1: с таблицей OrderRefund
 
 
 def migrate(*targets):
     MigrationExecutor(connection).migrate(list(targets))
+
+
+def migrate_to_last():
+    """Обычное обновление, как manage.py migrate: последние миграции всех приложений."""
+    migrate(*MigrationExecutor(connection).loader.graph.leaf_nodes())
 
 
 def applied():
@@ -27,7 +31,7 @@ class MigrationTests(OrderWorld, TransactionTestCase):
         self.addCleanup(self.restore)
 
     def restore(self):
-        migrate(*MigrationExecutor(connection).loader.graph.leaf_nodes())   # данные очистит TransactionTestCase
+        migrate_to_last()                           # данные очистит TransactionTestCase
 
     def tables(self):
         return {name for name in connection.introspection.table_names() if name.startswith("orders_")}
@@ -87,7 +91,7 @@ class MigrationTests(OrderWorld, TransactionTestCase):
         self.assertFalse(Order.objects.exists())
         migrate(("orders", None), ("tasks", "0001_initial"))
         self.assertEqual(self.tables(), set())
-        migrate(*LAST)
+        migrate_to_last()
         self.assertEqual(self.tables(), {"orders_order", "orders_orderline", "orders_orderinvoice", "orders_orderevent"})
 
     def test_intermediate_schema_with_old_refund_decisions(self):
@@ -103,10 +107,10 @@ class MigrationTests(OrderWorld, TransactionTestCase):
         old.get_model("orders", "OrderRefund")._base_manager.create(order_id=order.pk, payment_id=refund.pk,
                                                                      unrelated=True, added_by_id=self.manager.pk)
         with self.assertRaises(RuntimeError) as caught:
-            migrate(*LAST)
+            migrate_to_last()
         self.assertIn("решений об отнесении возвратов", str(caught.exception))
         self.assertIn("orders_orderrefund", self.tables())
         old.get_model("orders", "OrderRefund")._base_manager.all().delete()
-        migrate(*LAST)
+        migrate_to_last()
         self.assertNotIn("orders_orderrefund", self.tables())
         self.assertTrue(Order.objects.filter(pk=order.pk).exists())
