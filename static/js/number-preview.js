@@ -83,8 +83,7 @@
       const block = document.getElementById(id);
       if (block) block.remove();
     });
-    const old = document.querySelector('#heading-errors [data-number-use]');
-    if (old) old.parentElement.remove();
+    document.querySelectorAll('[data-number-error]').forEach(function (error) { error.remove(); });
     input.classList.remove('is-invalid');
   }
 

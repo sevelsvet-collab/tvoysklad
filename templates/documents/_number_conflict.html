@@ -8,12 +8,12 @@
 документа: сервер выдал ключ (form.number_conflict.reuse) и при сохранении сверит его заново.
 Ожидает form (DocumentHeaderMixin) с form.number_conflict.
 {% endcomment %}
-{% if form.number_conflict %}{% with conflict=form.number_conflict %}
+{% load l10n %}{% if form.number_conflict %}{% with conflict=form.number_conflict %}
 {% if conflict.reuse %}{% with reuse=conflict.reuse %}
 <div class="alert alert-warning py-2" id="number-reuse" data-number="{{ conflict.number }}">
   <div class="fw-semibold"><i class="bi bi-exclamation-triangle me-1"></i>Использовать номер {{ conflict.number }} повторно?</div>
   <div class="small mt-1" id="number-reuse-history">
-    Раньше: счёт № {{ reuse.number }}, «{{ reuse.organization }}», {{ reuse.year }} год, запись в учёте от {{ reuse.recorded_at|date:"d.m.Y H:i" }}.
+    Раньше: счёт № {{ reuse.number }}, «{{ reuse.organization }}», {{ reuse.year|unlocalize }} год, запись в учёте от {{ reuse.recorded_at|date:"d.m.Y H:i" }}.
     {% if reuse.previous %}Этот счёт существует: сейчас он № {{ reuse.previous.number }} от {{ reuse.previous.date|date:"d.m.Y" }}, «{{ reuse.previous.organization }}».{% else %}Этот счёт удалён.{% endif %}
     Прежний документ мог быть отправлен покупателю: два разных счёта с одним номером легко перепутать при оплате.
   </div>

@@ -49,7 +49,7 @@
   <div class="alert alert-danger py-2" id="form-errors" role="alert"><b>Счёт не сохранён.</b> Введённое осталось на странице.
     <ul class="mb-0">
       {% for error in form.non_field_errors %}<li>{{ error }}</li>{% endfor %}
-      {% for field in form %}{% for error in field.errors %}<li>{% if field.name == "number" %}{{ error }}{% elif field.name == "due_date" %}План. дата оплаты: {{ error }}{% else %}{{ field.label }}: {{ error }}{% endif %}</li>{% endfor %}{% endfor %}
+      {% for field in form %}{% for error in field.errors %}<li{% if field.name == "number" %} data-number-error{% endif %}>{% if field.name == "number" %}{{ error }}{% elif field.name == "due_date" %}План. дата оплаты: {{ error }}{% else %}{{ field.label }}: {{ error }}{% endif %}</li>{% endfor %}{% endfor %}
     </ul>
   </div>
   {% endif %}

@@ -84,6 +84,7 @@ class ConfirmationTests(ReuseTestCase):
         response, values = self.ask(self.admin)
         page = flat(response)
         self.assertIn("Использовать номер 00002 повторно?", page)
+        self.assertIn("Раньше: счёт № 00002, «Альфа», 2026 год, запись в учёте от 24.12.2026 12:00.", page)
         self.assertIn("Этот счёт удалён.", page)
         self.assertEqual(self.numbers(self.alfa), ["00001", "00003"])       # показ ничего не меняет
         self.assertEqual(self.confirm(values).status_code, 302)

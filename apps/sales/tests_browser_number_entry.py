@@ -307,7 +307,9 @@ class NumberEntryBrowserTests(BrowserWorld):
             self.assertIn("Номер 00106 уже используется в счёте", self.page.locator(place).inner_text())
         self.page.locator("#heading-errors [data-number-use]").click()
         self.assertEqual(self.value(), "00193")
-        self.assertEqual(self.page.locator("#number-conflict").count(), 0)
+        # отказ был о прежнем номере: рядом с новым он не остаётся, сводка о несохранённом счёте — остаётся
+        self.assertEqual(self.page.locator("#number-conflict, [data-number-error]").count(), 0)
+        self.assertIn("Счёт не сохранён", self.page.locator("#form-errors").inner_text())
         self.save()
         saved = Invoice.objects.latest("pk")
         self.assertEqual((saved.number, saved.comment, saved.lines.count()), ("00193", "Срочно", 2))

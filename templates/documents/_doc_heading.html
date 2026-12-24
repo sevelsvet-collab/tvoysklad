@@ -15,9 +15,9 @@ number_url — адрес подсказок номера (только у сч�
   {{ form.time }}
 </span>
 {% if form.number.errors or form.date.errors or form.time.errors %}
-<span class="d-block text-danger small fw-normal mt-1" id="heading-errors">
-  {% for e in form.number.errors %}{{ e }} {% endfor %}{% for e in form.date.errors %}Дата: {{ e }} {% endfor %}{% for e in form.time.errors %}Время: {{ e }}{% endfor %}
-  {% if number_url and form.number_conflict.next_number %}<span class="d-block text-body">Следующий свободный номер — {{ form.number_conflict.next_number }} <button type="button" class="btn btn-sm btn-outline-primary ms-1" data-number-use="{{ form.number_conflict.next_number }}">Использовать {{ form.number_conflict.next_number }}</button></span>{% endif %}
+<span class="d-block text-danger fw-normal mt-1 heading-errors" id="heading-errors">
+  {% for e in form.number.errors %}<span data-number-error>{{ e }} </span>{% endfor %}{% for e in form.date.errors %}Дата: {{ e }} {% endfor %}{% for e in form.time.errors %}Время: {{ e }}{% endfor %}
+  {% if number_url and form.number_conflict.next_number %}<span class="d-block text-body" data-number-error>Следующий свободный номер — {{ form.number_conflict.next_number }} <button type="button" class="btn btn-sm btn-outline-primary ms-1" data-number-use="{{ form.number_conflict.next_number }}">Использовать {{ form.number_conflict.next_number }}</button></span>{% endif %}
 </span>
 {% endif %}
 {% if number_url %}
