@@ -8,7 +8,7 @@
 > | `sales.0011_shipment_torg12_basis_blank` | `sales.0012_shipment_torg12_basis_blank` |
 > | `sales.0012_invoice_organization_numbering` | `sales.0013_invoice_organization_numbering` |
 >
-> Для команд отката и обновления верны только новые имена — [release-document-package-2.md](release-document-package-2.md). Базу, где применены прежние имена, не обновлять, а создать заново.
+> Для команд отката и обновления верны только новые имена — [release-document-package-2.md](release-document-package-2.md). **Проверочную** базу `sklad_check` с прежними именами не обновлять, а взять свежую копию рабочей. Рабочей базы это не касается: её не удаляют и не пересоздают.
 
 **Дата:** 11.12.2026.
 
