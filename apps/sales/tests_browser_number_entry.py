@@ -8,6 +8,7 @@
 """
 import re
 from datetime import date
+from decimal import Decimal
 from urllib.parse import parse_qs, urlsplit
 
 from django.contrib.auth.models import Group
@@ -299,8 +300,9 @@ class NumberEntryBrowserTests(BrowserWorld):
         self.save()
         self.assertEqual(self.value(), "00106")
         rows = self.rows()
-        self.assertEqual([(rows.nth(i).locator(".line-qty").input_value(), rows.nth(i).locator(".line-price").input_value())
-                          for i in range(2)], [("3", "120.50"), ("2", "80.00")])
+        # числом: Firefox показывает набранное «120.50» как «120.5»
+        self.assertEqual([tuple(Decimal(rows.nth(i).locator(name).input_value()) for name in (".line-qty", ".line-price"))
+                          for i in range(2)], [(3, Decimal("120.50")), (2, 80)])
         self.assertEqual(self.total(), "521,50")
         self.assertEqual(self.value('textarea[name="comment"]'), "Срочно")
         for place in ("#heading-errors", "#form-errors"):
