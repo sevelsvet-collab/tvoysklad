@@ -61,6 +61,13 @@ def claim(request):
     return redirect(done.url if done and done.url else request.path)
 
 
+def done(request):
+    """Запись о форме, которую этим токеном уже сохранили, или None. Только чтение: узнать о
+    повторе раньше проверки полей — номер созданного документа для неё уже «занят»."""
+    token = request.POST.get(FIELD, "").strip()[:64]
+    return SubmitToken.objects.filter(token=token).first() if token else None
+
+
 def remember(request, url):
     """Запоминает, куда ведёт токен, — туда отправим повторный запрос."""
     token = request.POST.get(FIELD, "").strip()[:64]

@@ -111,12 +111,15 @@ class LineDocumentMixin:
         else:
             self.object = self.get_object()
         organization, date = form.cleaned_data.get("organization"), form.cleaned_data.get("date")
+        number = form.cleaned_data.get("number", "")
         form.add_error("number", exc.text)
         if isinstance(exc, numbering.NumberTaken) and exc.area is not None:
-            form.number_conflict = numbering.FormProblem(
+            # после отката — по свежим данным: что предложить взамен и что показать администратору
+            current = numbering.check(self.object or self.model(), number, organization, date, user=form.number_user)
+            form.number_conflict = current if current is not None else numbering.FormProblem(
                 exc.text, numbering.preview_next(exc.area.doc_type, organization.pk if organization else None,
                                                  date.year if date else exc.area.year),
-                numbering.area_label(exc.area, organization.name if organization else None))
+                numbering.area_label(exc.area, organization.name if organization else None), number=number)
         return self.render_to_response(self.get_context_data(form=form, formset=formset))
 
     def _save_document(self, form, formset):

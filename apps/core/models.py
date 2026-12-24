@@ -300,12 +300,19 @@ class UsedNumber(models.Model):
 
 
 class NumberingChange(models.Model):
-    """Журнал настройки нумерации: переключения режима и повышения следующего номера.
-    Только добавление: записи не меняются и не удаляются программой."""
+    """Журнал нумерации: переключения режима, повышения следующего номера и повторные
+    использования номера с подтверждения администратора (apps/core/numbering.py, Reuse).
+    Только добавление: записи не меняются и не удаляются программой.
+
+    Повторное использование — единственное место, где остаётся прежняя выдача номера: запись учёта
+    (UsedNumber) переходит к новому документу. Поля для него необязательны или имеют умолчание в
+    самой базе — прежняя версия программы записывает режим и следующий номер и на этой схеме."""
 
     ACTION_MODE = "mode"
     ACTION_NEXT = "next"
-    ACTION_CHOICES = [(ACTION_MODE, "Режим"), (ACTION_NEXT, "Следующий номер")]
+    ACTION_REUSE = "reuse"
+    ACTION_CHOICES = [(ACTION_MODE, "Режим"), (ACTION_NEXT, "Следующий номер"),
+                      (ACTION_REUSE, "Повторное использование номера")]
 
     doc_type = models.CharField("Вид документа", max_length=32)
     action = models.CharField("Действие", max_length=8, choices=ACTION_CHOICES)
@@ -318,6 +325,11 @@ class NumberingChange(models.Model):
     coincidences = models.PositiveIntegerField("Совпадений у разных организаций", null=True, blank=True)
     user = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name="+",
                              verbose_name="Пользователь")
+    number = models.CharField("Номер", max_length=64, blank=True, default="", db_default="")
+    document_id = models.PositiveBigIntegerField("Новый документ (id)", null=True, blank=True)
+    previous_document_id = models.PositiveBigIntegerField("Прежний документ (id)", null=True, blank=True)
+    previous_issued_at = models.DateTimeField("Прежняя запись в учёте", null=True, blank=True)
+    reason = models.CharField("Причина", max_length=300, blank=True, default="", db_default="")
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -395,6 +407,26 @@ class ListPreference(models.Model):
         verbose_name = "Вид списка пользователя"
         verbose_name_plural = "Виды списков пользователей"
         constraints = [models.UniqueConstraint(fields=["user", "section"], name="list_preference_user_section")]
+
+
+class SectionPreference(models.Model):
+    """Что открывает раздел верхнего меню у пользователя (apps/core/sections.py).
+
+    last — вкладка, список которой сотрудник открывал последним; start — вкладка, которую он
+    выбрал открывать всегда (пусто — последнюю). Хранятся только коды вкладок из закрытого
+    списка sections.SECTIONS, не адреса; неизвестный или недоступный код при открытии раздела
+    не используется. Хранится на сервере: одно и то же на всех устройствах сотрудника."""
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="section_preferences")
+    section = models.CharField(max_length=40)
+    last = models.CharField(max_length=40, blank=True)
+    start = models.CharField(max_length=40, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Начальная вкладка раздела"
+        verbose_name_plural = "Начальные вкладки разделов"
+        constraints = [models.UniqueConstraint(fields=["user", "section"], name="section_preference_user_section")]
 
 
 class ReturnContext(models.Model):

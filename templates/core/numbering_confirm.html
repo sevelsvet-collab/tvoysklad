@@ -55,19 +55,15 @@
 <div class="card" id="numbering-confirm">
   <div class="card-header bg-white fw-semibold">{{ series.title }} — {{ label }}: следующий автоматический номер</div>
   <div class="card-body">
-    {% if error %}
-    <div class="alert alert-danger" id="numbering-error">{{ error }}</div>
-    {% else %}
     <p id="numbering-preview-next">Сейчас следующий — <b>{{ current }}</b>, станет — <b>{{ value_text }}</b>.</p>
     <p>Номера с {{ current }} по {{ skipped_to }} автоматически выдаваться не будут. Понизить следующий номер потом нельзя. Вписать вручную свободный номер из этого промежутка в карточке документа можно.</p>
     <p class="small text-muted">Это изменение автоматической нумерации. Номер отдельного документа меняется в его карточке.</p>
-    {% endif %}
     <form method="post" action="{% url 'numbering_next' %}" class="d-flex gap-2 mt-3">{% csrf_token %}
       <input type="hidden" name="doc_type" value="{{ series.doc_type }}"><input type="hidden" name="year" value="{{ year }}">
       <input type="hidden" name="organization" value="{% if organization %}{{ organization.pk }}{% endif %}">
       <input type="hidden" name="value" value="{{ value_text }}"><input type="hidden" name="step" value="apply">
-      {% if not error %}<button type="submit" class="btn btn-primary btn-sm" id="numbering-apply">Применить: следующий {{ value_text }}</button>{% endif %}
-      <a href="{% url 'numbering_settings' %}?year={{ year }}" class="btn btn-outline-secondary btn-sm">{% if error %}Вернуться{% else %}Отмена{% endif %}</a>
+      <button type="submit" class="btn btn-primary btn-sm" id="numbering-apply">Применить: следующий {{ value_text }}</button>
+      <a href="{% url 'numbering_settings' %}?year={{ year }}" class="btn btn-outline-secondary btn-sm">Отмена</a>
     </form>
   </div>
 </div>

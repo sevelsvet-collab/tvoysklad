@@ -23,7 +23,8 @@
       включается. Ручной свободный номер в таком ряду можно. Отчёт — manage.py numbering_report.
     * Занятость. Номер занят в ряду, если в области за год есть ДРУГОЙ документ этого вида
       с тем же номером для сравнения или номер записан в учёте использованных (UsedNumber)
-      за другим документом: удалённым или сменившим номер, организацию или год.
+      за другим документом: удалённым или сменившим номер, организацию или год. Во втором
+      случае его может повторно использовать администратор — см. «Повторное использование».
     * Следующий автоматический номер области = наибольшее из (счётчики области, наибольший
       номер в учёте, наибольший номер существующих документов) + 1. Считается только под
       блокировкой ряда — не «MAX + 1» без защиты. В общем режиме область — все организации:
@@ -34,6 +35,22 @@
       исчерпывает ряд (дальше — только вручную). Порога «слишком большой» нет: карточка заранее
       показывает, каким станет следующий автоматический номер (manual_preview, без резерва),
       после сохранения — фактический (numbering_note).
+
+Номер в карточке нового счёта (INT-02.1, docs/int-02.1-numbering-navigation.md)
+    Карточка открывается с предложенным номером (suggestion): тот, что программа выдала бы
+    сейчас. Он не резервируется, счётчик и учёт не меняются. Форма помнит, что номер предложен
+    (forms.NUMBER_SUGGESTED): пока его не меняли, сохранение выдаёт следующий номер ряда под
+    блокировкой — как при пустом поле. Вписанный номер — ручной: принят как есть или отклонён.
+
+Повторное использование номера (Reuse)
+    Номер, который был у удалённого или перенумерованного документа, автоматически не выдаётся
+    никогда. Вручную его может использовать администратор, если в ряду нет документа с этим
+    номером и запись учёта о нём одна (несколько — история неоднозначна, отказ). Подтверждение —
+    ключ, подписанный сервером (issue_reuse): сотрудник, вид, организация, год, номер, документ,
+    область и отпечаток записи учёта; действует REUSE_MINUTES минут. При записи документа всё
+    сверяется заново под блокировкой ряда вместе с правами (_accept_reuse). Запись учёта
+    переходит к новому документу, поэтому ключ второй раз не подойдёт, а прежняя выдача
+    остаётся в журнале (NumberingChange.ACTION_REUSE). Счётчики не меняются.
 
 Когда номер проверяется и записывается
     Создание документа; изменение номера для сравнения, организации или года даты сохранённого
@@ -69,14 +86,19 @@
 """
 import hashlib
 import json
+import unicodedata
 from dataclasses import dataclass, field
 
 from django.apps import apps
+from django.contrib.auth import get_user_model
+from django.core import signing
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, connection, transaction
 from django.db.models import BigIntegerField, Count, Max, Q
 from django.db.models.functions import Cast, Trim
 from django.utils import timezone
+
+from . import roles
 
 MAX_DIGITS = 18
 MAX_VALUE = 10 ** MAX_DIGITS - 1          # 999 999 999 999 999 999; bigint на обеих базах — до 9,22·10^18
@@ -134,6 +156,8 @@ def invalid_number(series, number):
     limit = series.model._meta.get_field("number").max_length
     if len(number) > limit:
         return f"Номер длиннее {limit} знаков — укажите номер короче. Документ не сохранён"
+    if any(unicodedata.category(char) == "Cc" for char in number):
+        return "В номере есть недопустимые символы (перенос строки, табуляция). Впишите номер заново. Документ не сохранён"
     key, value = number_key(number)
     if key.startswith("n:") and value is None:
         return (f"Номер {number} не принят: числовой номер — не больше {MAX_DIGITS} значащих цифр "
@@ -151,6 +175,7 @@ class Series:
     title: str              # «Счёт покупателю»
     plural: str             # «Счета покупателям»
     noun: str               # «счёт» — в тексте сообщений
+    where: str              # «в счёте»
     card_url: str
 
     @property
@@ -159,7 +184,8 @@ class Series:
 
 
 SERIES = {
-    "invoice": Series("invoice", "sales.Invoice", "Счёт покупателю", "Счета покупателям", "счёт", "invoice_edit"),
+    "invoice": Series("invoice", "sales.Invoice", "Счёт покупателю", "Счета покупателям", "счёт", "счёте",
+                      "invoice_edit"),
 }
 
 # Остальные ряды — по действующим счётчикам (docs/organization-numbering-plan.md, 1.2): пока
@@ -366,6 +392,12 @@ class Conflict:
     organization: str
     document: object = None     # существующий документ; None — номер в учёте использованных
     deleted: bool = False       # в учёте за документом, которого больше нет
+    used: list = field(default_factory=list)    # записи учёта о номере в области (без самого документа)
+
+    @property
+    def reusable(self):
+        """Номер свободен от документов, и о нём известно одно — кому он принадлежал."""
+        return self.document is None and len(self.used) == 1
 
 
 def find_conflict(area, key, exclude_pk=None):
@@ -382,29 +414,115 @@ def find_conflict(area, key, exclude_pk=None):
         rows = rows.filter(organization_id=area.organization_id)
     if exclude_pk:
         rows = rows.exclude(doc_id=exclude_pk)
-    row = rows.select_related("organization").order_by("pk").first()
-    if row is None:
+    found = list(rows.select_related("organization").order_by("pk")[:5])
+    if not found:
         return None
+    row = found[0]
     exists = area.series.model.objects.filter(pk=row.doc_id).exists()
-    return Conflict(row.number, row.organization.name, None, deleted=not exists)
+    return Conflict(row.number, row.organization.name, None, deleted=not exists, used=found)
 
 
 def conflict_text(area, number, conflict):
+    """Почему номер занят. Без покупателя и сумм: только то, что видно в списке счетов."""
     series = area.series
     if conflict.document is not None:
         doc = conflict.document
-        text = (f"Номер {number} уже занят: {series.noun} № {doc.number} от {doc.date:%d.%m.%Y} — "
-                f"«{conflict.organization}».")
+        text = f"Номер {number} уже используется в {series.where} от {doc.date:%d.%m.%Y}"
+        text += f" — «{conflict.organization}»." if area.shared else "."
         if doc.number.strip() != number:
             text += f" «{number}» и «{doc.number.strip()}» — один номер: ведущие нули не различаются."
-    else:
-        reason = ("такой документ удалён" if conflict.deleted
-                  else "документ, у которого он был, получил другой номер, организацию или год")
-        text = (f"Номер {number} уже использовался в {area.year} году у «{conflict.organization}»: {reason}. "
-                "Использованные номера повторно не выдаются.")
-    if area.shared:
-        text += f" Нумерация «{series.plural.lower()}» общая для всех организаций: номер должен быть свободен у всех."
-    return text + " Укажите другой номер или нажмите «Получить новый номер»."
+        if area.shared:
+            text += " Нумерация общая для всех организаций: номер должен быть свободен у всех."
+        return text
+    if not conflict.reusable:
+        return (f"Этот номер ранее выдавался несколько раз ({number}, {area.year} год). Кому он принадлежит, "
+                "однозначно не определить, поэтому повторно использовать его нельзя.")
+    reason = "удалён" if conflict.deleted else "получил другой номер, организацию или год"
+    return (f"Этот номер ранее выдавался: {series.noun} № {conflict.number} («{conflict.organization}», {area.year} год) "
+            f"{reason}. Для повторного использования требуется подтверждение администратора.")
+
+
+# ---------- повторное использование номера администратором
+
+REUSE_SALT = "core.numbering.reuse"
+REUSE_MINUTES = 30
+REASON_MAX = 300
+
+
+@dataclass(frozen=True)
+class Reuse:
+    """Подтверждение администратора из формы. Само по себе ничего не разрешает: сверяется с
+    номером, организацией, годом и состоянием учёта в _accept_reuse."""
+    user: object
+    token: str
+    reason: str
+
+
+def _can_reuse(user):
+    """Права — из базы: сотрудника могли отключить или лишить роли после открытия страницы."""
+    if user is None or not user.pk:
+        return False
+    fresh = get_user_model()._default_manager.filter(pk=user.pk, is_active=True).first()
+    return fresh is not None and fresh.has_role(roles.ROLE_ADMIN)
+
+
+def _reuse_claim(area, key, organization_id, doc_id, user, conflict):
+    """На что именно даётся подтверждение: любое отличие при сохранении — отказ."""
+    row = conflict.used[0]
+    state = json.dumps([row.pk, row.doc_id, row.organization_id, row.key, row.number, row.created_at.isoformat(),
+                        conflict.deleted])
+    return {"user": user.pk, "type": area.doc_type, "organization": organization_id, "year": area.year, "key": key,
+            "doc": doc_id or 0, "shared": area.shared, "state": hashlib.sha256(state.encode()).hexdigest()[:32]}
+
+
+def issue_reuse(area, key, organization_id, doc_id, user, conflict):
+    return signing.dumps(_reuse_claim(area, key, organization_id, doc_id, user, conflict), salt=REUSE_SALT)
+
+
+def _reuse_problem(reuse, claim):
+    """Почему подтверждение не действует (текст) или None."""
+    if not _can_reuse(reuse.user):
+        return "Использовать номер повторно может только администратор"
+    try:
+        given = signing.loads(reuse.token or "", salt=REUSE_SALT, max_age=REUSE_MINUTES * 60)
+    except signing.SignatureExpired:
+        return f"Подтверждение устарело: прошло больше {REUSE_MINUTES} минут. Проверьте сведения и подтвердите ещё раз"
+    except signing.BadSignature:
+        return "Подтверждение не принято. Проверьте сведения о номере и подтвердите ещё раз"
+    if given != claim:
+        return ("Подтверждение дано для других данных: после него изменились номер, организация, год или история "
+                "номера. Проверьте сведения и подтвердите ещё раз")
+    if not reuse.reason.strip():
+        return "Укажите причину повторного использования номера"
+    return None
+
+
+def _accept_reuse(reuse, area, key, organization_id, doc_id, conflict):
+    """(True, None) — номер можно использовать повторно; (False, причина или None) — нельзя."""
+    if reuse is None or reuse.user is None or not conflict.reusable:
+        return False, None
+    problem = _reuse_problem(reuse, _reuse_claim(area, key, organization_id, doc_id, reuse.user, conflict))
+    return problem is None, problem
+
+
+def _transfer_used(pending):
+    """Запись учёта переходит к новому документу, прежняя выдача — в журнал. Запись другой
+    организации (общий ряд) не меняется: в её ряду номер по-прежнему использован."""
+    row, doc, now = pending.reused, pending.doc, timezone.now()
+    if row.organization_id == pending.organization_id:
+        moved = _model("UsedNumber").objects.filter(pk=row.pk, doc_id=row.doc_id, created_at=row.created_at).update(
+            doc_id=doc.pk, number=doc.number.strip()[:64], created_at=now)
+        if not moved:
+            raise NumberTaken(f"Номер {doc.number} не использован повторно: его история изменилась. Документ не сохранён")
+    exists = pending.series.model.objects.filter(pk=row.doc_id).exists()
+    label = area_label(pending.area)
+    _model("NumberingChange").objects.create(
+        doc_type=pending.series.doc_type, action="reuse", year=pending.date.year,
+        organization_id=pending.organization_id, scope=f"{pending.series.plural}: {label}"[:300],
+        old_value=f"№ {row.number} — id {row.doc_id}, {'другой номер или ряд' if exists else 'удалён'}"[:100],
+        new_value=f"№ {doc.number} от {pending.date:%d.%m.%Y} — id {doc.pk}"[:100], number=doc.number.strip()[:64],
+        document_id=doc.pk, previous_document_id=row.doc_id, previous_issued_at=row.created_at,
+        reason=pending.reason, user_id=pending.reused_by)
 
 
 # ---------- сохранение документа
@@ -443,6 +561,10 @@ class Pending:
     organization_id: int
     date: object
     extra_fields: list = field(default_factory=list)
+    area: Area | None = None
+    reused: object = None           # запись учёта, которую занимает документ (повторное использование)
+    reused_by: int | None = None
+    reason: str = ""
 
 
 def _effective(doc, stored, fields, name):
@@ -474,14 +596,22 @@ def before_save(doc, stored, fields=None):
     setting = lock_series(series.doc_type)
     area = area_for(series.doc_type, setting.mode, organization_id, date.year)
     renew = getattr(doc, "numbering_renew", False)
-    extra = []
+    suggested = (getattr(doc, "numbering_suggested", "") or "").strip()
+    extra, reused, reuse = [], None, getattr(doc, "numbering_reuse", None)
     if number:
         key, value = number_key(number)
         conflict = find_conflict(area, key, exclude_pk=doc.pk if stored is not None else None)
         if conflict is not None:
-            raise NumberTaken(conflict_text(area, number, conflict), conflict, area)
+            accepted, problem = _accept_reuse(reuse, area, key, organization_id, doc.pk if stored is not None else None,
+                                              conflict)
+            if not accepted:
+                text = conflict_text(area, number, conflict)
+                raise NumberTaken(f"{problem}. {text}" if problem else text, conflict, area)
+            reused = conflict.used[0]
         effect = _counter_effect(area, value)
         notes = []
+        if reused is not None:
+            notes.append(f"Номер {number} использован повторно. Прежняя выдача записана в журнал нумерации")
         if stored is not None and key == number_key(stored.number)[0]:
             notes.append(f"Номер {number} сохранён: ряд — {area_label(area)}. В прежнем ряду он остаётся "
                          "использованным и повторно не выдаётся")
@@ -500,11 +630,17 @@ def before_save(doc, stored, fields=None):
             if stored is not None and stored.number:
                 note += f". Прежний номер {stored.number} остаётся использованным и повторно не выдаётся"
             doc.numbering_note = note
+        elif suggested and number_key(suggested)[0] != key:
+            doc.numbering_note = (f"Предложенный номер {suggested} к моменту сохранения не подошёл: его занял другой "
+                                  f"документ, либо изменились организация или год. Присвоен следующий — {number} "
+                                  f"(ряд — {area_label(area)})")
         if fields is not None and "number" not in fields:
             extra.append("number")
     doc.number = number
     _raise_counters(area, organization_id, value)
-    return Pending(series, doc, key, value, stored, organization_id, date, extra)
+    return Pending(series, doc, key, value, stored, organization_id, date, extra, area, reused,
+                   reuse.user.pk if reused is not None else None,
+                   reuse.reason.strip()[:REASON_MAX] if reused is not None else "")
 
 
 def _counter_effect(area, value, organization_name=None):
@@ -556,6 +692,8 @@ def after_save(pending):
         return
     doc, stored = pending.doc, pending.stored
     used = _model("UsedNumber")
+    if pending.reused is not None:
+        _transfer_used(pending)
     rows = [_used_row(pending.series, doc.pk, doc.number, pending.organization_id, pending.date)]
     if stored is not None and stored.number:
         rows.append(_used_row(pending.series, doc.pk, stored.number, stored.organization_id, stored.date))
@@ -586,15 +724,32 @@ class FormProblem:
     text: str
     next_number: str | None
     area_label: str
-    kind: str = "taken"         # taken — номер занят («Получить новый номер»); refused — номер не принят или не выдан
+    # taken — номер есть у документа; used — был раньше у другого; refused — номер не принят или не выдан
+    kind: str = "taken"
+    number: str = ""
+    reuse: dict | None = None   # сведения и ключ для подтверждения — только администратору (reuse_offer)
 
 
-def check(doc, number, organization, date, lock=False):
+def reuse_offer(area, key, organization_id, doc_id, user, conflict):
+    """Что показать администратору перед повторным использованием номера: кому он принадлежал,
+    когда записан в учёт и ключ подтверждения. None — нет прав или использовать нельзя."""
+    if not conflict.reusable or not _can_reuse(user):
+        return None
+    row = conflict.used[0]
+    previous = area.series.model.objects.filter(pk=row.doc_id).select_related("organization").first()
+    return {"token": issue_reuse(area, key, organization_id, doc_id, user, conflict), "number": row.number,
+            "organization": row.organization.name, "year": row.year, "recorded_at": row.created_at,
+            "doc_id": row.doc_id, "previous": previous, "minutes": REUSE_MINUTES}
+
+
+def check(doc, number, organization, date, lock=False, user=None, reuse=None):
     """Ошибка номера для формы или None. Без блокировки — предварительная проверка (при
     сохранении повторяется под блокировкой ряда). lock=True — внутри транзакции: сначала
     строка документа, затем ряд (порядок блокировок) — блокировки держатся до записи.
     Пустой номер, который будет выдан, тоже проверяется: ряд исчерпан или остановлен — ошибка
-    формы, а не ошибка при записи."""
+    формы, а не ошибка при записи.
+    user — сотрудник: администратору в ответе приходит ключ повторного использования номера;
+    reuse — его подтверждение (Reuse), если оно уже дано."""
     series = series_for(doc)
     if series is None or organization is None or date is None:
         return None
@@ -617,25 +772,68 @@ def check(doc, number, organization, date, lock=False):
         except NumberingError as exc:
             return FormProblem(exc.text, None, label, kind="refused")
         return None
-    conflict = find_conflict(area, number_key(number)[0], exclude_pk=doc.pk if stored is not None else None)
+    key, doc_id = number_key(number)[0], doc.pk if stored is not None else None
+    conflict = find_conflict(area, key, exclude_pk=doc_id)
     if conflict is None:
         return None
-    return FormProblem(conflict_text(area, number, conflict), safe_next(area), label)
+    accepted, problem = _accept_reuse(reuse, area, key, organization.pk, doc_id, conflict)
+    if accepted:
+        return None
+    text = conflict_text(area, number, conflict)
+    return FormProblem(f"{problem}. {text}" if problem else text, safe_next(area), label,
+                       kind="taken" if conflict.document is not None else "used", number=number,
+                       reuse=reuse_offer(area, key, organization.pk, doc_id, user, conflict))
+
+
+UNRESERVED = "Номер не резервируется: окончательно его проверит программа при сохранении"
+
+
+def _hint(kind, text, note="", **values):
+    return {"kind": kind, "text": text, "note": note, "next": "", "offer": "", "number": "", **values}
+
+
+def nothing_to_hint():
+    return _hint("", "")
+
+
+def suggestion(doc, organization, date):
+    """Номер, который программа выдала бы сейчас, — для поля нового счёта и кнопки подбора. Только
+    чтение: номер не резервируется, счётчики и учёт не меняются. {"kind": "suggest", "number"}
+    или {"kind": "stopped", "text"} — выдачи в этом ряду нет; None — ряд ещё не определён."""
+    series = series_for(doc)
+    if series is None or organization is None or date is None:
+        return None
+    area = area_for(series.doc_type, current_mode(series.doc_type), organization.pk, date.year)
+    label = area_label(area, organization.name)
+    try:
+        number = format_number(next_value(area))
+    except NumberingError as exc:
+        return _hint("stopped", exc.text)
+    return _hint("suggest", f"Следующий свободный номер — {number}.", f"Ряд: {label}. {UNRESERVED}", number=number,
+                 next=number)
 
 
 def manual_preview(doc, number, organization, date):
-    """Подсказка карточки до сохранения: как введённый номер повлияет на автоматическую выдачу.
+    """Подсказка карточки до сохранения: свободен ли номер и как он повлияет на автоматическую
+    выдачу.
 
     Без блокировки и без записи — номер не резервируется. Учитывает организацию, год даты
     и действующий режим. Значения — строки (номер в 18 цифр в JavaScript Number не помещается).
-    None — подсказывать нечего: номер пустой или прежний. Иначе {"kind", "text", "next"}:
-    raise — номер поднимет счётчик; keep — меньший свободный, счётчик не изменится; exhaust —
-    наибольший допустимый; stopped — выдача ряда остановлена или исчерпана; taken — занят;
-    invalid — не будет принят."""
+    None — подсказывать нечего: номер прежний. Иначе {"kind", "text", "note", "next", "offer"}:
+    empty — поле пустое, номер присвоится при сохранении; keep — меньший свободный, следующий
+    автоматический прежний; raise — станет больше; free — номер не число, на ряд не влияет;
+    exhaust — наибольший допустимый; stopped — выдача ряда остановлена или исчерпана; taken — есть
+    у документа, used — был раньше у другого (offer — следующий свободный); invalid — не будет принят."""
     series = series_for(doc)
     number = (number or "").strip()
-    if series is None or organization is None or date is None or not number:
+    if series is None or organization is None or date is None:
         return None
+    if not number:
+        offered = suggestion(doc, organization, date)
+        if offered["kind"] != "suggest":
+            return offered
+        return _hint("empty", f"Номер присвоится при сохранении. Сейчас следующий — {offered['number']}.",
+                     next=offered["next"])
     stored = None
     if doc.pk and not doc._state.adding:
         stored = Stored(doc.number, doc.organization_id, doc.date)
@@ -643,32 +841,31 @@ def manual_preview(doc, number, organization, date):
             return None
     problem = invalid_number(series, number)
     if problem:
-        return {"kind": "invalid", "text": problem, "next": ""}
+        return _hint("invalid", problem)
     area = area_for(series.doc_type, current_mode(series.doc_type), organization.pk, date.year)
     key, value = number_key(number)
-    conflict = find_conflict(area, key, exclude_pk=doc.pk if stored is not None else None)
-    if conflict is not None:
-        return {"kind": "taken", "text": conflict_text(area, number, conflict), "next": ""}
-    if value is None:
-        return None             # текст: счётчик не меняется
     label = area_label(area, organization.name)
-    unreserved = (" Это предварительный расчёт: номер не резервируется и может измениться, если другие "
-                  "документы ряда будут сохранены раньше.")
-    try:
-        upcoming = next_value(area)
-    except NumberingError as exc:
-        return {"kind": "stopped", "text": f"{exc.text}. Введённый номер {number} сохранить можно.", "next": ""}
-    if value < upcoming:
-        return {"kind": "keep", "text": f"Счётчик не изменится: следующий автоматический номер в ряду {label} "
-                                        f"останется {format_number(upcoming)}." + unreserved,
-                "next": format_number(upcoming)}
+    note = f"Ряд: {label}. {UNRESERVED}"
+    conflict = find_conflict(area, key, exclude_pk=doc.pk if stored is not None else None)
+    upcoming, stopped = next_or_reason(area)
+    if conflict is not None:
+        text = conflict_text(area, number, conflict)
+        if upcoming:
+            text += f" Следующий свободный номер — {upcoming}."
+        return _hint("taken" if conflict.document is not None else "used", text, f"Ряд: {label}", offer=upcoming or "")
+    if stopped:
+        return _hint("stopped", f"Номер {number} свободен. {stopped}.", note)
+    if value is None:
+        return _hint("free", f"Номер {number} свободен. Следующий автоматический номер останется {upcoming}.", note,
+                     next=upcoming)
+    if value < int(upcoming):
+        return _hint("keep", f"Номер {number} свободен. Следующий автоматический номер останется {upcoming}.", note,
+                     next=upcoming)
     if value >= MAX_VALUE:
-        return {"kind": "exhaust", "text": f"Номер {number} — наибольший допустимый: после сохранения ряд {label} "
-                                           "будет исчерпан, автоматическая выдача в нём станет невозможной, "
-                                           "следующие номера — только вручную." + unreserved, "next": ""}
-    return {"kind": "raise", "text": f"Номер больше текущего счётчика: после сохранения следующий автоматический "
-                                     f"номер в ряду {label} станет {format_number(value + 1)} (сейчас — "
-                                     f"{format_number(upcoming)})." + unreserved, "next": format_number(value + 1)}
+        return _hint("exhaust", f"Номер {number} — наибольший допустимый: после сохранения ряд {label} будет исчерпан, "
+                                "автоматическая выдача в нём станет невозможной, следующие номера — только вручную.", note)
+    return _hint("raise", f"Номер {number} свободен. Следующий автоматический номер станет {format_number(value + 1)} "
+                          f"(сейчас — {upcoming}).", note, next=format_number(value + 1))
 
 
 # ---------- обзор, совпадения, отчёт
@@ -740,19 +937,37 @@ def overview(series, year, mode=None):
     rows = []
     for organization in organizations_for(series, year):
         area = Area(series.doc_type, year, organization.pk, False)
-        counter, used = counters_max(area), max(used_max(area), documents_max(area))
-        upcoming, stop = next_or_reason(area)
+        existing, upcoming, stop, why = _area_state(area)
         rows.append({"organization": organization, "documents": counts.get(organization.pk, 0),
-                     "counter": counter, "used": used, "last": max(counter, used), "next": upcoming,
-                     "stopped": stop or ""})
+                     "existing": existing, "next": upcoming, "stopped": stop, "why": why})
     shared_area = Area(series.doc_type, year, None, True)
-    shared_next, shared_stopped = next_or_reason(shared_area)
+    shared_existing, shared_next, shared_stopped, shared_why = _area_state(shared_area)
     shared = mode == _model("NumberingSetting").MODE_SHARED
     stopped = [shared_stopped] if shared and shared_stopped else [row["stopped"] for row in rows if row["stopped"]]
     return {"year": year, "mode": mode, "shared": shared, "stopped": stopped,
-            "rows": rows, "shared_next": shared_next, "shared_stopped": shared_stopped or "",
-            "shared_counter": counters_max(shared_area),
-            "documents": sum(counts.values())}
+            "rows": rows, "shared_next": shared_next, "shared_stopped": shared_stopped,
+            "shared_existing": shared_existing, "shared_why": shared_why, "documents": sum(counts.values())}
+
+
+def _area_state(area):
+    """(наибольший номер существующих документов, следующий автоматический, почему выдачи нет,
+    почему следующий — не «наибольший + 1») — строки; пустая строка — такого нет."""
+    existing, used = documents_max(area), used_max(area)
+    upcoming, stopped = next_or_reason(area)
+    why = ""
+    if upcoming and int(upcoming) > existing + 1:
+        last = int(upcoming) - 1
+        if used == last:
+            why = (f"Номер {format_number(last)} уже выдавался: {area.series.noun} удалён или получил другой номер. "
+                   "Автоматически такие номера повторно не выдаются.")
+        else:
+            raised = _model("NumberingChange").objects.filter(
+                doc_type=area.doc_type, action="next", year=area.year, organization_id=area.organization_id,
+                new_value=upcoming).select_related("user").first()
+            why = (f"Следующий номер повышен администратором {timezone.localtime(raised.created_at):%d.%m.%Y}."
+                   if raised else f"Счётчик помнит номера до {format_number(last)}: они выдавались раньше или были "
+                                  "пропущены при повышении следующего номера.")
+    return format_number(existing) if existing else "", upcoming, stopped or "", why
 
 
 def safe_next(area):
@@ -845,12 +1060,25 @@ def switch_mode(series, target_mode, year, digest, user):
     return preview
 
 
+def lower_text(series, area, value, current):
+    """Следующий номер понизить нельзя, но меньший свободный номер можно указать в карточке:
+    что с этим номером сейчас и что делать."""
+    number = format_number(value)
+    text = (f"Следующий автоматический номер — {format_number(current)}. Чтобы выставить отдельный {series.noun} с меньшим "
+            f"свободным номером, укажите его непосредственно в карточке {series.noun}а. Автоматическая "
+            "последовательность сохранится.")
+    conflict = find_conflict(area, number_key(number)[0])
+    if conflict is None:
+        return f"{text} Номер {number} сейчас свободен."
+    return f"{text} {conflict_text(area, number, conflict)}"
+
+
 def raise_next(series, organization, year, value, user):
     """Повышает следующий автоматический номер области действующего режима.
 
     organization — организация в раздельном режиме, None — общая область. Под блокировкой ряда
     проверяется: не меньше следующего по данным (счётчики, учёт, документы) — Refused
-    с объяснением. Понижения нет: иначе снова выдались бы номера удалённых документов."""
+    с объяснением (lower_text). Понижения нет: иначе снова выдались бы номера удалённых документов."""
     if not isinstance(value, int) or value < 1 or value > MAX_VALUE:
         raise Refused(f"Следующий номер — целое число от 1 до {spaced(MAX_VALUE)}")
     with transaction.atomic():
@@ -865,10 +1093,7 @@ def raise_next(series, organization, year, value, user):
             raise Refused(f"{series.title}: {exc.text}. Следующий номер не изменён")
         label = area_label(area, organization.name if organization else None)
         if value < current:
-            raise Refused(f"{series.title} — {label}: следующий номер не может быть меньше "
-                          f"{format_number(current)}: номера до {format_number(current - 1)} уже использовались "
-                          "или выдавались. Счётчик не понижается — иначе повторно выдались бы номера удалённых "
-                          "документов. Меньший свободный номер можно вписать вручную в карточке документа")
+            raise Refused(lower_text(series, area, value, current))
         if value == current:
             raise Refused(f"{series.title} — {label}: следующий номер уже {format_number(current)} — ничего не изменено")
         if shared:

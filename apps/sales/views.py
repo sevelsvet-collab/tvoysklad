@@ -8,6 +8,7 @@ from django.db.models import ProtectedError, Q
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import Resolver404, resolve, reverse
+from django.utils.cache import add_never_cache_headers
 from django.utils.functional import cached_property
 from django.views.decorators.http import require_GET, require_POST
 from django.views.generic import CreateView, ListView, UpdateView
@@ -140,16 +141,44 @@ class InvoiceEditBase(RoleRequiredMixin, ReturnToMixin, LineDocumentMixin):
     def get_success_url(self):
         return reverse("invoice_list")
 
+    def get_form(self, form_class=None):
+        form = super().get_form(form_class)
+        form.number_user = self.request.user
+        return form
+
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
-        ctx["number_preview"] = self.number_preview(ctx.get("form"))
+        form = ctx["form"]
+        ctx["number_preview"] = self.suggest_number(form) or self.number_preview(form)
         return ctx
+
+    def suggest_number(self, form):
+        """Предложенный номер — в поле новой карточки и вместо прежнего предложенного, если форма
+        не сохранилась из-за другого поля. Не резервируется. Возвращает подсказку, только когда
+        предложить нечего: ряд исчерпан или остановлен."""
+        if form.is_bound:
+            if not form.number_automatic:
+                return None
+            data = getattr(form, "cleaned_data", {})
+            organization, day = data.get("organization"), data.get("date")
+        else:
+            if form.instance.pk:
+                return None
+            organization, day = (form.get_initial_for_field(form.fields[name], name) for name in ("organization", "date"))
+        offered = numbering.suggestion(Invoice(), organization, day)
+        if offered is None:             # организация или дата не выбраны — подберётся после выбора
+            form.show_number(form.data.get(form.NUMBER_SUGGESTED, "") if form.is_bound else "")
+            return None
+        form.show_number(offered["number"])
+        return None if offered["number"] else {**offered, "css": NUMBER_PREVIEW_CLASS["stopped"]}
 
     def number_preview(self, form):
         """Подсказка о номере на странице после неудачного сохранения — сразу в разметке, без фонового
         запроса (static/js/number-preview.js запрашивает её только после правки поля). Не выводится,
         если причина у самого номера уже показана: номер занят или не принят."""
         if form is None or not form.is_bound or getattr(form, "number_conflict", None) or form.has_error("number"):
+            return None
+        if form.number_automatic:
             return None
         data = getattr(form, "cleaned_data", {})
         pk = self.object.pk if self.object is not None else None
@@ -162,7 +191,29 @@ class InvoiceEditBase(RoleRequiredMixin, ReturnToMixin, LineDocumentMixin):
 
 
 class InvoiceCreateView(InvoiceEditBase, CreateView):
-    pass
+    """Новый счёт. Повторная отправка уже сохранённой формы ведёт на созданный счёт — и когда номер
+    вписан вручную: повтор узнаётся до проверки полей, иначе номер этого же счёта был бы «занят»."""
+
+    def post(self, request, *args, **kwargs):
+        repeated = self.repeated_submit()
+        if repeated:
+            return repeated
+        response = super().post(request, *args, **kwargs)
+        if response.status_code == 200:
+            # не сохранился — возможно, пока шла проверка, завершилась первая отправка этой же формы
+            return self.repeated_submit() or response
+        return response
+
+    def repeated_submit(self):
+        done = submit_once.done(self.request)
+        if done is None or not done.url:
+            return None
+        match = resolve(done.url.split("?")[0])
+        if match.url_name == "invoice_edit" and not Invoice.objects.filter(pk=match.kwargs["pk"]).exists():
+            messages.error(self.request, "Счёт, сохранённый из этой формы, уже удалён — новый не создан. "
+                                         "Чтобы создать ещё один, откройте новый счёт")
+            return redirect(self.return_to.url)
+        return redirect(done.url)
 
 
 class InvoiceCopyView(InvoiceCreateView):
@@ -357,17 +408,20 @@ def lines_anchor(exc):
 
 
 # оформление подсказки — как в static/js/number-preview.js (STYLE)
-NUMBER_PREVIEW_CLASS = {"raise": "alert alert-warning py-2", "exhaust": "alert alert-warning py-2",
-                        "stopped": "alert alert-warning py-2", "taken": "text-danger", "invalid": "text-danger",
-                        "keep": "text-muted"}
+NUMBER_PREVIEW_CLASS = {"exhaust": "text-warning-emphasis", "stopped": "text-warning-emphasis",
+                        "used": "text-warning-emphasis", "taken": "text-danger", "invalid": "text-danger",
+                        "keep": "text-success-emphasis", "raise": "text-success-emphasis",
+                        "free": "text-success-emphasis"}
 
 
 @require_GET
 @role_required(*SALES_ROLES)
 def invoice_number_preview(request):
-    """Подсказка карточки счёта до сохранения: как введённый номер изменит автоматическую выдачу
-    (apps/core/numbering.py, manual_preview). Учитывает организацию, год даты и режим; только
-    чтение — номер не резервируется, при сохранении всё проверяется заново под блокировкой ряда.
+    """Подсказка карточки счёта до сохранения (apps/core/numbering.py): свободен ли введённый номер
+    и что будет с автоматической выдачей (manual_preview); suggest=1 — подобрать следующий свободный
+    номер (suggestion). Учитывает организацию, год даты и режим; только чтение — номер не
+    резервируется, при сохранении всё проверяется заново под блокировкой ряда. О занявшем номер
+    счёте сообщается только дата (и организация в общем ряду); роли — те же, что у карточки счёта.
     Значения в ответе — строки: 18-значный номер в JavaScript Number теряет точность."""
     from apps.core.models import Organization
 
@@ -380,8 +434,13 @@ def invoice_number_preview(request):
         day = date.fromisoformat(params.get("date", ""))
     except ValueError:
         day = None
-    result = numbering.manual_preview(doc, params.get("number", ""), organization, day)
-    return JsonResponse(result or {"kind": "", "text": "", "next": ""})
+    if params.get("suggest"):
+        result = numbering.suggestion(doc, organization, day)
+    else:
+        result = numbering.manual_preview(doc, params.get("number", ""), organization, day)
+    response = JsonResponse(result or numbering.nothing_to_hint())
+    add_never_cache_headers(response)
+    return response
 
 
 @require_POST

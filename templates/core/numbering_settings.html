@@ -6,13 +6,13 @@
 {# Режим и следующий номер (apps/core/views_numbering.py, apps/core/numbering.py). Только администратор. #}
 <div class="card mb-3">
   <div class="card-body small">
-    <p class="mb-2">Номер документа относится к <b>году даты документа</b>: с 1 января каждый ряд начинается заново. Номера уже сохранённых документов здесь не меняются.</p>
+    <p class="mb-2">Заходить сюда ради обычной смены номера не нужно: номер счёта предлагается прямо в карточке, и там же его можно изменить. Номер относится к <b>году даты документа</b>: каждый новый год сам начинается с 00001 — заранее настраивать его не требуется. Номера уже сохранённых документов здесь не меняются.</p>
     <ul class="mb-0">
       <li><b>Раздельная нумерация</b> — у каждой организации свой ряд: одинаковые номера у разных организаций допустимы, внутри организации — нет.</li>
       <li><b>Общая</b> — один ряд на все организации: новый номер должен быть свободен у всех. Совпадения, которые были до включения, остаются как есть.</li>
-      <li><b>Следующий номер</b> здесь — номер для новых документов без вписанного номера. Его можно только повысить. Номер отдельного документа меняется в его карточке: туда можно вписать и меньший свободный номер — счётчик от этого назад не сдвигается.</li>
-      <li><b>Ручной номер</b> из цифр — до 18 значащих цифр (наибольший 999 999 999 999 999 999; ведущие нули не считаются, «120» и «00120» — один номер). Номер больше счётчика поднимает его — карточка счёта до сохранения показывает следующий автоматический номер после него. Больший номер не принимается — текстом он не становится.</li>
-      <li>Номер, который был у сохранённого документа, остаётся использованным и после удаления документа или смены его номера, организации или года — повторно он не выдаётся. Учёт ведётся с установки этой версии: номера документов, удалённых раньше, известны только по счётчикам.</li>
+      <li><b>Следующий автоматический номер</b> программа предлагает в новом счёте. Здесь его можно только повысить. Отдельный счёт с меньшим свободным номером выставляется в карточке счёта: автоматическая последовательность от этого не меняется.</li>
+      <li><b>Ручной номер</b> из цифр — до 18 значащих цифр (наибольший 999 999 999 999 999 999; ведущие нули не считаются, «120» и «00120» — один номер). Номер больше следующего продвигает последовательность: после 00050 будет 00051.</li>
+      <li><b>Номер удалённого или перенумерованного счёта</b> автоматически повторно не выдаётся. Вписать его в карточке может только администратор — с отдельным подтверждением и причиной; запись остаётся в журнале ниже. Учёт ведётся с установки этой версии: номера счетов, удалённых раньше, известны только по счётчикам.</li>
     </ul>
   </div>
 </div>
@@ -25,6 +25,7 @@
   <noscript><button type="submit" class="btn btn-sm btn-outline-secondary">Показать</button></noscript>
 </form>
 
+{% if notice %}<div class="alert alert-info" id="numbering-notice" role="status"><i class="bi bi-info-circle me-1"></i>{{ notice }}</div>{% endif %}
 <div class="card mb-3" id="numbering-invoice">
   <div class="card-header bg-white d-flex align-items-center gap-2 flex-wrap">
     <span class="fw-semibold">{{ series.plural }}</span>
@@ -39,29 +40,31 @@
   <div class="table-responsive">
     <table class="table table-sm align-middle mb-0" id="numbering-rows">
       <thead class="table-light"><tr>
-        <th>{{ year }} год</th><th class="text-end">Документов</th><th class="text-end">Использовано до</th>
-        <th class="text-end">Следующий автоматический</th><th>Повысить следующий номер</th>
+        <th>Организация</th><th>Год</th><th class="text-end">Количество счетов</th><th class="text-end">Максимальный существующий номер</th>
+        <th class="text-end">Следующий автоматический номер</th><th>Повысить следующий номер</th>
       </tr></thead>
       <tbody>
         {% if info.shared %}
         <tr class="table-primary" id="numbering-shared-row">
           <td class="fw-semibold">Все организации (общий ряд)</td>
+          <td>{{ year }}</td>
           <td class="text-end">{{ info.documents }}</td>
-          <td class="text-end">—</td>
+          <td class="text-end">{{ info.shared_existing|default:"—" }}</td>
           <td class="text-end fw-semibold" data-next>{% if info.shared_next %}{{ info.shared_next }}{% else %}<span title="{{ info.shared_stopped }}">{% if "исчерпан" in info.shared_stopped %}исчерпан{% else %}остановлен{% endif %}</span>{% endif %}</td>
-          <td>{% include "core/_numbering_next_form.html" with organization=None current=info.shared_next %}</td>
+          <td>{% include "core/_numbering_next_form.html" with organization=None current=info.shared_next entered=entered_value %}{% if info.shared_why %}<div class="small text-muted mt-1" data-why>{{ info.shared_why }}</div>{% endif %}</td>
         </tr>
         {% endif %}
         {% for row in info.rows %}
         <tr data-organization="{{ row.organization.pk }}">
           <td>{{ row.organization.name }}{% if not row.organization.is_active %} <span class="badge bg-secondary">архив</span>{% endif %}</td>
+          <td>{{ year }}</td>
           <td class="text-end">{{ row.documents }}</td>
-          <td class="text-end">{% if row.last %}{{ row.last|stringformat:"05d" }}{% else %}—{% endif %}</td>
+          <td class="text-end">{{ row.existing|default:"—" }}</td>
           <td class="text-end{% if info.shared %} text-muted{% else %} fw-semibold{% endif %}" data-next>{% if info.shared %}<span title="Действует общий ряд">в общем ряду</span>{% elif row.next %}{{ row.next }}{% else %}<span title="{{ row.stopped }}">{% if "исчерпан" in row.stopped %}исчерпан{% else %}остановлен{% endif %}</span>{% endif %}</td>
-          <td>{% if not info.shared %}{% include "core/_numbering_next_form.html" with organization=row.organization current=row.next %}{% endif %}</td>
+          <td>{% if not info.shared %}{% if row.organization.pk == entered_for %}{% include "core/_numbering_next_form.html" with organization=row.organization current=row.next entered=entered_value %}{% else %}{% include "core/_numbering_next_form.html" with organization=row.organization current=row.next entered="" %}{% endif %}{% if row.why %}<div class="small text-muted mt-1" data-why>{{ row.why }}</div>{% endif %}{% endif %}</td>
         </tr>
         {% empty %}
-        <tr><td colspan="5" class="text-center text-muted py-3">Организаций нет</td></tr>
+        <tr><td colspan="6" class="text-center text-muted py-3">Организаций нет</td></tr>
         {% endfor %}
       </tbody>
     </table>
@@ -110,7 +113,8 @@
         <tr>
           <td class="text-nowrap">{{ change.created_at|date:"d.m.Y H:i" }}</td>
           <td>{% if change.user %}{{ change.user.display_name }}{% else %}—{% endif %}</td>
-          <td>{{ change.get_action_display }}: {{ change.scope }}{% if change.action == "mode" and change.year %} (совпадений в {{ change.year }} году: {{ change.coincidences|default:"0" }}){% endif %}</td>
+          <td>{{ change.get_action_display }}: {{ change.scope }}{% if change.action == "mode" and change.year %} (совпадений в {{ change.year }} году: {{ change.coincidences|default:"0" }}){% endif %}{% if change.action == "reuse" %}
+            <div class="text-muted">Год {{ change.year }}{% if change.organization %}, «{{ change.organization.name }}»{% endif %}. Прежняя запись в учёте — {{ change.previous_issued_at|date:"d.m.Y H:i" }}. Причина: {{ change.reason }}</div>{% endif %}</td>
           <td>{{ change.old_value }}</td><td>{{ change.new_value }}</td>
         </tr>
         {% empty %}

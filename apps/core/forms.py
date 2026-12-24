@@ -90,7 +90,14 @@ class DocumentHeaderMixin:
     # сохранении выдаётся следующий в ряду документа (apps/core/numbering.py)
     NUMBER_ACTION = "number_action"
     NUMBER_RENEW = "new"
+    # подтверждение администратора: использовать номер, который уже выдавался (numbering.Reuse)
+    NUMBER_REUSE, REUSE_TOKEN, REUSE_REASON = "reuse", "number_reuse_token", "number_reuse_reason"
+    # отметка «номер предложен программой»: скрытое поле с предложенным номером. Номер в поле тот же —
+    # его не меняли, при сохранении выдаётся следующий в ряду; отметка ничего не разрешает
+    NUMBER_SUGGESTED = "number_suggested"
     number_conflict = None      # numbering.FormProblem — номер занят (для подсказки на странице)
+    number_user = None          # сотрудник — для прав на повторное использование номера
+    number_mark = ""            # значение отметки на странице
 
     def number_scope(self):
         """Серия номеров: у видов (приход/расход) — своя."""
@@ -101,9 +108,43 @@ class DocumentHeaderMixin:
     def number_renewed(self):
         return self.is_bound and self.data.get(self.NUMBER_ACTION) == self.NUMBER_RENEW
 
+    @property
+    def number_automatic(self):
+        """Номер в поле предложила программа, сотрудник его не менял."""
+        from . import numbering
+
+        if not self.is_bound or numbering.series_for(self._meta.model) is None:
+            return False
+        mark = (self.data.get(self.NUMBER_SUGGESTED) or "").strip()
+        return bool(mark) and mark == (self.data.get(self.add_prefix("number")) or "").strip()
+
+    def number_reuse(self):
+        """Подтверждение администратора, если нажата именно его кнопка."""
+        from . import numbering
+
+        if not self.is_bound or self.data.get(self.NUMBER_ACTION) != self.NUMBER_REUSE:
+            return None
+        return numbering.Reuse(self.number_user, self.data.get(self.REUSE_TOKEN, ""),
+                               self.data.get(self.REUSE_REASON, ""))
+
+    @property
+    def reuse_reason(self):
+        """Вписанная причина — чтобы не потерялась, какой бы кнопкой форму ни отправили."""
+        return self.data.get(self.REUSE_REASON, "") if self.is_bound else ""
+
+    def show_number(self, number):
+        """Предложенный номер — в поле и в отметку, в том числе вместо прежнего предложенного."""
+        self.number_mark = number
+        if self.is_bound:
+            self.data = self.data.copy()
+            self.data[self.add_prefix("number")] = number
+        else:
+            self.initial["number"] = number
+
     def clean(self):
         cleaned = super().clean()
-        number = "" if self.number_renewed else (cleaned.get("number") or "").strip()
+        automatic = self.number_automatic
+        number = "" if self.number_renewed or automatic else (cleaned.get("number") or "").strip()
         cleaned["number"] = number
         org = cleaned.get("organization")
         if org is None and self.instance.organization_id:
@@ -116,9 +157,13 @@ class DocumentHeaderMixin:
             # окончательная — при сохранении под блокировкой ряда
             if self.number_renewed:
                 self.instance.numbering_renew = True
-            problem = numbering.check(self.instance, number, org, date)
+            elif automatic:
+                self.instance.numbering_suggested = self.data.get(self.NUMBER_SUGGESTED)
+            self.instance.numbering_reuse = self.number_reuse()
+            problem = numbering.check(self.instance, number, org, date, user=self.number_user,
+                                      reuse=self.instance.numbering_reuse)
             if problem is not None:
-                if problem.kind == "taken":
+                if problem.kind != "refused":
                     self.number_conflict = problem      # «Получить новый номер» — только для занятого
                 self.add_error("number", problem.text)
             return cleaned

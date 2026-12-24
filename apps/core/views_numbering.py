@@ -7,6 +7,8 @@
 
 Здесь меняется автоматическая нумерация: режим и следующий номер новых документов. Номер
 отдельного документа меняется в его карточке — туда можно вписать и меньший свободный номер.
+Меньшее значение следующего номера — не ошибка, а частый вопрос: ответ — на той же странице,
+рядом с таблицей, введённое остаётся в поле (_settings_page).
 """
 from django.contrib import messages
 from django.http import Http404
@@ -50,21 +52,29 @@ class NumberingSettingsView(RoleRequiredMixin, TemplateView):
     template_name = "core/numbering_settings.html"
 
     def get_context_data(self, **kwargs):
-        ctx = super().get_context_data(**kwargs)
         series = numbering.SERIES["invoice"]
-        year = _year(self.request, series)
-        setting = NumberingSetting.objects.filter(doc_type=series.doc_type).select_related("changed_by").first()
-        info = numbering.overview(series, year)
-        found = numbering.coincidences(series, year)
-        ctx.update(
-            series=series, year=year, years=numbering.years_of(series), setting=setting, info=info,
-            mode_label=dict(NumberingSetting.MODE_CHOICES)[info["mode"]], target_mode=(
-                NumberingSetting.MODE_ORGANIZATION if info["shared"] else NumberingSetting.MODE_SHARED),
-            coincidences=len(found), duplicates=numbering.duplicates(series, year),
-            other_series=numbering.OTHER_SERIES, max_value=numbering.MAX_VALUE,
-            journal=NumberingChange.objects.select_related("user")[:JOURNAL_SIZE],
-        )
-        return ctx
+        return {**super().get_context_data(**kwargs), **_settings_context(series, _year(self.request, series))}
+
+
+def _settings_context(series, year):
+    setting = NumberingSetting.objects.filter(doc_type=series.doc_type).select_related("changed_by").first()
+    info = numbering.overview(series, year)
+    found = numbering.coincidences(series, year)
+    return {
+        "series": series, "year": year, "years": numbering.years_of(series), "setting": setting, "info": info,
+        "mode_label": dict(NumberingSetting.MODE_CHOICES)[info["mode"]], "target_mode": (
+            NumberingSetting.MODE_ORGANIZATION if info["shared"] else NumberingSetting.MODE_SHARED),
+        "coincidences": len(found), "duplicates": numbering.duplicates(series, year),
+        "other_series": numbering.OTHER_SERIES, "max_value": numbering.MAX_VALUE,
+        "journal": NumberingChange.objects.select_related("user", "organization")[:JOURNAL_SIZE],
+    }
+
+
+def _settings_page(request, series, year, organization, value, text):
+    """Страница настройки с пояснением: ничего не изменено, введённое значение — в том же поле."""
+    return render(request, NumberingSettingsView.template_name, {
+        **_settings_context(series, year), "notice": text, "entered_value": value,
+        "entered_for": organization.pk if organization else None})
 
 
 @require_POST
@@ -118,40 +128,37 @@ def numbering_next(request):
             return redirect(_settings_url(year))
     raw = (request.POST.get("value") or "").strip()
     value = numbering.number_key(raw)[1] if raw else None
-    if value is None or value < 1:
-        messages.error(request, f"Следующий номер — целое число от 1 до {numbering.spaced(numbering.MAX_VALUE)} "
-                                "(например, 00100); ничего не изменено")
-        return redirect(_settings_url(year))
     mode = numbering.current_mode(series.doc_type)
     shared = mode == NumberingSetting.MODE_SHARED
     if shared != (organization is None):
         messages.error(request, "Режим нумерации изменился — проверьте настройку ещё раз; ничего не изменено")
         return redirect(_settings_url(year))
+    if value is None or value < 1:
+        return _settings_page(request, series, year, organization, raw[:64], (
+            f"Следующий автоматический номер — целое число от 1 до {numbering.spaced(numbering.MAX_VALUE)}, "
+            "например 00100. Номер с буквами можно вписать в карточке счёта. Ничего не изменено."))
     area = numbering.Area(series.doc_type, year, None if shared else organization.pk, shared)
     label = numbering.area_label(area, organization.name if organization else None)
     if request.POST.get("step") == "apply":
         try:
             current = numbering.raise_next(series, organization, year, value, request.user)
         except numbering.Refused as exc:
-            return _next_confirm(request, series, area, label, organization, value, error=str(exc))
+            return _settings_page(request, series, year, organization, raw[:64], str(exc))
         messages.success(request, f"{series.title} — {label}: следующий автоматический номер "
                                   f"{numbering.format_number(value)} (был {numbering.format_number(current)})")
         return redirect(_settings_url(year))
-    return _next_confirm(request, series, area, label, organization, value)
-
-
-def _next_confirm(request, series, area, label, organization, value, error=None):
     current, stopped = numbering.next_or_reason(area)
-    if error is None and current is None:
-        error = f"{series.title}: {stopped}. Следующий номер не изменён"
-    elif error is None and value < int(current):
-        error = (f"{series.title} — {label}: следующий номер не может быть меньше {current}: номера до него уже "
-                 "использовались или выдавались. Счётчик не понижается — иначе повторно выдались бы номера "
-                 "удалённых документов. Меньший свободный номер можно вписать вручную в карточке документа")
-    elif error is None and current is not None and value == int(current):
-        error = f"{series.title} — {label}: следующий номер уже {current} — менять нечего"
+    text = None
+    if current is None:
+        text = f"{series.title}: {stopped}. Следующий номер не изменён"
+    elif value < int(current):
+        text = numbering.lower_text(series, area, value, int(current))
+    elif value == int(current):
+        text = f"Следующий автоматический номер уже {current} — менять нечего."
+    if text:
+        return _settings_page(request, series, year, organization, raw[:64], text)
     return render(request, "core/numbering_confirm.html", {
         "action": "next", "series": series, "year": area.year, "label": label, "organization": organization,
-        "value": value, "value_text": numbering.format_number(value), "current": current, "error": error,
-        "skipped_to": numbering.format_number(value - 1) if value > 1 else None,
+        "value": value, "value_text": numbering.format_number(value), "current": current,
+        "skipped_to": numbering.format_number(value - 1),
     })
