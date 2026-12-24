@@ -1,7 +1,9 @@
 from django import forms
+from django.apps import apps
 from django.contrib import admin, messages
 from django.db import transaction
 from django.http import HttpResponseRedirect
+from django.utils.text import capfirst
 
 from apps.core import numbering
 from apps.core.forms import LineAdminForm
@@ -70,8 +72,13 @@ class InvoiceAdmin(admin.ModelAdmin):
 
     def get_deleted_objects(self, objs, request):
         """Связанные платежи и отгрузки — среди того, что мешает удалению: страница подтверждения
-        показывает их и не предлагает удалить."""
+        показывает их и не предлагает удалить. Django находит их и сам (PROTECT), но показывает номер и тому, кому
+        документ закрыт, а при проведённом документе вместо списка пишет о нехватке прав на его удаление —
+        поэтому здесь только список invoice_links."""
         to_delete, model_count, perms_needed, protected = super().get_deleted_objects(objs, request)
+        names = {str(apps.get_model(label)._meta.verbose_name) for label in invoice_links.LINKED_MODELS}
+        protected = [item for item in protected if not str(item).startswith(tuple(f"{capfirst(name)}: " for name in names))]
+        perms_needed = {name for name in perms_needed if str(name) not in names}
         for document in invoice_links.linked([invoice.pk for invoice in objs]):
             options = document._meta
             allowed = request.user.has_perm(f"{options.app_label}.view_{options.model_name}")

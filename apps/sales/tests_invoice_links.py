@@ -1,8 +1,11 @@
 """Счёт со связанными документами: удаление и возврат в черновики (WH-01, apps/sales/invoice_links.py)."""
 import re
+from unittest import mock
 
-from django.contrib.auth.models import Group
-from django.db.models import ProtectedError
+from django.contrib.auth.models import Group, Permission
+from django.db import IntegrityError, connection, transaction
+from django.db.models import PROTECT, ProtectedError, QuerySet
+from django.db.models.deletion import Collector
 from django.test import TestCase
 from django.urls import reverse
 from django.utils.html import strip_tags
@@ -212,7 +215,7 @@ class DeleteTests(LinksWorld):
         self.client.force_login(self.boss)
         for invoice, document, _ in self.every_link():
             url = reverse("admin:sales_invoice_delete", args=[invoice.pk])
-            self.assertContains(self.client.get(url), document.number)
+            self.assertContains(self.client.get(url), f"{document}</li>", count=1)      # документ — один раз
             self.client.post(url, {"post": "yes"})
             self.assertKept(invoice, document)
             self.client.post(reverse("admin:sales_invoice_changelist"), {
@@ -222,12 +225,90 @@ class DeleteTests(LinksWorld):
         self.client.post(reverse("admin:sales_invoice_delete", args=[free.pk]), {"post": "yes"})
         self.assertFalse(Invoice.objects.filter(pk=free.pk).exists())
 
+    def test_admin_does_not_show_closed_documents(self):
+        """Сотрудник панели может удалять счета, но платежи и отгрузки ему закрыты: номеров нет."""
+        clerk = User.objects.create_user("links-clerk", password="x", is_staff=True)
+        clerk.user_permissions.add(*Permission.objects.filter(codename__in=("view_invoice", "delete_invoice",
+                                                                            "delete_invoiceline")))
+        self.client.force_login(clerk)
+        for invoice, document, _ in self.every_link():
+            page = self.client.get(reverse("admin:sales_invoice_delete", args=[invoice.pk]))
+            self.assertContains(page, f"{document._meta.verbose_name} (нет доступа)</li>", count=1)
+            self.assertNotContains(page, document.number)
+            self.client.post(reverse("admin:sales_invoice_delete", args=[invoice.pk]), {"post": "yes"})
+            self.assertKept(invoice, document)
+
     def test_return_of_the_buyer_keeps_its_shipment(self):
         invoice, shipment = self.linked("shipment", True)
         back = self.data.give_back(shipment, (self.data.service, 1, 100))
         with self.assertRaises(ProtectedError):
             invoice.delete()
         self.assertEqual(CustomerReturn.objects.get(pk=back.pk).shipment.invoice, invoice)
+
+
+class SecondLineTests(LinksWorld):
+    """ACC-11: PROTECT у Payment.invoice и Shipment.invoice — на случай удаления мимо проверок модели."""
+
+    def test_links_are_protected(self):
+        for model in (Payment, Shipment):
+            field = model._meta.get_field("invoice")
+            self.assertIs(field.remote_field.on_delete, PROTECT, model)
+            self.assertTrue(field.null and field.blank)         # документ без счёта по-прежнему возможен
+
+    def test_plain_queryset_and_collector_refuse(self):
+        """Обычная выборка Django: InvoiceQuerySet.delete() не вызывается, отказывает сама связь."""
+        for invoice, document, _ in self.every_link():
+            ids = [self.invoice().pk, invoice.pk]
+            for name, delete in {
+                "выборка Django": lambda: QuerySet(Invoice).filter(pk__in=ids).delete(),
+                "сборщик": lambda: _collect(Invoice, ids),
+                "без первой проверки": lambda: _without_check(invoice.delete),
+            }.items():
+                with self.subTest(name), self.assertRaises(ProtectedError) as caught, transaction.atomic():
+                    delete()
+                self.assertEqual(list(caught.exception.protected_objects), [document])
+                self.assertKept(invoice, document)
+                self.assertEqual(Invoice.objects.filter(pk__in=ids).count(), 2)
+
+    def test_deleting_the_buyer_or_organization_does_not_reach_documents(self):
+        for invoice, document, _ in self.every_link():
+            for owner in (invoice.customer, invoice.organization, invoice.warehouse):
+                with self.assertRaises(ProtectedError), transaction.atomic():
+                    type(owner)._base_manager.filter(pk=owner.pk).delete()
+                self.assertKept(invoice, document)
+
+    def test_raw_sql_is_stopped_by_the_foreign_key_only(self):
+        """PROTECT запросов SQL не видит. Отказывает внешний ключ базы — он был и раньше."""
+        for invoice, document, _ in self.every_link():
+            with self.assertRaises(IntegrityError), transaction.atomic():
+                invoice.lines.all()._raw_delete("default")
+                QuerySet(Invoice).filter(pk=invoice.pk)._raw_delete("default")
+                connection.check_constraints()              # отложенная проверка — сейчас, а не при фиксации
+            self.assertKept(invoice, document)
+
+    def test_refusal_names_each_document_once(self):
+        """Связь отклоняет удаление вместе с первой проверкой — в сообщении документ по-прежнему один раз и нет
+        общей фразы о «других документах»."""
+        invoice, payment = self.linked("payment", True)
+        self.data.order(invoice)
+        with self.assertRaises(invoice_links.InvoiceInUse) as caught:
+            invoice.delete()
+        self.assertEqual((caught.exception.documents, [item._meta.label for item in caught.exception.others]),
+                         ([payment], ["orders.OrderInvoice"]))
+        text, = self.texts(self.client.post(reverse("invoice_delete", args=[invoice.pk])))
+        self.assertEqual(text.count(f"№ {payment.number}"), 1)
+        self.assertNotIn("ссылки из других документов", text)
+
+
+def _collect(model, ids):
+    collector = Collector(using="default")
+    collector.collect(model._base_manager.filter(pk__in=ids))
+    collector.delete()
+
+
+def _without_check(delete):
+    with mock.patch.object(invoice_links, "check_delete"):
+        delete()
 
 
 class UnpostTests(LinksWorld):

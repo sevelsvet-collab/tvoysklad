@@ -370,7 +370,8 @@ class Shipment(PostableMixin, models.Model):
         "partners.Counterparty", on_delete=models.PROTECT, verbose_name="Покупатель", related_name="shipments",
     )
     invoice = models.ForeignKey(
-        Invoice, on_delete=models.SET_NULL, null=True, blank=True, verbose_name="Счёт-основание", related_name="shipments",
+        # PROTECT — второй рубеж за invoice_links (там же объяснение для пользователя)
+        Invoice, on_delete=models.PROTECT, null=True, blank=True, verbose_name="Счёт-основание", related_name="shipments",
     )
     comment = models.TextField("Комментарий", blank=True)
     # Основание в ТОРГ-12 — три режима (torg12_basis_mode):

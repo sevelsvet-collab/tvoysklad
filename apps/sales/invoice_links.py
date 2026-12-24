@@ -1,7 +1,7 @@
 """Документы, которые держат счёт покупателю: платежи и отгрузки (WH-01).
 
-Payment.invoice и Shipment.invoice — SET_NULL: раньше удаление счёта молча обрывало эти связи. По отгрузке
-после этого не видно, что она оплачена, по платежу — за что он. Правило:
+Раньше удаление счёта молча обрывало эти связи (SET_NULL). По отгрузке после этого не видно, что она оплачена, по
+платежу — за что он. Правило:
     * счёт со связанным платежом или отгрузкой, проведёнными или черновиками, не удаляется;
     * выставленный счёт не возвращается в черновики, пока по нему есть проведённый платёж или
       проведённая отгрузка. Связанные черновики возврату не мешают: связь сохраняется.
@@ -10,6 +10,11 @@ Payment.invoice и Shipment.invoice — SET_NULL: раньше удаление 
 Правило действует в модели (Invoice.delete(), Invoice.save() и массовые InvoiceQuerySet), поэтому одинаково для
 карточки, списка, административной панели и кода. Задачи, заказы и распределения возвратов держат счёт сами
 (PROTECT).
+
+Второй рубеж (ACC-11): Payment.invoice и Shipment.invoice — тоже PROTECT. Если удаление пойдёт мимо InvoiceQuerySet
+(обычная выборка Django, каскад от другой записи), Django откажет сам. Это проверка Django, а не базы: удаление
+запросом SQL или QuerySet._raw_delete() она не видит — там остаётся внешний ключ, он не даёт оставить ссылку на
+несуществующий счёт. Понятный текст пользователю даёт только проверка здесь, поэтому она и осталась первой.
 
 Одновременные операции. Строка счёта блокируется до проверки. Ту же строку блокируют сохранение платежа
 (finance.services, уровень 4) и отгрузки (Shipment.before_write) — у них это последняя блокировка. Кто
@@ -29,6 +34,7 @@ from apps.core.constants import DOC_POSTED
 from apps.core.protection import protected_details
 from apps.inventory.services import StockError
 
+LINKED_MODELS = ("finance.Payment", "sales.Shipment")
 SHOWN = 5           # документов в одном сообщении
 
 # Текст владельца от 23.12.2026. Удалить или отвязать платёж программа не советует: это обход защиты
@@ -80,7 +86,7 @@ def require(invoice_ids):
 def linked(invoice_ids, posted_only=False):
     """Платежи и отгрузки счетов: сначала платежи, внутри — по id."""
     found = []
-    for label in ("finance.Payment", "sales.Shipment"):
+    for label in LINKED_MODELS:
         rows = apps.get_model(label)._base_manager.filter(invoice_id__in=list(invoice_ids)).order_by("pk")
         found += rows.filter(status=DOC_POSTED) if posted_only else rows
     return found
@@ -95,13 +101,13 @@ def check_delete(invoice_ids):
 
 
 def _other_links(ids):
-    """Что ещё не даст удалить счета: сообщить обо всём сразу. Иначе пользователь отвязал бы платежи, а
-    счёт всё равно не удалился бы из-за задачи."""
+    """Что ещё, кроме платежей и отгрузок, не даст удалить счета: сообщить обо всём сразу. Иначе, разобравшись с
+    платежом, пользователь получил бы новый отказ — из-за задачи."""
     model = apps.get_model("sales", "Invoice")
     try:
         Collector(using=connection.alias).collect(model._base_manager.filter(pk__in=ids))
     except ProtectedError as exc:
-        return exc.protected_objects
+        return [item for item in exc.protected_objects if item._meta.label not in LINKED_MODELS]
     return []
 
 

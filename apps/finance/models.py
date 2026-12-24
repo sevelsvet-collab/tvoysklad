@@ -510,7 +510,8 @@ class Payment(models.Model):
         "partners.Counterparty", on_delete=models.PROTECT, verbose_name="Контрагент", related_name="payments",
     )
     invoice = models.ForeignKey(
-        "sales.Invoice", on_delete=models.SET_NULL, null=True, blank=True,
+        # PROTECT — второй рубеж за sales.invoice_links (там же объяснение для пользователя)
+        "sales.Invoice", on_delete=models.PROTECT, null=True, blank=True,
         verbose_name="Счёт-основание", related_name="payments",
     )
     amount = models.DecimalField("Сумма", max_digits=15, decimal_places=2, default=0)
