@@ -12,7 +12,8 @@ from datetime import date
 
 from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
-from django.test import TransactionTestCase
+from django.db.migrations.loader import MigrationLoader
+from django.test import SimpleTestCase, TransactionTestCase
 
 from apps.core import numbering
 from apps.core.models import DocumentNumber, NumberingChange, NumberingSetting, UsedNumber
@@ -34,6 +35,32 @@ def migrate(target):
     with redirect_stdout(out):
         MigrationExecutor(connection).migrate(target)
     return MigrationExecutor(connection).loader.project_state(target).apps, out.getvalue()
+
+
+class InstalledMigrationsTests(SimpleTestCase):
+    """Миграции пакета — только поверх уже установленных. Установленную нельзя переименовать, удалить или
+    поставить после новой: база, где она применена, перестала бы обновляться (InconsistentMigrationHistory)."""
+
+    INSTALLED = {("core", "0008_organization_okpo_signers"), ("sales", "0011_torg12_details"),
+                 ("finance", "0008_mark_old_refunds")}
+    PACKAGE = {("core", "0009_organization_numbering"), ("sales", "0012_shipment_torg12_basis_blank"),
+               ("sales", "0013_invoice_organization_numbering"), ("sales", "0014_shipment_invoice_protect"),
+               ("finance", "0009_payment_invoice_protect")}
+
+    def test_package_goes_after_installed_migrations(self):
+        loader = MigrationLoader(None)
+        self.assertEqual(loader.detect_conflicts(), {})
+        self.assertLessEqual(self.INSTALLED | self.PACKAGE, set(loader.graph.nodes))
+        before = {node for installed in self.INSTALLED for node in loader.graph.forwards_plan(installed)}
+        self.assertEqual(before & self.PACKAGE, set())
+        for app, name in self.INSTALLED:
+            first = min(number for number in self.PACKAGE if number[0] == app)
+            self.assertIn((app, name), loader.graph.forwards_plan(first))
+        # учёт номеров (таблицы core) — раньше заполнения из счетов; PROTECT платежа — после PROTECT отгрузки
+        plan = loader.graph.forwards_plan(("finance", "0009_payment_invoice_protect"))
+        self.assertLess(plan.index(("core", "0009_organization_numbering")),
+                        plan.index(("sales", "0013_invoice_organization_numbering")))
+        self.assertIn(("sales", "0014_shipment_invoice_protect"), plan)
 
 
 class MigrationTests(NumberingWorld, TransactionTestCase):

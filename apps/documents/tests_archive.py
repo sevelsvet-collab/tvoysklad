@@ -11,6 +11,7 @@ import pathlib
 import re
 import shutil
 import tempfile
+import tracemalloc
 import zipfile
 from decimal import Decimal
 from unittest import mock
@@ -567,6 +568,22 @@ class ResourceTests(ArchiveWorld):
         self.assertTrue(response.file_to_stream.closed)
         self.assertClean()
         close(response)                                         # повторное закрытие безвредно
+        self.assertClean()
+
+    def test_ready_pdfs_are_not_kept_in_memory(self):
+        """Полный архив, 20 PDF по 1 МБ: готовый PDF сразу уходит во временный файл, а не ждёт остальных."""
+        self.engine.side_effect = lambda html, base_url=None: (b"%PDF-" + os.urandom(1024 ** 2), "fake")
+        shipments = [self.make_shipment(str(number)) for number in range(1, archive.MAX_DOCUMENTS + 1)]
+        close(self.respond(shipments[0]))               # шаблоны и модули загружены до замера
+        tracemalloc.start()
+        try:
+            response = self.ask(SHIPMENTS, "upd", shipments)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertGreater(int(response["Content-Length"]), archive.MAX_DOCUMENTS * 1024 ** 2)
+        close(response)
+        self.assertLess(peak, 8 * 1024 ** 2)
         self.assertClean()
 
     def test_killed_while_forming_cleans_up(self):
