@@ -151,6 +151,11 @@ def check_rollback(apps, schema_editor):
         reasons.append(f"в учёте {len(history)} номеров, которых нет у существующих счетов (удалённые, "
                        "перенумерованные, перенесённые в другую организацию или год; документы id "
                        f"{', '.join(map(str, sorted(set(history))[:10]))}) — после отката их можно было бы выдать повторно")
+    blank = apps.get_model("sales", "Shipment").objects.filter(torg12_basis_blank=True).count()
+    if blank:
+        # откат пакета идёт дальше, к sales.0012, и там был бы отклонён — но учёт номеров к тому времени уже очищен
+        reasons.append(f"отгрузок с основанием ТОРГ-12 «не печатать» — {blank}: прежняя версия печатала бы в них "
+                       "счёт (sales.0012)")
     if reasons:
         raise RuntimeError(
             "Откат sales.0013 (нумерация счетов по организациям) запрещён: " + "; ".join(reasons) + ". Ничего не "

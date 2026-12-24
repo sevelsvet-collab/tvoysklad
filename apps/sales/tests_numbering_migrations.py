@@ -17,7 +17,7 @@ from django.test import TransactionTestCase
 from apps.core import numbering
 from apps.core.models import DocumentNumber, NumberingChange, NumberingSetting, UsedNumber
 
-from .models import Invoice
+from .models import Invoice, Shipment
 from .tests_numbering import D, SHARED, NumberingWorld
 
 BEFORE = [("core", "0008_organization_okpo_signers"), ("sales", "0012_shipment_torg12_basis_blank")]
@@ -198,6 +198,27 @@ class MigrationTests(NumberingWorld, TransactionTestCase):
     def test_rollback_refused_after_raising_next(self):
         self.assert_refused(lambda: numbering.raise_next(SERIES, self.alfa, 2026, 100, self.people["admin"]),
                             "в журнале нумерации 1 записей")
+
+    def test_blank_basis_stops_package_rollback_before_anything_is_undone(self):
+        """«Не печатать» запрещает откат sales.0012, а sales.0013 откатывается раньше неё. Отказ — уже на 0013:
+        иначе учёт номеров и режим были бы стёрты, хотя откат не состоялся."""
+        self.old_data()
+        migrate(MigrationExecutor(connection).loader.graph.leaf_nodes())
+        shipment = Shipment.objects.create(organization=self.alfa, warehouse=self.wh, customer=self.customer,
+                                           torg12_basis_blank=True)
+        before = self.snapshot()
+        with self.assertRaisesMessage(RuntimeError, "отгрузок с основанием ТОРГ-12 «не печатать» — 1") as refused:
+            migrate([("sales", "0011_torg12_details")])
+        self.assertIn("Откат sales.0013", str(refused.exception))
+        self.assertIn("Ничего не изменено", str(refused.exception))
+        self.assertEqual(self.snapshot(), before)
+        migrate(MigrationExecutor(connection).loader.graph.leaf_nodes())
+        self.assertEqual(self.snapshot(), before)
+        # без таких отгрузок откат всего пакета проходит, документы на месте
+        Shipment.objects.filter(pk=shipment.pk).update(torg12_basis_blank=False)
+        migrate([("sales", "0011_torg12_details"), ("core", "0008_organization_okpo_signers")])
+        self.assertEqual(self.tables(), set())
+        self.assertEqual(self.snapshot(), before[:2])
 
     def test_gap_between_sales_and_core_rollback(self):
         """sales.0013 откатана (можно — сразу после установки), новая версия продолжила писать:
