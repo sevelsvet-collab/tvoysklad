@@ -179,7 +179,7 @@ class Torg12BasisBrowserTests(BrowserWorld):
         self.assertEqual(self.js_errors, [])
 
     def printed_basis_cell(self):
-        """Строка «Основание» в просмотре ТОРГ-12 (меню «Печать»): текст ячейки или None — строки нет."""
+        """Поле «Основание» в просмотре ТОРГ-12 (меню «Печать»): текст, "" — поле пустое, None — поля нет."""
         with self.page.expect_popup() as popup:
             self.print_menu("ТОРГ-12 — просмотр (HTML)").click()
         view = popup.value
@@ -190,7 +190,7 @@ class Torg12BasisBrowserTests(BrowserWorld):
         return value
 
     def test_invoice_from_shipment_keeps_no_basis_and_mode_is_explained(self):
-        """Отгрузка без счёта → «Создать → Счёт»: связь есть, а ТОРГ-12 по-прежнему без «Основания»;
+        """Отгрузка без счёта → «Создать → Счёт»: связь есть, а поле «Основание» в ТОРГ-12 по-прежнему пустое;
         карточка и окно объясняют режим «Не печатать»; из него можно перейти к тексту и к автоматическому."""
         alone = Shipment.objects.create(organization=self.org, warehouse=self.wh, customer=self.party,
                                         number="00010", date=DAY)
@@ -199,11 +199,11 @@ class Torg12BasisBrowserTests(BrowserWorld):
         self.shipment = alone
         self.open_card()
         self.assertIn("не печатается — отгрузка без счёта", self.line())
-        self.assertIsNone(self.printed_basis_cell())
+        self.assertEqual(self.printed_basis_cell(), "")
         self.page.get_by_role("button", name="Создать").click()
         with self.page.expect_navigation():
             self.page.locator("#shipment-create-menu").get_by_role("button", name="Счёт").click()
-        self.assertIn("Основание в ТОРГ-12 отгрузки не изменилось: строка «Основание» не печатается",
+        self.assertIn("Основание в ТОРГ-12 отгрузки не изменилось: поле «Основание» остаётся пустым",
                       self.page.locator(".alert-info").inner_text())
         invoice = Invoice.objects.exclude(pk=self.invoice.pk).get()
         self.assertEqual(Shipment.objects.get(pk=alone.pk).invoice, invoice)
@@ -213,7 +213,7 @@ class Torg12BasisBrowserTests(BrowserWorld):
         badge = self.page.locator("[data-torg12-basis] .badge")
         self.assertEqual(badge.inner_text(), "задано: не печатать")
         self.assertIn("даже если у отгрузки есть счёт", badge.get_attribute("title"))
-        self.assertIsNone(self.printed_basis_cell())                    # печать — как до создания счёта
+        self.assertEqual(self.printed_basis_cell(), "")                 # печать — как до создания счёта
 
         modal = self.open_basis()
         self.assertTrue(modal.locator("#basis-mode-blank").is_checked())
@@ -225,8 +225,8 @@ class Torg12BasisBrowserTests(BrowserWorld):
         self.assertEqual(self.printed_basis_cell(), "Договор № 9")
         self.open_basis().locator("#basis-mode-blank").check()
         self.submit("Сохранить")
-        self.assertIn("не печатается, даже если у отгрузки есть счёт", self.page.locator(".alert-success").inner_text())
-        self.assertIsNone(self.printed_basis_cell())
+        self.assertIn("не печатается — поле останется пустым, даже если у отгрузки есть счёт", self.page.locator(".alert-success").inner_text())
+        self.assertEqual(self.printed_basis_cell(), "")
         self.open_basis()
         self.submit("Вернуть автоматическое")
         self.assertIn(f"Счёт № {invoice.number}", self.line())
