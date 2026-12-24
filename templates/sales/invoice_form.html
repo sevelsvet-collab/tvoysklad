@@ -5,7 +5,7 @@
 {% load orders %}
 {% load l10n %}
 {% block title %}Счёт покупателю — Склад{% endblock %}
-{% block page_title %}{% include "documents/_doc_heading.html" with title="Счёт покупателю" %}{% endblock %}
+{% block page_title %}{% url 'invoice_number_preview' as number_url %}{% include "documents/_doc_heading.html" with title="Счёт покупателю" number_doc=object.pk|default:""|unlocalize %}{% endblock %}
 {% block content %}
 {% url 'api_counterparty_search' as cp_search_url %}
 {% url 'api_counterparty_quick_create' as cp_create_url %}
@@ -13,6 +13,8 @@
 {# data-unsaved: форма показана с ошибкой — введённое ещё не сохранено (static/js/dirty-form.js) #}
 <form method="post" id="doc-form"{% if form.is_bound %} data-unsaved{% endif %}>
   {% csrf_token %}
+  {# номер, который предложила программа: пока в поле он же, при сохранении выдаётся следующий в ряду (DocumentHeaderMixin.number_automatic) #}
+  <input type="hidden" name="number_suggested" value="{{ form.number_mark }}">
   <div class="mb-3 d-flex align-items-center gap-2 flex-wrap">
     {# «Закрыть» — туда, откуда открыт счёт (close_url проверен сервером: apps/core/return_to.py) #}
     {% include "documents/_doc_toolbar.html" with post_url_name="invoice_post" unpost_url_name="invoice_unpost" delete_url_name="invoice_delete" list_url=close_url action_query=return_query save_post_label="Сохранить и выставить" post_label="Выставить" posted_label="Выставлен" %}
@@ -43,10 +45,15 @@
       </div>
     {% endif %}
   </div>
-  {% if form.non_field_errors %}<div class="alert alert-danger">{{ form.non_field_errors }}</div>{% endif %}
+  {% if form.errors %}
+  <div class="alert alert-danger py-2" id="form-errors" role="alert"><b>Счёт не сохранён.</b> Введённое осталось на странице.
+    <ul class="mb-0">
+      {% for error in form.non_field_errors %}<li>{{ error }}</li>{% endfor %}
+      {% for field in form %}{% for error in field.errors %}<li>{% if field.name == "number" %}{{ error }}{% elif field.name == "due_date" %}План. дата оплаты: {{ error }}{% else %}{{ field.label }}: {{ error }}{% endif %}</li>{% endfor %}{% endfor %}
+    </ul>
+  </div>
+  {% endif %}
   {% include "documents/_number_conflict.html" %}
-  {# До сохранения: как введённый номер изменит автоматическую выдачу (static/js/number-preview.js, apps/core/numbering.py: manual_preview). Номер не резервируется; при сохранении сервер проверяет заново. После неудачного сохранения подсказка — сразу в разметке (InvoiceEditBase.number_preview) #}
-  <div id="number-preview" class="small mb-2{% if number_preview %} {{ number_preview.css }}{% endif %}"{% if not number_preview %} hidden{% endif %} aria-live="polite" data-url="{% url 'invoice_number_preview' %}" data-doc="{% if object.pk %}{{ object.pk|unlocalize }}{% endif %}"{% if number_preview %} data-kind="{{ number_preview.kind }}" data-next="{{ number_preview.next }}"{% endif %}>{% if number_preview %}{{ number_preview.text }}{% endif %}</div>
   {% include "documents/_lines_error.html" with what="Счёт" post_verb="выставлен" %}
   {% if debt.unknown %}{% include "sales/_invoice_review.html" %}{% endif %}
   {% invoice_order object as linked_order %}{% if linked_order %}

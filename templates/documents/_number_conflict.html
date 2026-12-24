@@ -1,21 +1,41 @@
 {% comment %}
-Номер документа занят (apps/core/numbering.py): явное действие «Получить новый номер».
-Кнопка — внутри основной формы ПОСЛЕ панели действий: Enter в поле по-прежнему нажимает
-«Сохранить» (первая кнопка формы), а не эту. Номер из поля не берётся, при сохранении
-выдаётся следующий свободный в ряду документа. Предпросмотр номер не резервирует.
+Номер документа занят (apps/core/numbering.py): что можно сделать прямо сейчас.
+Кнопки — внутри основной формы ПОСЛЕ панели действий: Enter в поле по-прежнему нажимает
+«Сохранить» (первая кнопка формы), а не их.
+
+«Получить новый номер» — номер из поля не берётся, при сохранении выдаётся следующий свободный.
+«Подтвердить» — только администратору и только для номера, который раньше был у другого
+документа: сервер выдал ключ (form.number_conflict.reuse) и при сохранении сверит его заново.
 Ожидает form (DocumentHeaderMixin) с form.number_conflict.
 {% endcomment %}
-{% if form.number_conflict %}
-<div class="alert alert-warning py-2" id="number-conflict">
+{% if form.number_conflict %}{% with conflict=form.number_conflict %}
+{% if conflict.reuse %}{% with reuse=conflict.reuse %}
+<div class="alert alert-warning py-2" id="number-reuse" data-number="{{ conflict.number }}">
+  <div class="fw-semibold"><i class="bi bi-exclamation-triangle me-1"></i>Использовать номер {{ conflict.number }} повторно?</div>
+  <div class="small mt-1" id="number-reuse-history">
+    Раньше: счёт № {{ reuse.number }}, «{{ reuse.organization }}», {{ reuse.year }} год, запись в учёте от {{ reuse.recorded_at|date:"d.m.Y H:i" }}.
+    {% if reuse.previous %}Этот счёт существует: сейчас он № {{ reuse.previous.number }} от {{ reuse.previous.date|date:"d.m.Y" }}, «{{ reuse.previous.organization }}».{% else %}Этот счёт удалён.{% endif %}
+    Прежний документ мог быть отправлен покупателю: два разных счёта с одним номером легко перепутать при оплате.
+  </div>
+  <label class="form-label small mt-2 mb-1" for="number-reuse-reason">Причина <span class="text-danger">*</span></label>
+  <div class="d-flex gap-2 flex-wrap">
+    <input type="text" name="number_reuse_reason" id="number-reuse-reason" maxlength="300" autocomplete="off" class="form-control form-control-sm number-reuse-reason" value="{{ form.reuse_reason }}" placeholder="Например: счёт удалён по ошибке">
+    <input type="hidden" name="number_reuse_token" value="{{ reuse.token }}">
+    <button type="submit" name="number_action" value="reuse" class="btn btn-sm btn-warning" id="number-reuse-confirm">Подтвердить и сохранить с номером {{ conflict.number }}</button>
+  </div>
+  <div class="small mt-1">Кто, когда и почему использовал номер повторно, останется в журнале нумерации. Следующий автоматический номер не изменится. Подтверждение действует {{ reuse.minutes }} минут.</div>
+</div>
+{% endwith %}{% endif %}
+<div class="alert alert-light border py-2" id="number-conflict">
   <div class="d-flex align-items-center gap-2 flex-wrap">
-    <span><i class="bi bi-exclamation-triangle me-1"></i>Номер занят — причина указана у номера вверху.</span>
+    <span>{% if conflict.kind == "used" and not conflict.reuse %}Впишите свободный номер. Или сохраните счёт с новым номером, а прежний номер позже поставит администратор — в этой же карточке.{% else %}Впишите свободный номер или сохраните счёт с новым.{% endif %}</span>
     <button type="submit" name="number_action" value="new" class="btn btn-sm btn-outline-primary" id="number-renew">Получить новый номер</button>
   </div>
   <div class="small mt-1" id="number-renew-note">
     Документ сохранится с введёнными данными, а номер будет присвоен при сохранении — следующий свободный
-    в ряду {{ form.number_conflict.area_label }}{% if form.number_conflict.next_number %}: сейчас это
-    {{ form.number_conflict.next_number }}{% endif %}. Номер заранее не резервируется: если до сохранения
+    в ряду {{ conflict.area_label }}{% if conflict.next_number %}: сейчас это
+    {{ conflict.next_number }}{% endif %}. Номер заранее не резервируется: если до сохранения
     другой документ получит этот номер, будет присвоен следующий за ним.
   </div>
 </div>
-{% endif %}
+{% endwith %}{% endif %}

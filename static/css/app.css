@@ -170,6 +170,14 @@ body { background: #fff; }
 .doc-heading { display: inline-flex; align-items: center; gap: .4rem; flex-wrap: wrap; }
 .doc-heading .form-control { display: inline-block; font-size: .95rem; font-weight: 600; }
 .doc-heading .doc-number { width: 8.5rem; }
+/* номер счёта с кнопкой подбора: поле и кнопка не расходятся по строкам */
+.doc-heading .doc-number-group { width: auto; flex-wrap: nowrap; }
+.doc-heading .doc-number-group .doc-number { flex: 0 1 8.5rem; }
+.number-preview { display: block; margin-top: .35rem; font-size: .875rem; font-weight: 400; line-height: 1.4; max-width: 60rem; }
+.number-preview[hidden] { display: none; }
+.number-preview .btn { padding: .05rem .5rem; }
+.number-note { color: #6c757d; font-size: .8rem; }
+.number-reuse-reason { max-width: 26rem; }
 .doc-heading .doc-date { width: 9.5rem; }
 .doc-heading .doc-time { width: 6.5rem; }
 

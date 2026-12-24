@@ -1,16 +1,26 @@
 {% comment %}
 Заголовок документа как в МойСклад: «Счёт покупателю № [номер] от [дата] [время]».
 Поля принадлежат основной форме документа (form="doc-form"). Ожидает: title, form.
+number_url — адрес подсказок номера (только у счёта, static/js/number-preview.js): тогда рядом с
+номером кнопка подбора, а под заголовком — подсказка; number_doc — id сохранённого документа.
 {% endcomment %}
 <span class="doc-heading">
   <span>{{ title }} №</span>
-  {{ form.number }}
+  {% if number_url %}<span class="input-group input-group-sm doc-number-group">
+    {{ form.number }}
+    <button type="button" class="btn btn-outline-secondary" id="number-suggest" title="Подобрать следующий свободный номер" aria-label="Подобрать следующий свободный номер" aria-controls="number-preview"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i></button>
+  </span>{% else %}{{ form.number }}{% endif %}
   <span>от</span>
   {{ form.date }}
   {{ form.time }}
 </span>
 {% if form.number.errors or form.date.errors or form.time.errors %}
-<span class="d-block text-danger small fw-normal mt-1">
+<span class="d-block text-danger small fw-normal mt-1" id="heading-errors">
   {% for e in form.number.errors %}{{ e }} {% endfor %}{% for e in form.date.errors %}Дата: {{ e }} {% endfor %}{% for e in form.time.errors %}Время: {{ e }}{% endfor %}
+  {% if number_url and form.number_conflict.next_number %}<span class="d-block text-body">Следующий свободный номер — {{ form.number_conflict.next_number }} <button type="button" class="btn btn-sm btn-outline-primary ms-1" data-number-use="{{ form.number_conflict.next_number }}">Использовать {{ form.number_conflict.next_number }}</button></span>{% endif %}
 </span>
+{% endif %}
+{% if number_url %}
+{# Подсказка о номере до сохранения. Номер не резервируется, при сохранении сервер проверяет заново (apps/core/numbering.py). Ожидается number_preview — подсказка, посчитанная вместе со страницей #}
+<span id="number-preview" class="number-preview{% if number_preview %} {{ number_preview.css }}{% endif %}"{% if not number_preview %} hidden{% endif %} role="status" aria-live="polite" data-url="{{ number_url }}" data-doc="{{ number_doc }}"{% if number_preview %} data-kind="{{ number_preview.kind }}" data-next="{{ number_preview.next }}"{% endif %}><span data-number-text>{% if number_preview %}{{ number_preview.text }}{% endif %}</span> <button type="button" class="btn btn-sm btn-outline-primary" data-number-use="{{ number_preview.offer }}"{% if not number_preview.offer %} hidden{% endif %}>Использовать {{ number_preview.offer }}</button> <span class="number-note" data-number-note>{% if number_preview %}{{ number_preview.note }}{% endif %}</span></span>
 {% endif %}
