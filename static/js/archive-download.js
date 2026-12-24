@@ -92,7 +92,9 @@
       if (length && !response.headers.get('Content-Encoding') && Number(length) !== blob.size) throw new TypeError('обрыв');
       const name = filename(response);
       save(blob, name);
-      show(status, 'Готово: «' + name + '», документов — ' + ids.length + '. Отметки строк сохранены.');
+      const note = response.headers.get('X-Archive-Note');
+      show(status, 'Готово: «' + name + '», документов — ' + ids.length + '. Отметки строк сохранены.' +
+        (note ? ' ' + decodeURIComponent(note) : ''));
     } else if (type.startsWith('application/json')) {
       const answer = await response.json();
       fail(answer.error, answer.documents, answer.more);

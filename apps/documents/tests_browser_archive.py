@@ -14,6 +14,7 @@ from django.test import tag
 from django.urls import reverse
 
 from apps.catalog.models import Product
+from apps.finance.models import Account, Payment
 from apps.sales.models import Invoice, Shipment
 
 from . import archive
@@ -135,7 +136,10 @@ class ArchiveBrowserTests(BrowserWorld):
         self.assertEqual(sorted(self.checked()), sorted(item.pk for item in chosen))
         self.assertNoPageProblems()
 
-    def test_invoices_have_one_form(self):
+    def test_invoices_plain_and_with_qr(self):
+        """Обычный счёт выбран сразу. С QR-кодом — у оплаченного кода нет: окно говорит об этом."""
+        type(self.org).objects.update(full_name="ООО «Вымышленная»", inn="7700000019", bank_name="АО «Придуманный банк»", bik="044525019",
+                                      bank_account="40702810000000000019", corr_account="30101810000000000019")
         invoices = []
         for org in (self.org, self.free_org):
             invoice = Invoice.objects.create(organization=org, warehouse=self.wh, customer=self.party, number="00001")
@@ -144,11 +148,21 @@ class ArchiveBrowserTests(BrowserWorld):
         self.open_list("invoice_list")
         self.page.locator("[data-list-select-all]").check()
         self.open_dialog()
-        self.assertTrue(self.dialog.get_by_label("Счёт на оплату").is_checked())
+        self.assertTrue(self.dialog.locator("#archive-invoice").is_checked())
         filename, files = self.download()
-        self.assertTrue(filename.startswith("Счета на оплату — 2 шт."))
+        self.assertRegex(filename, r"^Счета на оплату — 2 шт\.")
         self.assertEqual(len(files), 2)
         self.assertEqual({name.rsplit(" — ", 1)[1] for name in files}, {"Плательщик НДС.pdf", "Без НДС.pdf"})
+        self.assertNotIn("Без QR-кода", self.dialog.locator(".archive-status").inner_text())
+        account, _ = Account.ensure_default(Account.KIND_BANK, self.org)
+        Payment.objects.create(kind=Payment.KIND_IN, organization=self.org, account=account, invoice=invoices[0],
+                               counterparty=self.party, amount=10).post()
+        self.dialog.get_by_label("Счёт на оплату с QR-кодом").check()
+        filename, files = self.download()
+        self.assertTrue(filename.startswith("Счета на оплату с QR-кодом — 2 шт."))
+        self.assertEqual({name.split(" № ")[0]: "data:image/png;base64," in html for name, html in files.items()},
+                         {"Счёт на оплату": False, "Счёт на оплату с QR-кодом": True})
+        self.assertIn("Без QR-кода — 1 из 2", self.dialog.locator(".archive-status").inner_text())
         self.assertNoPageProblems()
 
     def test_clear_error_then_success(self):

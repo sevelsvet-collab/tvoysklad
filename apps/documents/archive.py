@@ -28,6 +28,7 @@ import zlib
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import quote
 
 from django.conf import settings
 from django.core.files import locks
@@ -81,6 +82,7 @@ class Section:
 
     url_name: str
     choices: tuple
+    default: str = ""          # форма, выбранная в окне сразу; пусто — пользователь выбирает сам
 
     @property
     def model(self):
@@ -99,7 +101,10 @@ class Section:
 INVOICES = Section("print_invoices_archive", (
     Choice(views.INVOICE_PAYMENT, "Счета на оплату", "без QR-кода — как «Счёт на оплату (PDF)» в карточке",
            "нет строк"),
-))
+    Choice(views.INVOICE_PAYMENT_QR, "Счета на оплату с QR-кодом",
+           "QR-код — на остаток к оплате. У оплаченных и требующих сверки счетов его не будет, как и в карточке",
+           "нет строк"),
+), default="invoice")
 SHIPMENTS = Section("print_shipments_archive", (
     Choice(views.TORG12, "ТОРГ-12", "только товары, услуги отгрузки не печатаются", "нет товаров"),
     Choice(views.UPD, "УПД", "все строки отгрузки", "нет строк"),
@@ -193,46 +198,63 @@ def respond(request, choice, documents):
     with ExitStack() as slot, ExitStack() as opened:
         slot.enter_context(_slot())
         file = opened.enter_context(tempfile.TemporaryFile(prefix="sklad-archive-"))
-        _write(request, choice, documents, file)
+        note = _write(request, choice, documents, file)
         file.seek(0)
         filename = f"{choice.plural} — {len(documents)} шт. — {timezone.localtime():%d.%m.%Y %H-%M}.zip"
         # при ошибке выше файл и право закрываются здесь, дальше за них отвечает ответ
         response = ArchiveResponse(file, filename, slot.pop_all())
+        if note:
+            response["X-Archive-Note"] = quote(note)        # показывает окно списка (static/js/archive-download.js)
         opened.pop_all()
     return response
 
 
 def _write(request, choice, documents, file):
+    """Собирает архив. Возвращает замечание пользователю о готовом архиве или пусто."""
     started = time.monotonic()
     written_at = timezone.localtime().timetuple()[:6]
-    names = archive_names((choice.form.title(document), document.organization.name, document.pk)
-                          for document in documents)
+    # название — то же, что у одиночной печати: счёт, в котором QR-кода не будет, его и не обещает
+    titles = [choice.form.title(document) for document in documents]
+    names = archive_names((title, document.organization.name, document.pk)
+                          for title, document in zip(titles, documents))
     # PDF уже сжаты: повторное сжатие почти ничего не даёт
     with zipfile.ZipFile(file, "w", zipfile.ZIP_STORED) as archive:
-        for done, (chosen, name) in enumerate(zip(documents, names)):
+        for done, (chosen, title, name) in enumerate(zip(documents, titles, names)):
             if time.monotonic() - started > MAX_SECONDS:
                 logger.warning("Архив «%s»: за %s с готово %s из %s", choice.title, MAX_SECONDS, done, len(documents))
                 raise ArchiveError(f"Не успели сформировать архив за {MAX_SECONDS} секунд: готово {done} из "
                                    f"{len(documents)}. Скачайте документы частями. {NOT_CREATED}", 503)
             entry = zipfile.ZipInfo(name, written_at)
             entry.external_attr = 0o644 << 16
-            archive.writestr(entry, _pdf(request, choice, chosen))
+            archive.writestr(entry, _pdf(request, choice, chosen, title))
             if file.tell() > MAX_BYTES:
                 raise ArchiveError(f"Архив больше {MAX_BYTES // 1024 ** 2} МБ: такой файл сервер может не успеть "
                                    f"передать. Скачайте документы частями. {NOT_CREATED}", 413)
+    return _qr_note(choice, documents, titles)
 
 
-def _pdf(request, choice, chosen):
+def _qr_note(choice, documents, titles):
+    """Выбрана форма с QR-кодом, а в части счетов его нет: сколько таких и как их узнать."""
+    without = sum(not title.startswith(choice.form.kind) for title in titles)
+    if not without:
+        return ""
+    return (f"Без QR-кода — {without} из {len(documents)}: по счёту нечего оплачивать, нужна сверка расчётов или у "
+            "организации не заполнены банковские реквизиты. Такие файлы названы просто «Счёт на оплату».")
+
+
+def _pdf(request, choice, chosen, title):
     """PDF одного документа — по данным на этот момент, как при печати из карточки."""
     form = choice.form
     document = form.documents(request.user).filter(pk=chosen.pk).first()
     if document is None:
         raise _unavailable()
-    named = ("number", "date", "organization_id")          # то, что уже записано в имя файла
-    if any(getattr(document, field) != getattr(chosen, field) for field in named):
-        raise ArchiveError(f"Документ изменили, пока формировался архив. Повторите. {NOT_CREATED}", 409, [label(chosen)])
     try:
         context = form.context(document)
+        # в имени файла уже записаны номер, дата, организация и то, есть ли в счёте QR-код: счёт могли
+        # изменить или оплатить, пока формировались предыдущие PDF
+        if document.organization_id != chosen.organization_id or form.title(document, context) != title:
+            raise ArchiveError(f"Документ изменили, пока формировался архив. Повторите. {NOT_CREATED}", 409,
+                               [label(chosen)])
         if not context["rows"]:
             raise _inapplicable(choice, [document])
         pdf = views.form_pdf(request, form, document, context)

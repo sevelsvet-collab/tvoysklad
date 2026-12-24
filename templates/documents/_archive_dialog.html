@@ -21,7 +21,7 @@ archive — раздел (apps/documents/archive.py, Section): адрес, пе�
           {% for choice in archive.choices %}
           <div class="form-check">
             <input class="form-check-input" type="radio" name="form" id="archive-{{ choice.code }}"
-                   value="{{ choice.code }}" data-title="{{ choice.title }}"{% if archive.choices|length == 1 %} checked{% endif %}>
+                   value="{{ choice.code }}" data-title="{{ choice.title }}"{% if choice.code == archive.default %} checked{% endif %}>
             <label class="form-check-label" for="archive-{{ choice.code }}">{{ choice.title }}
               <span class="text-muted small">— {{ choice.note }}</span></label>
           </div>

@@ -20,6 +20,7 @@ from django.apps import apps as django_apps
 from django.contrib.sessions.models import Session
 from django.core.signals import request_finished
 from django.db import close_old_connections, connection
+from django.db.models import QuerySet
 from django.http import QueryDict
 from django.test import Client, RequestFactory, SimpleTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
@@ -27,10 +28,12 @@ from django.urls import reverse
 
 from apps.core import roles
 from apps.core.models import Organization
+from apps.finance.models import Account, Payment
+from apps.partners.models import Counterparty
 from apps.purchases.models import Receipt
 from apps.sales.models import Invoice, Shipment
 
-from . import archive
+from . import archive, qr
 from . import views as print_views
 from .filenames import MAX_CHARS, MAX_NAME_BYTES, archive_names
 from .tests_sales_receipt import DAY, ReceiptWorld
@@ -38,8 +41,11 @@ from .tests_torg12_pages import ENGINE_ENV, PdfReader, _png, _squeeze
 
 INVOICES, SHIPMENTS = "print_invoices_archive", "print_shipments_archive"
 # форма архива → печать из карточки
-SINGLE = {"invoice": "print_invoice_payment", "torg12": "print_shipment_torg12", "upd": "print_shipment_upd",
+SINGLE = {"invoice": "print_invoice_payment", "invoice_qr": "print_invoice_payment_qr", "torg12": "print_shipment_torg12", "upd": "print_shipment_upd",
           "act": "print_shipment_act", "sales_receipt": "print_shipment_sales_receipt"}
+INVOICE_FORMS = ["invoice", "invoice_qr"]
+BANK = dict(bank_name="АО «Придуманный банк»", bik="044525019", bank_account="40702810000000000019",
+            corr_account="30101810000000000019")
 KIND = {"invoice": "Счёт на оплату", "torg12": "ТОРГ-12", "upd": "УПД", "act": "Акт",
         "sales_receipt": "Товарный чек"}
 SHIPMENT_FORMS = ["torg12", "upd", "act", "sales_receipt"]
@@ -92,6 +98,20 @@ class ArchiveWorld(ReceiptWorld):
         invoice.lines.create(product=self.cable, quantity=Decimal("3"), price=Decimal("1000"), vat_rate="20")
         return invoice
 
+    def fill_bank(self):
+        for org in (self.org, self.other_org):
+            for name, value in BANK.items():
+                setattr(org, name, value)
+            org.save()
+
+    def pay(self, invoice, amount, kind=Payment.KIND_IN, **extra):
+        account, _ = Account.ensure_default(Account.KIND_BANK, invoice.organization)
+        payment = Payment.objects.create(kind=kind, organization=invoice.organization, account=account, date=DAY,
+                                         counterparty=invoice.customer, amount=Decimal(amount),
+                                         invoice=invoice if kind == Payment.KIND_IN else None, **extra)
+        payment.post()
+        return payment
+
     def ask(self, url_name, form, documents, client=None):
         ids = [getattr(item, "pk", item) for item in documents]
         return (client or self.client).post(reverse(url_name), {"form": form, "ids": ids})
@@ -105,6 +125,12 @@ class ArchiveWorld(ReceiptWorld):
         pack = zipfile.ZipFile(io.BytesIO(body))
         self.assertIsNone(pack.testzip())
         return pack
+
+    def note(self, response):
+        """Замечание о готовом архиве; ответ закрыт — право формировать следующий свободно."""
+        self.assertEqual(response.status_code, 200)
+        close(response)
+        return unquote(response.get("X-Archive-Note", ""))
 
     def files(self, response):
         pack = self.unpack(response)
@@ -168,6 +194,58 @@ class ContentTests(ArchiveWorld):
             files = self.files(self.ask(INVOICES, "invoice", invoices))
             self.assertEqual(sorted(files.values()), sorted(self.single("invoice", item) for item in invoices))
             self.assertFalse(any("QR" in name for name in files))
+
+    def test_invoices_with_qr_equal_single_print(self):
+        """Счета с QR-кодом: сумма — остаток на момент печати, у оплаченного и требующего сверки кода нет, как при
+        печати из карточки. Имя файла обещает QR-код, только если он в счёте есть."""
+        self.fill_bank()
+        full, part, twin = self.make_invoice("1"), self.make_invoice("2"), self.make_invoice("2", self.other_org)
+        paid, unclear = self.make_invoice("3"), self.make_invoice("4")
+        self.pay(part, "1000.50")
+        self.pay(paid, "3000")
+        other = Counterparty.objects.create(name="Чужой плательщик", partner_type=Counterparty.TYPE_CUSTOMER)
+        # сейчас такой платёж не записать — старая запись: мимо проверок, обычной выборкой Django
+        QuerySet(Payment).filter(pk=self.pay(unclear, "10").pk).update(counterparty=other)
+        invoices = [full, part, twin, paid, unclear]
+        payloads = []
+
+        def spy(payload, *args, **kwargs):
+            payloads.append(re.search(r"\|Sum=(\d+)\|", payload).group(1))
+            return f"data:image/png;base64,SUM{payloads[-1]}"
+
+        with mock.patch.object(qr, "qr_data_uri", spy):
+            response = self.ask(INVOICES, "invoice_qr", invoices)
+            note = unquote(response["X-Archive-Note"])
+            files = self.files(response)
+            singles = {item.number + item.organization.name: self.client.get(
+                reverse(SINGLE["invoice_qr"], args=[item.pk])) for item in invoices}
+        self.assertEqual(set(files), {
+            "Счёт на оплату с QR-кодом № 1 от 03.12.2026 — ООО _Ромашка_.pdf",
+            "Счёт на оплату с QR-кодом № 2 от 03.12.2026 — ООО _Ромашка_.pdf",
+            "Счёт на оплату с QR-кодом № 2 от 03.12.2026 — ООО «Василёк».pdf",
+            "Счёт на оплату № 3 от 03.12.2026 — ООО _Ромашка_.pdf",
+            "Счёт на оплату № 4 от 03.12.2026 — ООО _Ромашка_.pdf"})
+        self.assertEqual(sorted(files.values()), sorted(single.content for single in singles.values()))
+        amounts = {name.split(" от ")[0].split("№ ")[1] + name[-8:-4]: re.findall(rb"base64,SUM(\d+)", pdf)
+                   for name, pdf in files.items()}
+        self.assertEqual(amounts, {"1шка_": [b"300000"], "2шка_": [b"199950"], "2лёк»": [b"300000"], "3шка_": [], "4шка_": []})
+        self.assertIn("Без QR-кода — 2 из 5", note)
+        for item in invoices:           # имя одиночного файла — то же название
+            name = unquote(singles[item.number + item.organization.name]["Content-Disposition"].split("filename*=UTF-8''")[1])
+            self.assertTrue(any(entry.startswith(name.removesuffix(".pdf") + " — ") for entry in files), name)
+
+    def test_note_only_when_qr_is_missing(self):
+        self.fill_bank()
+        invoice, other = self.make_invoice("1"), self.make_invoice("2", self.other_org)
+        self.assertEqual(self.note(self.ask(INVOICES, "invoice_qr", [invoice, other])), "")
+        Organization.objects.filter(pk=self.other_org.pk).update(bik="")
+        response = self.ask(INVOICES, "invoice_qr", [invoice, other])
+        self.assertIn("Без QR-кода — 1 из 2", unquote(response["X-Archive-Note"]))
+        response["X-Archive-Note"].encode("ascii")
+        self.assertEqual(sorted("QR" in name for name in self.files(response)), [False, True])
+        self.pay(invoice, "3000")
+        for url_name, form, item in ((INVOICES, "invoice", invoice), (SHIPMENTS, "upd", self.make_shipment())):
+            self.assertEqual(self.note(self.ask(url_name, form, [item])), "")
 
     def test_document_data_is_kept(self):
         """Сверка не с одиночной печатью, а с самими данными: историческая цена, основание, подпись,
@@ -302,7 +380,7 @@ class RefusalTests(ArchiveWorld):
                 self.assertRefused(self.ask(SHIPMENTS, form, [shipment]), 400, "Выберите печатную форму")
         self.assertRefused(self.client.post(reverse(SHIPMENTS), {"ids": [shipment.pk]}), 400,
                            "Выберите печатную форму")
-        for form in ("upd", "invoice_qr", ""):
+        for form in ("upd", "invoice_QR", "torg12", ""):
             self.assertRefused(self.ask(INVOICES, form, [invoice]), 400, "Выберите печатную форму")
         self.engine.assert_not_called()
 
@@ -414,6 +492,23 @@ class RefusalTests(ArchiveWorld):
                 self.engine.side_effect = during(change)
                 self.assertRefused(self.ask(SHIPMENTS, "upd", [first, second]), status, text)
 
+    def test_invoice_paid_while_forming(self):
+        """Счёт оплатили после того, как имя «с QR-кодом» уже выбрано: архив не создаётся, повтор — без кода."""
+        self.fill_bank()
+        first, second = self.make_invoice("1"), self.make_invoice("2")
+
+        def engine(html, base_url=None):
+            if "№ 1 от" in html:
+                self.pay(second, "3000")
+            return fake_pdf(html, base_url)
+
+        self.engine.side_effect = engine
+        answer = self.assertRefused(self.ask(INVOICES, "invoice_qr", [first, second]), 409, "изменили")
+        self.assertEqual(answer["documents"], ['№ 2 от 03.12.2026 — ООО "Ромашка"'])
+        self.engine.side_effect = fake_pdf
+        names = list(self.files(self.ask(INVOICES, "invoice_qr", [first, second])))
+        self.assertEqual(["QR" in name for name in names], [True, False])
+
     def test_time_limit(self):
         shipments = [self.make_shipment(f"{n}") for n in (1, 2, 3)]
         clock = iter([0, 1, archive.MAX_SECONDS - 1, archive.MAX_SECONDS + 1])
@@ -518,7 +613,7 @@ class AccessTests(ArchiveWorld):
         shipment, invoice = self.make_shipment(), self.make_invoice()
         for role in [*roles.ALL_ROLES, None]:
             self.client.force_login(self.user(role, f"a-{role}"))
-            for url_name, document, forms in ((INVOICES, invoice, ["invoice"]), (SHIPMENTS, shipment, SHIPMENT_FORMS)):
+            for url_name, document, forms in ((INVOICES, invoice, INVOICE_FORMS), (SHIPMENTS, shipment, SHIPMENT_FORMS)):
                 for form in forms:
                     with self.subTest(role=role, form=form):
                         single = self.client.get(reverse(SINGLE[form], args=[document.pk]), {"fmt": "html"}).status_code
@@ -550,16 +645,16 @@ class AccessTests(ArchiveWorld):
         self.assertEqual(self.ask(SHIPMENTS, "upd", [shipment], client=strict).status_code, 403)
 
     def test_dialog_in_lists(self):
-        for url_name, url, forms in (("invoice_list", INVOICES, ["invoice"]),
-                                     ("shipment_list", SHIPMENTS, SHIPMENT_FORMS)):
+        for url_name, url, forms, chosen in (("invoice_list", INVOICES, INVOICE_FORMS, ["invoice"]),
+                                             ("shipment_list", SHIPMENTS, SHIPMENT_FORMS, [])):
             page = self.client.get(reverse(url_name)).content.decode("utf-8")
             self.assertEqual(page.count('data-bs-target="#archive-dialog"'), 1)
             dialog = page[page.index('id="archive-dialog"'):]
             self.assertIn(f'data-limit="{archive.MAX_DOCUMENTS}"', dialog)
             self.assertIn(f'action="{reverse(url)}"', dialog)
             self.assertEqual(re.findall(r'name="form" id="[^"]+"\s+value="([^"]+)"', dialog), forms)
-            # единственная форма выбрана сразу, из нескольких выбирает пользователь
-            self.assertEqual(dialog.count(" checked>"), 1 if len(forms) == 1 else 0)
+            # обычный счёт выбран сразу; формы отгрузки равноправны — выбирает пользователь
+            self.assertEqual(re.findall(r'value="([^"]+)" data-title="[^"]+" checked>', dialog), chosen)
         self.assertNotIn("archive-dialog", self.client.get(reverse("customer_return_list")).content.decode("utf-8"))
 
 
@@ -648,7 +743,8 @@ class RealEngineTests(ArchiveWorld):
         invoice = self.make_invoice()
         lines = [(self.cable, str(n), "1234.50", "20") for n in range(1, 41)] + [(self.delivery, "1", "500", "none")]
         shipments = [self.make_shipment("00010", invoice=invoice), self.make_shipment("00011", lines=lines)]
-        cases = [(SHIPMENTS, form, shipments) for form in SHIPMENT_FORMS] + [(INVOICES, "invoice", [invoice])]
+        cases = [(SHIPMENTS, form, shipments) for form in SHIPMENT_FORMS] + [
+            (INVOICES, form, [invoice]) for form in INVOICE_FORMS]
         with mock.patch.object(print_views, "render_pdf", recording):
             for url_name, form, documents in cases:
                 with self.subTest(form=form):

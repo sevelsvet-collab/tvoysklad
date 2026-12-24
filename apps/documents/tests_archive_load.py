@@ -23,7 +23,7 @@ from django.test import override_settings
 
 from . import archive
 from . import views as print_views
-from .tests_archive import INVOICES, SHIPMENT_FORMS, SHIPMENTS, ArchiveWorld, close
+from .tests_archive import INVOICE_FORMS, INVOICES, SHIPMENT_FORMS, SHIPMENTS, ArchiveWorld, close
 from .tests_torg12_pages import ENGINE_ENV, _png
 
 LOAD_ENV, LINES_ENV = "ARCHIVE_LOAD_DIR", "ARCHIVE_LOAD_LINES"
@@ -69,6 +69,7 @@ class ArchiveLoad(ArchiveWorld):
             engines.add(engine)
             return pdf, engine
 
+        self.fill_bank()                    # без банковских реквизитов QR-код не печатается
         report = self.out / "report.txt"
         report.write_text("", encoding="utf-8")
 
@@ -92,7 +93,7 @@ class ArchiveLoad(ArchiveWorld):
                 for invoice in invoices:
                     for product, quantity, price, vat in lines[1:]:
                         invoice.lines.create(product=product, quantity=quantity, price=price, vat_rate=vat)
-                for url_name, form, documents in [(INVOICES, "invoice", invoices)] + [
+                for url_name, form, documents in [(INVOICES, form, invoices) for form in INVOICE_FORMS] + [
                         (SHIPMENTS, form, shipments) for form in SHIPMENT_FORMS]:
                     spent.clear()
                     started = time.perf_counter()
