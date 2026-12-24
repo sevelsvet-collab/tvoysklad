@@ -256,8 +256,8 @@ class PrintSamples(ReceiptWorld):
         return [(product, *row, "none") for product, row in zip(products, rows)]
 
     def bill(self, lines):
-        invoice = Invoice.objects.create(organization=self.org, warehouse=self.wh, customer=self.customer, number="00058",
-                                         date=DAY)
+        # номер выдаёт программа: счетов несколько, а занятый номер она второй раз не примет
+        invoice = Invoice.objects.create(organization=self.org, warehouse=self.wh, customer=self.customer, date=DAY)
         for product, quantity, price, discount, vat in lines:
             invoice.lines.create(product=product, quantity=Decimal(quantity), price=Decimal(price),
                                  discount=Decimal(discount), vat_rate=vat)
