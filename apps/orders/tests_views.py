@@ -306,10 +306,16 @@ class RoleTests(ViewsBase):
         self.assertEqual(order_state(), before)
 
     def test_menu_shows_orders_only_to_those_who_may_open_them(self):
-        url = reverse("order_list")
+        """Вкладка — в разделе «Продажи»; пункт раздела ведёт на сам раздел (apps/core/sections.py)."""
+        url, section = reverse("order_list"), reverse("section_home", args=["sales"])
         for user, shown in ((self.admin, True), (self.manager, True), (self.keeper, False), (self.accountant, False)):
-            page = self.as_user(user).get(reverse("task_mine")).content.decode()
-            self.assertEqual(f'href="{url}"' in page, shown, user.username)
+            client = self.as_user(user)
+            outside = client.get(reverse("task_mine")).content.decode()
+            inside = client.get(section, follow=True)
+            with self.subTest(user=user.username):
+                self.assertNotIn(f'href="{url}"', outside)
+                self.assertEqual(f'href="{url}"' in inside.content.decode(), shown)
+                self.assertEqual(f'href="{section}"' in outside, inside.status_code == 200)
 
 
 class StartTests(ViewsBase):

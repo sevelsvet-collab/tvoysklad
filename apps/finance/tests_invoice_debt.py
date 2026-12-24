@@ -582,6 +582,7 @@ class ReviewTests(DebtWorld, TestCase):
 
     def test_number_of_queries_does_not_depend_on_the_number_of_invoices(self):
         self.ship_invoice()                             # строки отгрузок читаются, только если отгрузки есть
+        self.client.get(reverse("invoice_list"))        # первое открытие один раз запоминает вкладку раздела
         with CaptureQueriesContext(connection) as one:
             self.client.get(reverse("invoice_list"))
         for index in range(6):
