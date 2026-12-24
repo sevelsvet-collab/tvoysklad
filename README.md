@@ -80,7 +80,8 @@ copy .env.example .env          # при необходимости отреда
 товарный чек) и входящего платежа (приходный ордер).
 Каждая форма доступна как PDF и как HTML-предпросмотр (`?fmt=html`).
 ТОРГ-12: источники всех граф и реквизитов — [docs/torg12-compliance.md](docs/torg12-compliance.md).
-Что исправить в остальных формах (план) — [docs/accounting-documents-improvements.md](docs/accounting-documents-improvements.md).
+Счёт, акт, УПД и договор: правила и ограничения — [docs/accounting-fixes-a.md](docs/accounting-fixes-a.md).
+Что ещё исправить в формах (план) — [docs/accounting-documents-improvements.md](docs/accounting-documents-improvements.md).
 Поиск бухгалтерских ошибок в копии базы, только чтение — [docs/accounting-diagnostics.md](docs/accounting-diagnostics.md).
 
 Движок PDF выбирается автоматически: **WeasyPrint** (лучшее качество, боевой Linux),
