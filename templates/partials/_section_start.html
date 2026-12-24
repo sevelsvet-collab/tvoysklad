@@ -1,0 +1,18 @@
+{% comment %}Личная настройка «При открытии раздела» (apps/core/sections.py: start_setting) — кнопка справа от вкладок, на страницах списков раздела. Сохраняется сразу (static/js/section-start.js). Ожидает section_start и nav_active.{% endcomment %}
+<div class="dropdown section-start">
+  <button type="button" class="btn btn-sm btn-link" id="section-start-toggle" data-bs-toggle="dropdown" data-bs-auto-close="outside" aria-expanded="false" title="Что открывать в разделе «{{ nav_active.title }}»" aria-label="Что открывать в разделе «{{ nav_active.title }}»"><i class="bi bi-sliders2" aria-hidden="true"></i></button>
+  <form method="post" action="{% url 'section_start' code=section_start.code %}" class="dropdown-menu dropdown-menu-end p-3" id="section-start" data-no-dirty>{% csrf_token %}
+    <input type="hidden" name="next" value="{{ request.get_full_path }}">
+    <fieldset>
+      <legend class="section-start-title">При открытии раздела «{{ nav_active.title }}»</legend>
+      <div class="form-check"><input type="radio" class="form-check-input" name="start" id="section-start-last" value=""{% if not section_start.start %} checked{% endif %}><label class="form-check-label" for="section-start-last">Последний открытый подраздел</label></div>
+      {% for tab in section_start.tabs %}
+      <div class="form-check"><input type="radio" class="form-check-input" name="start" id="section-start-{{ tab.code }}" value="{{ tab.code }}"{% if tab.code == section_start.start %} checked{% endif %}><label class="form-check-label" for="section-start-{{ tab.code }}">{{ tab.title }}</label></div>
+      {% endfor %}
+    </fieldset>
+    {% if section_start.lost %}<div class="small text-muted mt-2" id="section-start-lost">Выбранный раньше подраздел сейчас недоступен — открывается первый доступный.</div>{% endif %}
+    <div class="small text-muted mt-2">Только для вас, на всех ваших устройствах.</div>
+    <div class="small mt-1" id="section-start-status" role="status" aria-live="polite"></div>
+    <noscript><button type="submit" class="btn btn-sm btn-primary mt-2">Сохранить</button></noscript>
+  </form>
+</div>

@@ -46,7 +46,7 @@ from django.urls import reverse
 from django.utils.cache import add_never_cache_headers
 from django.utils.functional import cached_property
 
-from . import return_to
+from . import return_to, sections
 from .constants import DOC_STATUS_CHOICES
 from .pagination import PageSizeMixin
 
@@ -340,6 +340,7 @@ class FilteredListMixin(PageSizeMixin):
             add_never_cache_headers(response)       # «Назад» показывает текущие данные, не копию
             if self.list_state["explicit"]:
                 self._remember_list()
+        sections.remember_visit(request, response)      # последняя открытая вкладка раздела меню
         return response
 
     def get_paginate_by(self, queryset):

@@ -51,14 +51,18 @@ body { background: #fff; }
 
 /* ---------- Подменю раздела ---------- */
 
+.submenu-bar { display: flex; align-items: center; border-bottom: 1px solid #e3e7ea; background: #fff; }
 .submenu {
   display: flex;
+  flex: 1;
+  min-width: 0;                 /* вкладки прокручиваются, кнопка настройки справа остаётся на месте */
   gap: .25rem;
   padding: 0 1rem;
-  border-bottom: 1px solid #e3e7ea;
-  background: #fff;
   overflow-x: auto;
 }
+.section-start { flex: none; padding-right: .5rem; }
+.section-start .dropdown-menu { width: 19rem; max-width: calc(100vw - 1rem); }
+.section-start-title { font-size: .9rem; font-weight: 600; margin-bottom: .5rem; }
 
 .submenu-item {
   padding: .55rem .9rem;

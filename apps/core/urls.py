@@ -1,9 +1,13 @@
 from django.urls import path
 
-from . import views, views_numbering
+from . import views, views_numbering, views_sections
 
 urlpatterns = [
     path("", views.DashboardView.as_view(), name="dashboard"),
+
+    # Раздел верхнего меню: вкладку выбирает сервер (apps/core/sections.py)
+    path("section/<slug:code>/", views_sections.section_home, name="section_home"),
+    path("section/<slug:code>/start/", views_sections.section_start, name="section_start"),
 
     # Публичные страницы — открыты без входа
     path("about/", views.AboutView.as_view(), name="about"),

@@ -21,7 +21,7 @@
   <nav class="topbar-nav">
     {% for s in nav_sections %}
       {% if s.url %}
-        <a href="{{ s.url }}" class="topbar-item {% if s.active %}active{% endif %}">
+        <a href="{{ s.home|default:s.url }}" class="topbar-item {% if s.active %}active{% endif %}">
           <i class="bi {{ s.icon }}"></i><span>{{ s.title }}</span>
         </a>
       {% else %}
@@ -45,6 +45,7 @@
   </div>
 </header>
 {% if nav_active %}
+<div class="submenu-bar">
 <div class="submenu">
   {% for item in nav_active.submenu %}
     {% if item.url %}
@@ -53,6 +54,8 @@
       <span class="submenu-item disabled" title="Модуль в разработке">{{ item.title }}</span>
     {% endif %}
   {% endfor %}
+</div>
+{% if section_start %}{% include "partials/_section_start.html" %}{% endif %}
 </div>
 {% endif %}
 {% endif %}{# not embed #}
@@ -82,6 +85,7 @@
 <script src="{% static 'js/list.js' %}{% if asset_version %}?v={{ asset_version }}{% endif %}" defer></script>
 <script src="{% static 'js/entity-modal.js' %}{% if asset_version %}?v={{ asset_version }}{% endif %}" defer></script>
 <script src="{% static 'js/serials.js' %}{% if asset_version %}?v={{ asset_version }}{% endif %}" defer></script>
-{% block scripts %}{% endblock %}
+{% if section_start %}<script src="{% static 'js/section-start.js' %}{% if asset_version %}?v={{ asset_version }}{% endif %}" defer></script>
+{% endif %}{% block scripts %}{% endblock %}
 </body>
 </html>

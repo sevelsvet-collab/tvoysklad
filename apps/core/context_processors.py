@@ -1,10 +1,9 @@
 import time
-from functools import lru_cache
 
 from django.conf import settings
-from django.urls import NoReverseMatch, resolve, reverse
+from django.urls import reverse
 
-from . import roles
+from . import roles, sections
 
 
 def assets(request):
@@ -27,36 +26,19 @@ def site_owner(request):
     return {"site_owner": SimpleLazyObject(Organization.get_default)}
 
 
-@lru_cache(maxsize=None)
-def page_roles(url_name):
-    """allowed_roles представления страницы (пусто — любой вошедший; у функций роли
-    не читаются, такие пункты меню показываются как раньше)."""
-    try:
-        view = resolve(reverse(url_name)).func
-    except NoReverseMatch:
-        return ()
-    view_class = getattr(view, "view_class", None)
-    return tuple(getattr(view_class, "allowed_roles", ()) or ())
-
-
 def navigation(request):
     """Верхнее меню в стиле МойСклад: разделы + подменю активного раздела.
 
     Каждый модуль добавляет сюда свои пункты. Пункт с url=None — модуль ещё не готов.
+    home — адрес самого раздела, если его вкладку выбирает сервер (apps/core/sections.py).
     """
     if not request.user.is_authenticated:
         return {}
 
     url_name = request.resolver_match.url_name if request.resolver_match else ""
-    user = request.user
-    user_roles = set(user.groups.values_list("name", flat=True))
-
-    def opens(sub_url_name):
-        """Пункт ведёт на страницу, которую пользователь может открыть: те же роли
-        (allowed_roles), что проверяет её представление. Иначе пункт не показывается —
-        меню не ведёт на «Недостаточно прав»."""
-        allowed = page_roles(sub_url_name)
-        return user.is_superuser or not allowed or bool(user_roles & set(allowed))
+    # Пункт ведёт на страницу, которую пользователь может открыть: те же роли (allowed_roles), что
+    # проверяет её представление. Иначе пункт не показывается — меню не ведёт на «Недостаточно прав»
+    opens = sections.opener(request.user)
 
     def section(code, title, icon, submenu, admin_only=False):
         items = []
@@ -71,6 +53,7 @@ def navigation(request):
         return {
             "code": code, "title": title, "icon": icon,
             "url": next((i["url"] for i in items if i["url"]), None),
+            "home": reverse("section_home", args=[code]) if code in sections.SECTIONS else None,
             "active": any(i["active"] for i in items),
             "submenu": items,
             "admin_only": admin_only,
@@ -91,12 +74,7 @@ def navigation(request):
             ("Приёмки", "receipt_list", ["receipt_"]),
             ("Возвраты поставщикам", "supplier_return_list", ["supplier_return_"]),
         ]),
-        section("sales", "Продажи", "bi-cart-check", [
-            ("Заказы", "order_list", ["order_"]),
-            ("Счета покупателям", "invoice_list", ["invoice_"]),
-            ("Отгрузки", "shipment_list", ["shipment_"]),
-            ("Возвраты покупателей", "customer_return_list", ["customer_return_"]),
-        ]),
+        section("sales", "Продажи", "bi-cart-check", sections.menu("sales")),
         section("catalog", "Товары", "bi-box-seam", [
             ("Товары и услуги", "product_list", ["product_", "group_"]),
             ("Импорт", "catalog_import", ["catalog_import"]),
@@ -144,4 +122,7 @@ def navigation(request):
     nav = [s for s in nav if s["submenu"]]          # раздел без доступных пунктов не показываем
 
     active_section = next((s for s in nav if s["active"]), None)
-    return {"nav_sections": nav, "nav_active": active_section}
+    setting = None
+    if active_section and active_section["home"]:
+        setting = sections.start_setting(request.user, active_section["code"], url_name, opens)
+    return {"nav_sections": nav, "nav_active": active_section, "section_start": setting}
